@@ -39,6 +39,7 @@ import type {
   RulesTestResult,
   SecurityAuditReport,
   StoredObjectRef,
+  TransactionCommit,
   ViewAction,
   InstalledBinding,
   TriggerStatus,
@@ -533,6 +534,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     opts?: BatchWriteOptions,
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return this.stores.writes.batch(auth, operations, opts);
+  }
+
+  /** Commit a stored binding's `this.env.DB.transaction()`. */
+  async commitTransaction(auth: AuthContext, transaction: TransactionCommit): Promise<void> {
+    await this.stores.writes.commitTransaction(auth, transaction);
   }
 
   /* ----------------------------- Code & bindings (`flamingo:bindings`) ----------------------------- */

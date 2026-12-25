@@ -309,16 +309,15 @@ type Stored<T> = Omit<FlamingoRecord, "data"> & { data: T };
 
 const MAX_TEXT = 10_000;
 const MAX_ATTACHMENTS = 10;
-const MAX_OPERATIONS = 100;
-const MAX_PLAN = 30;
+const MAX_PLAN = 100;
+/** How many people hear of a message in the write that posts it; the rest of a crowd does right after. */
+const MAX_TOLD = 200;
 const MINUTE = 60_000;
 const MIN_LEASE = 30_000;
 const MAX_LEASE = 60 * MINUTE;
 const DEFAULT_LEASE = 15 * MINUTE;
 /** A run ends after 60 seconds, so a wait has to as well. */
 const MAX_WAIT = 50_000;
-/** How often a write is tried again when someone else changed the same thing meanwhile. */
-const MAX_ATTEMPTS = 8;
 
 const CHANNEL = /^[a-z0-9_-]+(\/[a-z0-9_-]+)*$/;
 const PROFILE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -335,22 +334,6 @@ const FINISHED: TaskState[] = ["completed", "failed", "canceled"];
 /** An error callers can tell apart: its message starts with `code`. */
 function refuse(code: string, message: string): never {
   throw new Error(`${code}: ${message}`);
-}
-
-function isConflict(err: unknown): boolean {
-  return (err as Partial<FlamingoError> | null)?.code === "VERSION_CONFLICT";
-}
-
-/** Run a read-then-write again whenever what it read changed before it wrote. */
-async function settle<T>(attempt: () => Promise<T>): Promise<T> {
-  for (let n = 1; ; n++) {
-    try {
-      return await attempt();
-    } catch (err) {
-      if (!isConflict(err) || n >= MAX_ATTEMPTS) throw err;
-      await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * n));
-    }
-  }
 }
 
 function newId(now = Date.now()): string {
@@ -487,14 +470,29 @@ interface Draft {
 /** The collections, and the writes several of the objects below share. */
 class Store {
   readonly db: FlamingoDatabase;
+  /**
+   * In a transaction, the store outside it: for what everyone changes all the time (a channel gets a
+   * new date with every post) and nothing depends on, so that it does not start over for that.
+   */
+  readonly outside: Store;
+  readonly #tx: FlamingoTransaction | null;
+  readonly #reads: FlamingoDatabase | FlamingoTransaction;
   #people = new Map<string, string | null>();
 
-  constructor(db: FlamingoDatabase) {
+  constructor(db: FlamingoDatabase, transaction?: { tx: FlamingoTransaction; outside: Store }) {
     this.db = db;
+    this.outside = transaction?.outside ?? this;
+    this.#tx = transaction?.tx ?? null;
+    this.#reads = transaction?.tx ?? db;
+  }
+
+  /** Read, decide and write as one step: `attempt` gets a store that is part of it, and runs again if what it read there changed. */
+  transaction<T>(attempt: (store: Store) => Promise<T>): Promise<T> {
+    return this.db.transaction((tx) => attempt(new Store(this.db, { tx, outside: this })));
   }
 
   async get<T>(path: string): Promise<Stored<T> | null> {
-    return (await this.db.get(path)) as Stored<T> | null;
+    return (await this.#reads.get(path)) as Stored<T> | null;
   }
 
   /** Every match, page by page, until `enough` says so. */
@@ -502,7 +500,7 @@ class Store {
     const found: Array<Stored<T>> = [];
     let cursor: string | null = null;
     do {
-      const page = await this.db.query({ limit: 100, ...query, cursor });
+      const page: Awaited<ReturnType<FlamingoTransaction["query"]>> = await this.#reads.query({ limit: 100, ...query, cursor });
       found.push(...(page.records as unknown as Array<Stored<T>>));
       cursor = page.nextCursor;
     } while (cursor && !enough(found.length));
@@ -519,12 +517,19 @@ class Store {
     return message.data.root === message.id ? message : this.message(message.data.root);
   }
 
+  /** Where a reply to message `id` goes. */
+  async inThread(id: string): Promise<{ channel: Stored<ChannelDoc>; root: Stored<MessageDoc>; replyTo: string }> {
+    const root = await this.rootOf(id);
+    const channel = (await this.get<ChannelDoc>(`channels/${root.data.channel}`))!;
+    return { channel, root, replyTo: id };
+  }
+
   async task(id: string): Promise<Stored<TaskDoc>> {
     return (await this.get<TaskDoc>(`tasks/${id}`)) ?? refuse("task_not_found", `the thread '${id}' is not a task`);
   }
 
   async findChannel(name: string): Promise<Stored<ChannelDoc> | null> {
-    const { records } = await this.db.query({ collection: "channels", where: { name }, limit: 1 });
+    const { records } = await this.#reads.query({ collection: "channels", where: { name }, limit: 1 });
     return (records[0] as unknown as Stored<ChannelDoc>) ?? null;
   }
 
@@ -577,7 +582,7 @@ class Store {
 
   /**
    * The operations putting a message in inboxes, once per person whatever the number of reasons.
-   * What someone writes never reaches their own inbox.
+   * What someone writes never reaches their own inbox. For a store in a transaction.
    */
   async notices(
     about: { root: string; channel: string; message: string; text: string; at: string; by: StoredActor },
@@ -589,7 +594,7 @@ class Store {
     }
     const operations = await Promise.all(
       [...reasons].map(async ([actor, why]): Promise<FlamingoBatchOperation | null> => {
-        const uid = await this.uidOf(actor);
+        const uid = await this.outside.uidOf(actor);
         if (!uid) return null;
         const id = inboxId(actor, about.root);
         const item = await this.get<InboxDoc>(`inbox/${id}`);
@@ -609,30 +614,24 @@ class Store {
           removed: false,
         };
         return item
-          ? { op: "update", path: item.path, data: { ...data }, ifVersion: item.version }
+          ? { op: "update", path: item.path, data: { ...data } }
           : { op: "create", collection: "inbox", id, data: { ...data } };
       }),
     );
     return operations.filter((operation) => operation !== null);
   }
 
-  /** Commit atomically what must be, then the notices that did not fit with it. */
-  async commit(operations: FlamingoBatchOperation[], notices: FlamingoBatchOperation[] = []): Promise<void> {
-    const room = MAX_OPERATIONS - operations.length;
-    if (room < 0) refuse("too_large", "that changes too much at once");
-    await this.db.batch([...operations, ...notices.slice(0, room)]);
-    for (let i = room; i < notices.length; i += MAX_OPERATIONS) {
-      await this.db
-        .batch(notices.slice(i, i + MAX_OPERATIONS))
-        .catch((err: unknown) => console.warn("some inboxes missed a message:", err));
-    }
+  /** Write `operations` with the transaction. */
+  write(operations: FlamingoBatchOperation[]): void {
+    if (!this.#tx) throw new Error("only a store in a transaction writes");
+    this.#tx.batch(operations);
   }
 
   /**
    * Post a message with everything it brings about (its channel, its thread's counters, inboxes) in
    * one write, with `also`. Returns its ID: an earlier one, when `key` was used before.
    */
-  async post(author: StoredActor, draft: Draft, also: () => Promise<FlamingoBatchOperation[]> = async () => []): Promise<string> {
+  async post(author: StoredActor, draft: Draft, also: (store: Store) => Promise<FlamingoBatchOperation[]> = async () => []): Promise<string> {
     const { root, options } = draft;
     const content = await this.contentOf(checkText(draft.text));
     const labels = checkLabels(options.labels ?? {});
@@ -640,22 +639,22 @@ class Store {
     if (attachments.length > MAX_ATTACHMENTS) refuse("too_many_attachments", `a message has at most ${MAX_ATTACHMENTS} files`);
     const keyPath = options.key === undefined ? null : `${actorId(author.key)}.${await digest(options.key)}`;
 
-    return settle(async () => {
+    const posted = await this.transaction(async (store) => {
       if (keyPath) {
-        const used = await this.get<{ message: string; text: string }>(`keys/${keyPath}`);
+        const used = await store.get<{ message: string; text: string }>(`keys/${keyPath}`);
         if (used && used.data.text !== content.text) refuse("duplicate_id", "that key was used for another message");
-        if (used) return used.data.message;
+        if (used) return { id: used.data.message, untold: [] };
       }
       const now = new Date();
       const at = now.toISOString();
       const id = newId(now.getTime());
-      const operations = await also();
+      const operations = await also(store);
 
       let channel = draft.channel;
       if (typeof channel === "string") channel = (await this.findChannel(channel)) ?? channel;
       let channelId: string;
       if (typeof channel === "string") {
-        const created = await this.newChannel(channel, author.key);
+        const created = await store.newChannel(channel, author.key);
         channelId = created.id;
         operations.push(created.operation);
       } else channelId = channel.id;
@@ -663,7 +662,7 @@ class Store {
 
       const mentioned = [];
       for (const key of content.mentions) if (await this.uidOf(key)) mentioned.push(key);
-      const task = draft.task ? await this.#newTask(channelId, content.text, draft.task, at) : null;
+      const task = draft.task ? await store.#newTask(id, channelId, content.text, draft.task, at) : null;
       const message: MessageDoc = {
         channel: channelId,
         root: root?.id ?? id,
@@ -686,13 +685,13 @@ class Store {
         lastAt: at,
         lastBy: author.name,
         followers: root ? [] : [...new Set([author.key, ...mentioned])],
-        task: task?.state ?? null,
+        task: task?.doc.state ?? null,
       };
       operations.push(
         { op: "create", collection: "messages", id, data: { ...message } },
         { op: "update", path: `channels/${channelId}`, data: { lastAt: at, ...(root ? {} : { threads: { $inc: 1 } }) } },
       );
-      if (task) operations.push({ op: "create", collection: "tasks", id, data: { ...task } });
+      if (task) operations.push(...task.operations);
       if (keyPath) operations.push({ op: "create", collection: "keys", id: keyPath, data: { message: id, text: content.text } });
       if (root) {
         operations.push({
@@ -708,93 +707,105 @@ class Store {
           },
         });
       }
-      const notices = await this.notices(
-        { root: message.root, channel: channelId, message: id, text: content.text, at, by: author },
-        [
-          ...mentioned.map((to): Notice => ({ to, reason: "mention" })),
-          ...(root?.data.followers ?? []).map((to): Notice => ({ to, reason: "thread" })),
-          ...(root ? [] : channelFollowers).map((to): Notice => ({ to, reason: "channel" })),
-          ...(task?.assignee ? [{ to: task.assignee, reason: "task" as const }] : []),
-        ],
-      );
-      await this.commit(operations, notices);
-      return id;
+      const about = { root: message.root, channel: channelId, message: id, text: content.text, at, by: author };
+      const [told = [], ...later] = crowds([
+        ...mentioned.map((to): Notice => ({ to, reason: "mention" })),
+        ...(root?.data.followers ?? []).map((to): Notice => ({ to, reason: "thread" })),
+        ...(root ? [] : channelFollowers).map((to): Notice => ({ to, reason: "channel" })),
+        ...(task?.doc.assignee ? [{ to: task.doc.assignee, reason: "task" as const }] : []),
+      ]);
+      store.write([...operations, ...(await store.notices(about, told))]);
+      return { id, untold: later.map((notices) => ({ about, notices })) };
     });
+    for (const { about, notices } of posted.untold) {
+      await this.transaction(async (store) => store.write(await store.notices(about, notices))).catch((err: unknown) =>
+        console.warn("some inboxes missed a message:", err),
+      );
+    }
+    return posted.id;
   }
 
-  async #newTask(channel: string, text: string, options: TaskOptions & { by: StoredActor }, at: string): Promise<TaskDoc> {
-    if (options.assignee && !(await this.uidOf(options.assignee))) refuse("actor_not_found", `nobody here is '${options.assignee}'`);
+  /** The writes making thread `id` a task, and the task. */
+  async #newTask(id: string, channel: string, text: string, options: TaskOptions & { by: StoredActor }, at: string): Promise<{ doc: TaskDoc; operations: FlamingoBatchOperation[] }> {
+    if (options.assignee && !(await this.outside.uidOf(options.assignee))) refuse("actor_not_found", `nobody here is '${options.assignee}'`);
     const needs = [...new Set(options.needs ?? [])];
-    const waiting = (await Promise.all(needs.map((id) => this.task(id)))).some(({ data }) => data.state !== "completed");
-    return newTask({ channel, text, by: options.by, assignee: options.assignee ?? null, needs, waiting, at });
+    const { waiting, operations } = await this.awaited(needs);
+    const doc = newTask({ channel, text, by: options.by, assignee: options.assignee ?? null, needs, waiting, at });
+    return { doc, operations: [...operations, { op: "create", collection: "tasks", id, data: { ...doc } }] };
+  }
+
+  /**
+   * Whether a new task has to wait for any of `needs`. Each it waits for is touched, so that if it is
+   * being completed right now, that starts over and finds the new task.
+   */
+  async awaited(needs: string[]): Promise<{ waiting: boolean; operations: FlamingoBatchOperation[] }> {
+    const unfinished = (await Promise.all(needs.map((need) => this.task(need)))).filter(({ data }) => data.state !== "completed");
+    return { waiting: unfinished.length > 0, operations: unfinished.map(({ path }) => ({ op: "update", path, data: {} })) };
   }
 
   /** Make an existing thread a task. */
   async makeTask(root: Stored<MessageDoc>, options: TaskOptions & { by: StoredActor }): Promise<void> {
-    await settle(async () => {
-      if (await this.get(`tasks/${root.id}`)) refuse("already_a_task", "this thread is a task already");
+    await this.transaction(async (store) => {
+      if (await store.get(`tasks/${root.id}`)) refuse("already_a_task", "this thread is a task already");
       const at = new Date().toISOString();
-      const task = await this.#newTask(root.data.channel, root.data.text, options, at);
-      await this.commit(
-        [
-          { op: "create", collection: "tasks", id: root.id, data: { ...task } },
-          { op: "update", path: root.path, data: { task: task.state, followers: { $addUnique: [options.by.key] } } },
-        ],
-        task.assignee
-          ? await this.notices(
-              { root: root.id, channel: root.data.channel, message: root.data.lastSort, text: root.data.text, at, by: options.by },
-              [{ to: task.assignee, reason: "task" }],
-            )
-          : [],
-      );
+      const { doc, operations } = await store.#newTask(root.id, root.data.channel, root.data.text, options, at);
+      operations.push({ op: "update", path: root.path, data: { task: doc.state, followers: { $addUnique: [options.by.key] } } });
+      const about = { root: root.id, channel: root.data.channel, message: root.data.lastSort, text: root.data.text, at, by: options.by };
+      if (doc.assignee) operations.push(...(await store.notices(about, [{ to: doc.assignee, reason: "task" }])));
+      store.write(operations);
+    });
+  }
+
+  /** {@link taskChange}, as a write of its own. Returns the task as it is then. */
+  async changeTask(...change: Parameters<Store["taskChange"]>): Promise<TaskDoc> {
+    return this.transaction(async (store) => {
+      const { task, operations } = await store.taskChange(...change);
+      store.write(operations);
+      return task;
     });
   }
 
   /**
-   * Change a task as `change` says, given what it is now, mirrored on its thread's first message
-   * and told to whoever `tell` names. A task that completes readies those waiting only for it.
-   * `also` adds to the same write.
+   * The writes changing a task as `change` says, given what it is now, mirrored on its thread's
+   * first message and told to whoever `tell` names. A task that completes readies those waiting
+   * only for it. `also` adds to them. For a store in a transaction.
    */
-  async changeTask(
+  async taskChange(
     id: string,
     by: StoredActor,
     change: (task: TaskDoc, now: string) => Partial<TaskDoc>,
     tell: (task: TaskDoc, before: TaskDoc) => string[] = () => [],
-    also: (task: TaskDoc) => Promise<FlamingoBatchOperation[]> = async () => [],
-  ): Promise<TaskDoc> {
-    return settle(async () => {
-      const record = await this.task(id);
-      const now = new Date().toISOString();
-      const patch = change(record.data, now);
-      if (Object.keys(patch).length === 0) return record.data;
-      const task: TaskDoc = { ...record.data, ...patch };
-      const operations: FlamingoBatchOperation[] = [
-        { op: "update", path: record.path, data: { ...patch }, ifVersion: record.version },
-        { op: "update", path: `messages/${id}`, data: { task: task.state } },
-        ...(await also(task)),
-      ];
-      const about = (taskId: string, data: TaskDoc, says: string) => ({
-        root: taskId, channel: data.channel, message: taskId, text: `${says}: ${data.title}`, at: now, by,
-      });
-      const notices = await this.notices(about(id, task, task.state), tell(task, record.data).map((to) => ({ to, reason: "task" })));
-
-      if (task.state === "completed" && record.data.state !== "completed") {
-        const waiting = await this.all<TaskDoc>({ collection: "tasks", where: { state: "waiting" } });
-        for (const dependent of waiting.filter(({ data }) => data.needs.includes(id))) {
-          const others = dependent.data.needs.filter((need) => need !== id);
-          const states = await Promise.all(others.map((need) => this.task(need)));
-          if (states.some(({ data }) => data.state !== "completed")) continue;
-          operations.push(
-            { op: "update", path: dependent.path, data: { state: "ready", readyAt: now }, ifVersion: dependent.version },
-            { op: "update", path: `messages/${dependent.id}`, data: { task: "ready" } },
-          );
-          const { assignee } = dependent.data;
-          if (assignee) notices.push(...(await this.notices(about(dependent.id, dependent.data, "ready"), [{ to: assignee, reason: "task" }])));
-        }
-      }
-      await this.commit(operations, notices);
-      return task;
+    also: (task: TaskDoc, store: Store) => Promise<FlamingoBatchOperation[]> = async () => [],
+  ): Promise<{ task: TaskDoc; operations: FlamingoBatchOperation[] }> {
+    const record = await this.task(id);
+    const now = new Date().toISOString();
+    const patch = change(record.data, now);
+    if (Object.keys(patch).length === 0) return { task: record.data, operations: [] };
+    const task: TaskDoc = { ...record.data, ...patch };
+    const operations: FlamingoBatchOperation[] = [
+      { op: "update", path: record.path, data: { ...patch } },
+      { op: "update", path: `messages/${id}`, data: { task: task.state } },
+      ...(await also(task, this)),
+    ];
+    const about = (taskId: string, data: TaskDoc, says: string) => ({
+      root: taskId, channel: data.channel, message: taskId, text: `${says}: ${data.title}`, at: now, by,
     });
+    operations.push(...(await this.notices(about(id, task, task.state), tell(task, record.data).map((to) => ({ to, reason: "task" })))));
+
+    if (task.state === "completed" && record.data.state !== "completed") {
+      const waiting = await this.outside.all<TaskDoc>({ collection: "tasks", where: { state: "waiting" } });
+      for (const dependent of waiting.filter(({ data }) => data.needs.includes(id))) {
+        const { path, data } = await this.task(dependent.id);
+        const others = await Promise.all(data.needs.filter((need) => need !== id).map((need) => this.task(need)));
+        if (data.state !== "waiting" || others.some((other) => other.data.state !== "completed")) continue;
+        operations.push(
+          { op: "update", path, data: { state: "ready", readyAt: now } },
+          { op: "update", path: `messages/${dependent.id}`, data: { task: "ready" } },
+        );
+        if (data.assignee) operations.push(...(await this.notices(about(dependent.id, data, "ready"), [{ to: data.assignee, reason: "task" }])));
+      }
+    }
+    return { task, operations };
   }
 
   /** Send a scheduled post, if it is due. */
@@ -838,10 +849,10 @@ class Store {
       data.root ? this.message(data.root) : undefined,
     ]);
     // Posting and moving on are one write, so each occurrence is posted once.
-    const moveOn = async (): Promise<FlamingoBatchOperation[]> => {
-      if ((await this.get(schedule.path))?.version !== schedule.version) refuse("already_sent", "this one is taken care of");
+    const moveOn = async (store: Store): Promise<FlamingoBatchOperation[]> => {
+      if ((await store.get(schedule.path))?.version !== schedule.version) refuse("already_sent", "this one is taken care of");
       const state = nextAt ? "active" : "done";
-      return [{ op: "update", path: schedule.path, data: { sent, nextAt, state }, ifVersion: schedule.version }];
+      return [{ op: "update", path: schedule.path, data: { sent, nextAt, state } }];
     };
     await this.post(
       data.author,
@@ -849,6 +860,17 @@ class Store {
       moveOn,
     );
   }
+}
+
+/** `notices` in groups of at most {@link MAX_TOLD} people, all of one person's in the same. */
+function crowds(notices: Notice[]): Notice[][] {
+  const people = [...new Set(notices.map(({ to }) => to))];
+  const groups: Notice[][] = [];
+  for (let i = 0; i < people.length; i += MAX_TOLD) {
+    const group = new Set(people.slice(i, i + MAX_TOLD));
+    groups.push(notices.filter(({ to }) => group.has(to)));
+  }
+  return groups;
 }
 
 function newTask(input: {
@@ -925,7 +947,7 @@ class Self {
     const { uid, agent } = this.caller;
     if (!uid) refuse("not_signed_in", "sign in to use the board");
     const profile = this.#profile ?? (agent ? slug(agent.name ?? "") || "agent" : null);
-    const person = await settle(() => this.#person(uid));
+    const person = await this.#person(uid);
     if (profile && !person.data.profiles.includes(profile)) {
       await this.store.db.update(person.path, { profiles: { $addUnique: [profile] } });
     }
@@ -944,16 +966,18 @@ class Self {
     const id = uid.replace(/[^a-zA-Z0-9._-]/g, "_");
     const known = await this.store.get<{ handle: string; profiles: string[] }>(`people/${id}`);
     if (known) return known;
-    const name = this.caller.name ?? "";
-    const base = slug(name.split("@")[0]!) || "someone";
-    let handle = base;
-    for (let n = 2; await this.store.get(`handles/${handle}`); n++) handle = `${base}-${n}`;
-    const data = { uid, handle, name, profiles: [] };
-    await this.store.db.batch([
-      { op: "create", collection: "handles", id: handle, data: { uid } },
-      { op: "create", collection: "people", id, data },
-    ]);
-    return (await this.store.get<typeof data>(`people/${id}`))!;
+    await this.store.transaction(async (store) => {
+      if (await store.get(`people/${id}`)) return;
+      const name = this.caller.name ?? "";
+      const base = slug(name.split("@")[0]!) || "someone";
+      let handle = base;
+      for (let n = 2; await store.get(`handles/${handle}`); n++) handle = `${base}-${n}`;
+      store.write([
+        { op: "create", collection: "handles", id: handle, data: { uid } },
+        { op: "create", collection: "people", id, data: { uid, handle, name, profiles: [] } },
+      ]);
+    });
+    return (await this.store.get<{ handle: string; profiles: string[] }>(`people/${id}`))!;
   }
 }
 
@@ -1013,13 +1037,12 @@ class Message extends RpcTarget {
   async reply(text: string, options: ReplyOptions = {}): Promise<Message> {
     const { store } = this.#self;
     const author = await this.#self.actor();
-    const root = await store.rootOf(this.#id);
-    if (options.after !== undefined) {
-      const newer = await this.#newerThan(root, options.after, author);
+    const place = await store.inThread(this.#id);
+    const id = await store.post(author, { ...place, text, options }, async (store) => {
+      const newer = options.after === undefined ? undefined : await this.#newerThan(store, place.root.id, options.after, author);
       if (newer) refuse("newer_message", `${newer.data.author.name} wrote after what you read (${newer.id}): read the thread again`);
-    }
-    const channel = await store.get<ChannelDoc>(`channels/${root.data.channel}`);
-    const id = await store.post(author, { channel: channel!, root, replyTo: this.#id, text, options });
+      return [];
+    });
     return new Message(this.#self, id);
   }
 
@@ -1028,17 +1051,16 @@ class Message extends RpcTarget {
     const { store } = this.#self;
     const content = await store.contentOf(checkText(text));
     const editor = await this.#self.actor();
-    await settle(async () => {
-      const { path, version, data } = await store.message(this.#id);
+    await store.transaction(async (store) => {
+      const { path, data } = await store.message(this.#id);
       if (data.author.uid !== editor.uid) refuse("not_author", "only whoever wrote a message may edit it");
       if (data.deletedAt) refuse("message_deleted", "this message was deleted");
       if (options.ifRevision !== undefined && options.ifRevision !== data.revision) {
         refuse("revision_conflict", `the message is at revision ${data.revision}, not ${options.ifRevision}`);
       }
       const patch = { ...content, revision: data.revision + 1, editedAt: new Date().toISOString() };
-      await store.commit([{ op: "update", path, data: patch, ifVersion: version }]);
+      store.write([{ op: "update", path, data: patch }, ...(await this.#retitled(store, content.text, editor))]);
     });
-    await this.#updateTask(content.text, editor);
     return this.read();
   }
 
@@ -1046,14 +1068,17 @@ class Message extends RpcTarget {
   async delete(): Promise<void> {
     const { store } = this.#self;
     const actor = await this.#self.actor();
-    const message = await store.message(this.#id);
-    if (!this.#self.mayManage(message.data.author)) refuse("not_author", "only whoever wrote a message, or an owner, may delete it");
-    if (message.data.deletedAt) return;
-    const gone = { text: "", blocks: [], attachments: [], mentions: [], labels: {}, reactions: {}, deletedAt: new Date().toISOString() };
-    await store.db.update(message.path, gone);
-    if (message.data.task && !FINISHED.includes(message.data.task)) {
-      await store.changeTask(message.id, actor, () => ({ state: "canceled", ...released() }), (_, before) => holders(before));
-    }
+    await store.transaction(async (store) => {
+      const { path, data } = await store.message(this.#id);
+      if (!this.#self.mayManage(data.author)) refuse("not_author", "only whoever wrote a message, or an owner, may delete it");
+      if (data.deletedAt) return;
+      const gone = { text: "", blocks: [], attachments: [], mentions: [], labels: {}, reactions: {}, deletedAt: new Date().toISOString() };
+      const canceled =
+        data.task && !FINISHED.includes(data.task)
+          ? await store.taskChange(this.#id, actor, () => ({ state: "canceled", ...released() }), (_, before) => holders(before))
+          : { operations: [] };
+      store.write([{ op: "update", path, data: gone }, ...canceled.operations]);
+    });
   }
 
   /** React with an emoji, by name ("tada", "eyes", "+1"). Once per emoji. */
@@ -1074,8 +1099,8 @@ class Message extends RpcTarget {
     const { store } = this.#self;
     const actor = await this.#self.actor();
     const set = checkLabels(Object.fromEntries(Object.entries(changes).filter((entry): entry is [string, string] => entry[1] !== null)));
-    return settle(async () => {
-      const { path, version, data } = await store.message(this.#id);
+    return store.transaction(async (store) => {
+      const { path, data } = await store.message(this.#id);
       if (data.deletedAt) refuse("message_deleted", "this message was deleted");
       for (const key of Object.keys(changes)) {
         if (key.startsWith("board.author.") && data.author.uid !== actor.uid) refuse("not_author", `only its author may set '${key}'`);
@@ -1087,7 +1112,7 @@ class Message extends RpcTarget {
       }
       const labels = Object.fromEntries(Object.entries({ ...data.labels, ...set }).filter(([key]) => changes[key] !== null));
       if (Object.keys(labels).length > 50) refuse("too_many_labels", "a message has at most 50 labels");
-      await store.db.update(path, { labels }, { ifVersion: version });
+      store.write([{ op: "update", path, data: { labels } }]);
       return labelsOf({ ...data, labels });
     });
   }
@@ -1118,18 +1143,18 @@ class Message extends RpcTarget {
     return createSchedule(this.#self, { channel: root.data.channel, root: root.id, text, when, labels: options.labels });
   }
 
-  async #newerThan(root: Stored<MessageDoc>, after: string, reader: StoredActor): Promise<Stored<MessageDoc> | undefined> {
+  async #newerThan(store: Store, rootId: string, after: string, reader: StoredActor): Promise<Stored<MessageDoc> | undefined> {
+    const root = await store.message(rootId);
     if (root.data.lastSort <= after) return undefined;
-    const thread = await this.#self.store.all<MessageDoc>({ collection: "messages", where: { root: root.id }, orderBy: [{ field: "sort", dir: "asc" }] });
+    const thread = await store.outside.all<MessageDoc>({ collection: "messages", where: { root: rootId }, orderBy: [{ field: "sort", dir: "asc" }] });
     return thread.find(({ id, data }) => id > after && data.by !== reader.key);
   }
 
   /** The task it opened, if any, has a new title; rewritten by someone else, it stops until its creator looked. */
-  async #updateTask(text: string, editor: StoredActor): Promise<void> {
-    const { store } = this.#self;
-    if (!(await store.get(`tasks/${this.#id}`))) return;
+  async #retitled(store: Store, text: string, editor: StoredActor): Promise<FlamingoBatchOperation[]> {
+    if (!(await store.get(`tasks/${this.#id}`))) return [];
     const title = titleOf(text);
-    await store.changeTask(
+    const { operations } = await store.taskChange(
       this.#id,
       editor,
       (task) => {
@@ -1138,6 +1163,7 @@ class Message extends RpcTarget {
       },
       (task, before) => (task.state === before.state ? [] : [task.createdBy.key, ...holders(before)]),
     );
+    return operations;
   }
 
   async #react(raw: string, on: boolean): Promise<void> {
@@ -1146,14 +1172,14 @@ class Message extends RpcTarget {
     const trimmed = String(raw).trim().replace(/^:|:$/g, "");
     const emoji = EMOJI_ALIASES[trimmed] ?? trimmed.toLowerCase();
     if (!/^[a-z0-9_+-]{1,64}$/.test(emoji)) refuse("invalid_emoji", "name the emoji, like \"tada\" or \"eyes\"");
-    await settle(async () => {
-      const { path, version, data } = await store.message(this.#id);
+    await store.transaction(async (store) => {
+      const { path, data } = await store.message(this.#id);
       if (data.deletedAt) refuse("message_deleted", "this message was deleted");
       const before = data.reactions[emoji] ?? [];
       if (before.includes(key) === on) return;
       const { [emoji]: _, ...others } = data.reactions;
       const now = on ? [...before, key] : before.filter((actor) => actor !== key);
-      await store.db.update(path, { reactions: now.length ? { ...others, [emoji]: now } : others }, { ifVersion: version });
+      store.write([{ op: "update", path, data: { reactions: now.length ? { ...others, [emoji]: now } : others } }]);
     });
   }
 
@@ -1258,13 +1284,14 @@ class Channel extends RpcTarget {
   async #ensure(): Promise<Stored<ChannelDoc>> {
     const { store } = this.#self;
     const by = await this.#self.actor();
-    return settle(async () => {
-      const existing = await store.findChannel(this.#name);
-      if (existing) return existing;
+    const existing = await store.findChannel(this.#name);
+    if (existing) return existing;
+    await store.transaction(async (store) => {
+      if (await store.findChannel(this.#name)) return;
       const { operation } = await store.newChannel(this.#name, by.key);
-      await store.db.batch([operation]);
-      return this.#record();
+      store.write([operation]);
     });
+    return this.#record();
   }
 }
 
@@ -1444,21 +1471,23 @@ class Claim extends RpcTarget {
   async #finish(change: (task: TaskDoc, now: string) => Partial<TaskDoc>, says?: string): Promise<TaskView> {
     const { store } = this.#self;
     const actor = await this.#self.actor();
-    // Refuse what cannot be posted before the task changes.
-    if (says !== undefined) await store.contentOf(checkText(says));
-    const held = await store.get<{ token: string; epoch: number }>(`claims/${this.#id}`);
-    if (!held || held.data.token !== this.#token) refuse("claim_lost", "someone else holds this task now");
-    const { state } = await store.changeTask(
-      this.#id,
-      actor,
-      (task, now) => {
-        if (task.epoch !== held.data.epoch || task.state !== "claimed") refuse("claim_lost", `you no longer hold this task: it is ${task.state}`);
-        return change(task, now);
-      },
-      // What was said reaches its creator as a reply; without words, the news does.
-      (task) => (says !== undefined || task.state === "claimed" || task.state === "ready" ? [] : [task.createdBy.key]),
-    );
-    if (says !== undefined && state !== "claimed") await new Message(this.#self, this.#id).reply(says);
+    const finishing = async (store: Store) => {
+      const held = await store.get<{ token: string; epoch: number }>(`claims/${this.#id}`);
+      if (!held || held.data.token !== this.#token) refuse("claim_lost", "someone else holds this task now");
+      const { operations } = await store.taskChange(
+        this.#id,
+        actor,
+        (task, now) => {
+          if (task.epoch !== held.data.epoch || task.state !== "claimed") refuse("claim_lost", `you no longer hold this task: it is ${task.state}`);
+          return change(task, now);
+        },
+        // What was said reaches its creator as a reply; without words, the news does.
+        (task) => (says !== undefined || task.state === "claimed" || task.state === "ready" ? [] : [task.createdBy.key]),
+      );
+      return operations;
+    };
+    if (says !== undefined) await store.post(actor, { ...(await store.inThread(this.#id)), text: says, options: {} }, finishing);
+    else await store.transaction(async (store) => store.write(await finishing(store)));
     return this.task().read();
   }
 }
@@ -1527,9 +1556,9 @@ class Inbox extends RpcTarget {
     const by = await this.#self.actor();
     if (!(await store.uidOf(actor))) refuse("actor_not_found", `nobody here is '${actor}'`);
     const root = await store.rootOf(thread);
-    await settle(async () => {
+    await store.transaction(async (store) => {
       const about = { root: root.id, channel: root.data.channel, message: root.data.lastSort, text: root.data.text, at: new Date().toISOString(), by };
-      await store.commit([], await store.notices(about, [{ to: actor, reason: "added" }]));
+      store.write(await store.notices(about, [{ to: actor, reason: "added" }]));
     });
   }
 
@@ -1693,10 +1722,13 @@ class Board extends RpcTarget {
     if (!schema || typeof schema !== "object" || Array.isArray(schema)) refuse("invalid_schema", "a schema is a JSON object");
     const { store } = this.#self;
     const by = await this.#self.actor();
-    return settle(async () => {
+    return store.transaction(async (store) => {
       const versions = await store.all<{ version: number }>({ collection: "schemas", where: { name } });
       const version = Math.max(0, ...versions.map(({ data }) => data.version)) + 1;
-      await store.db.create("schemas", { name, version, schema, by: by.key }, { id: `${name}.${version}` });
+      const id = `${name}.${version}`;
+      // Someone else registering it now would take the same number: whoever is later starts over.
+      if (await store.get(`schemas/${id}`)) refuse("schema_exists", `${name}@${version} exists already`);
+      store.write([{ op: "create", collection: "schemas", id, data: { name, version, schema, by: by.key } }]);
       return `${name}@${version}`;
     });
   }
@@ -1867,11 +1899,11 @@ async function claimTask(self: Self, id: string, leaseMs: number): Promise<Claim
     },
     undefined,
     // The token is only in `claims`, which nobody can read.
-    async ({ epoch }) => {
+    async ({ epoch }, store) => {
       const previous = await store.get(`claims/${id}`);
       return [
         previous
-          ? { op: "update", path: previous.path, data: { token, epoch }, ifVersion: previous.version }
+          ? { op: "update", path: previous.path, data: { token, epoch } }
           : { op: "create", collection: "claims", id, data: { token, epoch } },
       ];
     },
@@ -1907,24 +1939,24 @@ async function planTasks(self: Self, tasks: PlannedTask[]): Promise<Record<strin
   const { store } = self;
   const by = await self.actor();
   const contents = await Promise.all(ordered.map(async (task) => ({ ...(await store.contentOf(checkText(task.text))), labels: checkLabels(task.labels ?? {}) })));
-  return settle(async () => {
+  return store.transaction(async (store) => {
     const now = Date.now();
     const at = new Date(now).toISOString();
     const ids = new Map(ordered.map((task, i) => [task.key, newId(now + i)]));
     const operations: FlamingoBatchOperation[] = [];
-    const notices: FlamingoBatchOperation[] = [];
     const channels = new Map<string, string>();
     for (const [i, task] of ordered.entries()) {
       const name = channelName(task.channel);
       if (!channels.has(name)) {
-        const existing = await store.findChannel(name);
+        const existing = await store.outside.findChannel(name);
         const created = existing ? null : await store.newChannel(name, by.key);
         if (created) operations.push(created.operation);
         channels.set(name, existing?.id ?? created!.id);
       }
       if (task.assignee && !(await store.uidOf(task.assignee))) refuse("actor_not_found", `nobody here is '${task.assignee}'`);
-      const outside = await Promise.all((task.needs ?? []).filter((need) => !byKey.has(need)).map((need) => store.task(need)));
-      const waiting = (task.needs ?? []).some((need) => byKey.has(need)) || outside.some(({ data }) => data.state !== "completed");
+      const awaited = await store.awaited((task.needs ?? []).filter((need) => !byKey.has(need)));
+      operations.push(...awaited.operations);
+      const waiting = awaited.waiting || (task.needs ?? []).some((need) => byKey.has(need));
       const id = ids.get(task.key)!;
       const channel = channels.get(name)!;
       const needs = [...new Set((task.needs ?? []).map((need) => ids.get(need) ?? need))];
@@ -1938,13 +1970,13 @@ async function planTasks(self: Self, tasks: PlannedTask[]): Promise<Record<strin
         { op: "create", collection: "messages", id, data: { ...message } },
         { op: "create", collection: "tasks", id, data: { ...doc } },
       );
-      if (task.assignee) notices.push(...(await store.notices({ root: id, channel, message: id, text: message.text, at, by }, [{ to: task.assignee, reason: "task" }])));
+      if (task.assignee) operations.push(...(await store.notices({ root: id, channel, message: id, text: message.text, at, by }, [{ to: task.assignee, reason: "task" }])));
     }
     for (const id of new Set(channels.values())) {
       const threads = ordered.filter((task) => channels.get(channelName(task.channel)) === id).length;
       operations.push({ op: "update", path: `channels/${id}`, data: { threads: { $inc: threads }, lastAt: at } });
     }
-    await store.commit(operations, notices);
+    store.write(operations);
     return Object.fromEntries(ids);
   });
 }

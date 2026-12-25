@@ -1,10 +1,12 @@
 import {
   createId,
+  FlamingoError,
   parseCollectionPath,
   parseDocumentPath,
   type AuthContext,
   type BatchOperation,
   type RecordEnvelope,
+  type TransactionCommit,
 } from "@flamingo/protocol";
 import { executeWrites } from "./writes/batch-engine.ts";
 import { flushPendingWork } from "./writes/post-commit.ts";
@@ -141,6 +143,16 @@ export class DatabaseWritesStore {
     opts?: BatchWriteOptions,
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return executeWrites(this.deps, this.pendingCommentActivity, auth, operations, opts);
+  }
+
+  /**
+   * Commit a stored binding's transaction: its operations, atomically, if every document it read is
+   * as it was. Bindings only: no Security Rules apply to them, and what this says of the documents
+   * read would tell anyone else about ones they may not see.
+   */
+  async commitTransaction(auth: AuthContext, { operations, reads }: TransactionCommit): Promise<void> {
+    if (!auth.bindingId) throw new FlamingoError("INVALID_QUERY", "Only stored bindings have transactions.");
+    await executeWrites(this.deps, this.pendingCommentActivity, auth, operations, { reads });
   }
 
   /** Wait for any in-flight background comment activity fanout scheduled via `waitUntil`. */

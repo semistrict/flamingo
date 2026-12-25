@@ -52,5 +52,8 @@ export const MAX_QUERY_SCAN_DOCUMENTS = 5000;
  */
 export const MAX_QUERY_SCAN_BYTES = 16 * 1024 * 1024;
 export const MAX_BATCH_OPS = 100;
+/** Most writes, and most documents read, in one transaction of a binding (`this.env.DB.transaction()`). */
+export const MAX_TRANSACTION_OPS = 500;
+export const MAX_TRANSACTION_READS = 1000;
 export const MAX_IN_ITEMS = 30;
 export const MAX_OR_BRANCHES = 10;

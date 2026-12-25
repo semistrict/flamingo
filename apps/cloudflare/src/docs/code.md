@@ -128,7 +128,7 @@ Code reaches the class's methods, except those starting with `_`; of the objects
 
 | Entry | What it is |
 | :--- | :--- |
-| `this.env.DB` | The site's database, with **no Security Rules**: `get(path)`, `query(query)`, `create(collection, data, { id })`, `update(path, patch, { ifVersion })`, `delete(path, { ifVersion })`, `batch(operations)`, and `watch(query, onChange)` (see [Pushing Changes](#pushing-changes-no-polling)). `code_describe({ siteId, name: "DB" })` gives its TypeScript declarations. |
+| `this.env.DB` | The site's database, with **no Security Rules**: `get(path)`, `query(query)`, `create(collection, data, { id })`, `update(path, patch, { ifVersion })`, `delete(path, { ifVersion })`, `batch(operations)`, `transaction(attempt)` (see [Transactions](#transactions-read-then-write)), and `watch(query, onChange)` (see [Pushing Changes](#pushing-changes-no-polling)). `code_describe({ siteId, name: "DB" })` gives its TypeScript declarations. |
 | `this.env.CALLER` | Who the run is for, as above. |
 | `this.env.<NAME>` | Every other stored binding (`allow invoke` applies to callers, not to bindings). |
 
@@ -140,6 +140,29 @@ Plain `fetch(url, init)` in a binding reaches the [outside APIs](page-apis.md) d
 | `source` | Relative path in Git to one TypeScript (or JavaScript) module, at most 256 KiB, whose default export is a class. It can import `cloudflare:workers` (for `RpcTarget`), nothing else. |
 
 Each binding you use gets **one instance per run** (per connection, for pages and clients), started the first time the run touches it, and shared by your code and the other bindings. Its fields last for the run, and nothing outlives it: once the run ends, the instance and every object it handed out stop working.
+
+## Transactions: Read, Then Write
+
+When what a binding writes depends on what it read, someone else may write in between. `this.env.DB.transaction(attempt)` makes the two one step:
+
+```ts
+async take(seat: string): Promise<void> {
+  const { uid } = this.env.CALLER;
+  await this.env.DB.transaction(async (tx) => {
+    const [record, mine] = await Promise.all([tx.get(`seats/${seat}`), tx.get(`takers/${uid}`)]);
+    if (!record || record.data.by) throw new Error("that seat is not free");
+    if (mine) throw new Error("you have a seat already");
+    tx.update(record.path, { by: uid });
+    tx.create("takers", { seat }, { id: uid! });
+  });
+}
+```
+
+- `tx` has `get`, `query`, `create`, `update`, `delete` and `batch`. Its writes (up to 500) are applied together once `attempt` returns; if it throws, none is.
+- **If a document it read has changed by then, nothing is written and `attempt` runs again**, up to 8 times before the `VERSION_CONFLICT` is yours. That goes for documents that were not there, too: of two callers who both find `takers/{uid}` missing, one creates it and the other starts over. So `attempt` should do nothing else that lasts, such as a `fetch`.
+- A query's results count as read; a document that only starts to match later does not. Where there may be only one of something, put what makes it unique in its path and `get` that.
+- Read before you write: `tx` refuses to `get` a document it wrote, or to `query` after any write. Use `tx`, not `this.env.DB`, for all of it.
+- When a write needs no reading (`{ $inc: 1 }`, `{ $addUnique: [...] }`), `update` or `batch` alone does it, and never has to start over.
 
 ## Pushing Changes (No Polling)
 

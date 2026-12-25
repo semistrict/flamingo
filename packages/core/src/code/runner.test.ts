@@ -161,6 +161,9 @@ class FakeDatabase {
         await onChange({ type: "snapshot", seq: this.#seq, records });
         return { close: () => void this.watchers.delete(watcher) };
       },
+      commit: async () => {
+        throw new Error("Transactions run in the sandbox: the Worker's tests cover them.");
+      },
       batch: async (operations: BatchOperation[]) => {
         const results = operations.map((op) => {
           call(op.op);

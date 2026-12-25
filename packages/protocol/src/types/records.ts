@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { unknownFieldsIssue } from "../known-fields.ts";
 import { queryWhereIssue } from "../query-where.ts";
-import { DEFAULT_QUERY_LIMIT, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_QUERY_LIMIT } from "../limits.ts";
+import { DEFAULT_QUERY_LIMIT, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_QUERY_LIMIT, MAX_TRANSACTION_OPS, MAX_TRANSACTION_READS } from "../limits.ts";
 import type { PrincipalType } from "./auth.ts";
 
 /* ----------------------------- Records ----------------------------- */
@@ -211,3 +211,22 @@ export type BatchOperation = z.infer<typeof BatchOperationSchema>;
 export const BatchRequestSchema = z.object({
   operations: z.array(BatchOperationSchema).min(1).max(MAX_BATCH_OPS),
 });
+
+/* ----------------------------- Transactions ----------------------------- */
+
+/** A document as a transaction read it: no longer so when it commits, the transaction starts over. */
+export const TransactionReadSchema = z.object({
+  path: z.string().min(1),
+  /** `null`: there was no such document. */
+  version: z.number().int().positive().nullable(),
+  /** Tells a document deleted and created again, whose versions start over, from the one read. */
+  createdAt: z.string().nullable(),
+});
+export type TransactionRead = z.infer<typeof TransactionReadSchema>;
+
+/** What a binding's `this.env.DB.transaction()` commits: `operations`, if all it read is as it was. */
+export const TransactionCommitSchema = z.object({
+  operations: z.array(BatchOperationSchema).min(1).max(MAX_TRANSACTION_OPS),
+  reads: z.array(TransactionReadSchema).max(MAX_TRANSACTION_READS),
+});
+export type TransactionCommit = z.infer<typeof TransactionCommitSchema>;

@@ -210,6 +210,40 @@ describe("examples/board: tasks", () => {
     });
   });
 
+  it("frees a task however what it waits for ends at the same moment, and counts every post", async () => {
+    const t = await board();
+    const result = await t.run(t.member, `
+      const rounds = [];
+      for (let round = 0; round < 3; round++) {
+        const ids = await me.plan([
+          { key: "a", channel: "dev", text: "A" },
+          { key: "b", channel: "dev", text: "B" },
+          { key: "both", channel: "dev", text: "Both", needs: ["a", "b"] },
+        ]);
+        const [a, b] = await Promise.all([me.task(ids.a).claim(), me.task(ids.b).claim()]);
+        // Both finish at once, while someone adds a task waiting for one of them.
+        const [late] = await Promise.all([me.channel("dev").addTask("Late", { needs: [ids.a] }), a.complete("done"), b.complete("done")]);
+        rounds.push([(await me.task(ids.both).read()).state, (await late.read()).state]);
+      }
+      await Promise.all(Array.from({ length: 6 }, (_, i) => me.channel("busy").post("Post " + i)));
+      const [busy] = await me.channels("busy");
+      return { rounds, busy: busy.threads };
+    `);
+    expect(result).toEqual({ rounds: [["ready", "ready"], ["ready", "ready"], ["ready", "ready"]], busy: 6 });
+  });
+
+  it("plans up to a hundred tasks in one go", async () => {
+    const t = await board();
+    const states = await t.run(t.member, `
+      const plan = (n) => me.plan(Array.from({ length: n }, (_, i) => ({ key: "t" + i, channel: "dev", text: "Step " + i, needs: i ? ["t" + (i - 1)] : [] })));
+      const refusedPlan = await refused(plan(101));
+      await plan(100);
+      const tasks = await me.tasks();
+      return [refusedPlan, tasks.filter((task) => task.state === "ready").length, tasks.filter((task) => task.state === "waiting").length];
+    `);
+    expect(states).toEqual(["invalid_plan", 1, 99]);
+  });
+
   it("gives an abandoned task to the next worker, whose claim the first cannot touch", async () => {
     const t = await board();
     const { id, token } = await t.run(t.member, `

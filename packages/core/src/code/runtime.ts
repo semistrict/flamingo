@@ -131,6 +131,8 @@ export interface DatabaseHost {
   update(path: unknown, patch: unknown, options?: unknown): Promise<unknown>;
   delete(path: unknown, options?: unknown): Promise<unknown>;
   batch(operations: unknown): Promise<unknown>;
+  /** Commit a transaction's writes if what it read is as it was, else `VERSION_CONFLICT` with `details.staleRead`. */
+  commit(transaction: unknown): Promise<void>;
   /**
    * Follow live query `query`: `onChange` gets its records, then every change to them, in order,
    * until the watch is closed or the run (or connection) ends. Resolves once it is watching.

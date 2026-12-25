@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { FlamingoError } from "./errors.ts";
-import { DEFAULT_LIVE_QUERY_LIMIT, DEFAULT_QUERY_LIMIT, MAX_LIVE_QUERY_LIMIT, MAX_QUERY_LIMIT } from "./limits.ts";
+import {
+  DEFAULT_LIVE_QUERY_LIMIT,
+  DEFAULT_QUERY_LIMIT,
+  MAX_BATCH_OPS,
+  MAX_LIVE_QUERY_LIMIT,
+  MAX_QUERY_LIMIT,
+  MAX_TRANSACTION_OPS,
+} from "./limits.ts";
 import type { LogLevel } from "./logs.ts";
 import type { LiveQueryEventType, PrincipalType, RecordEnvelope } from "./types.ts";
 
@@ -172,7 +179,7 @@ interface CodeEnv {
 }
 
 /** env.DB of code_execute code, pages and clients: this database as you. Security Rules decide what you may read and write, and the flamingo: collections are read-only. Failures throw FlamingoError. */
-type CallerDatabase = Omit<FlamingoDatabase, "watch">;
+type CallerDatabase = Omit<FlamingoDatabase, "watch" | "transaction">;
 
 /** A stored binding's this.env (also its constructor's argument): declare it in a TypeScript binding with \`declare private env: BindingEnv;\`. */
 interface BindingEnv {
@@ -190,14 +197,37 @@ interface FlamingoDatabase {
   /** Patch fields; values may be operators: { $inc: n }, { $addUnique: [...] }, { $remove: [...] }, { $unset: true }, { $serverTimestamp: true }. */
   update(path: string, patch: Record<string, unknown>, options?: { ifVersion?: number }): Promise<FlamingoRecord>;
   delete(path: string, options?: { ifVersion?: number }): Promise<{ deleted: true; path: string }>;
-  /** Up to 100 operations, applied atomically (all or none). */
+  /** Up to ${MAX_BATCH_OPS} operations, applied atomically (all or none). */
   batch(operations: FlamingoBatchOperation[]): Promise<{ results: unknown[] }>;
+  /**
+   * Read, decide, write, as if nobody else wrote meanwhile: attempt reads and writes through tx, and
+   * its writes are applied together, all or none, once it returns. If a document it read has changed
+   * by then, nothing is written and attempt runs again, so let it do nothing else that lasts. If it
+   * throws, nothing is written. Returns what attempt returned.
+   */
+  transaction<T>(attempt: (tx: FlamingoTransaction) => T | Promise<T>): Promise<T>;
   /**
    * Follow a live query: onChange gets its records now (a "snapshot"), then every change to them as
    * it commits, whoever made it, until the watch is closed or this instance stops. Pass the events
    * on to a callback your caller gave you (a page's function) instead of making it poll.
    */
   watch(query: FlamingoLiveQuery, onChange: (event: FlamingoWatchEvent) => void | Promise<void>): Promise<FlamingoWatch>;
+}
+
+/**
+ * The database inside transaction(). Reads see it as it was before the transaction, so read first:
+ * query() before any write, and get() a document before writing it. Up to ${MAX_TRANSACTION_OPS} writes.
+ */
+interface FlamingoTransaction {
+  get(path: string): Promise<FlamingoRecord | null>;
+  /** The documents it returns count as read. One that starts to match later does not: get() a document of a known path to be the only one to create it. */
+  query(query: FlamingoQuery): Promise<{ records: FlamingoRecord[]; nextCursor: string | null }>;
+  /** Pass an id to refer to it in other writes. */
+  create(collection: string, data: Record<string, unknown>, options?: { id?: string }): void;
+  update(path: string, patch: Record<string, unknown>): void;
+  delete(path: string): void;
+  /** Several of these at once. */
+  batch(operations: FlamingoBatchOperation[]): void;
 }
 
 /** A query to follow without a cursor, field selection, search or vector. */

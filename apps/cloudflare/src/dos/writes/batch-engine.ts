@@ -1,6 +1,7 @@
 import {
   FlamingoError,
   MAX_BATCH_OPS,
+  MAX_TRANSACTION_OPS,
   parseDocumentPath,
   type AuthContext,
   type BatchOperation,
@@ -10,6 +11,7 @@ import { extractAssetIds, nullifyRefsToTarget, sha256Hex } from "@flamingo/core"
 import type { LiveQueryChange } from "../database-live-query.ts";
 import { stageAndAuthorizeBatchSync } from "./batch-stage.ts";
 import { dispatchPostCommitEffects } from "./post-commit.ts";
+import { assertReadsHoldSync } from "./transaction-reads.ts";
 import {
   prepareBatchOperations,
   recordChangeLogSync,
@@ -112,9 +114,12 @@ export async function batchAttempt(
   opts?: WriteBatchOptions,
 ): Promise<{ results: unknown[]; commitSeq?: number }> {
   const meta = deps.assertOrg(auth);
-  if (operations.length === 0 || operations.length > MAX_BATCH_OPS) {
-    throw new FlamingoError("INVALID_QUERY", `Batch must contain 1..${MAX_BATCH_OPS} operations.`);
+  const maxOps = opts?.reads ? MAX_TRANSACTION_OPS : MAX_BATCH_OPS;
+  if (operations.length === 0 || operations.length > maxOps) {
+    throw new FlamingoError("INVALID_QUERY", `Batch must contain 1..${maxOps} operations.`);
   }
+  // Before preparing, too: writes decided on stale reads fail in misleading ways ("not found").
+  assertReadsHoldSync(deps, opts?.reads);
   await deps.ensureQuota(meta, operations.length);
 
   const hydrated = deps.hydrateAuth(auth);
@@ -155,6 +160,7 @@ export async function batchAttempt(
       }
     }
 
+    assertReadsHoldSync(deps, opts?.reads);
     const { batchBefore, batchAfter, stagedOps } = stageAndAuthorizeBatchSync(
       deps,
       hydrated,

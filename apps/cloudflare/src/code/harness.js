@@ -14,6 +14,7 @@
 import { RpcPromise, RpcProperty, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 // A namespace import: a module without a default export still loads, so the harness can say what is wrong.
 import * as userModule from "./user.js";
+import { transact } from "./transaction.js";
 
 const exported = userModule.default;
 const MAX_LOG_LINES = 100;
@@ -292,6 +293,7 @@ function bindingDatabase(host) {
     update: (path, patch, options) => host.dbUpdate(path, patch, options),
     delete: (path, options) => host.dbDelete(path, options),
     batch: (operations) => host.dbBatch(operations),
+    transaction: (attempt) => transact(host, attempt),
     watch: (query, onChange) => own(host.dbWatch(query, onChange)),
   });
 }

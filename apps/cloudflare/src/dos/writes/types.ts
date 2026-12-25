@@ -8,6 +8,7 @@ import {
   type parseCollectionPath,
   type parseDocumentPath,
   type RecordEnvelope,
+  type TransactionRead,
   type UsageMetric,
 } from "@flamingo/protocol";
 import type { SealedIdentityPayload } from "@flamingo/core";
@@ -92,6 +93,8 @@ export interface WriteBatchOptions {
   _copy?: boolean;
   _inTransaction?: (current: RecordEnvelope) => void;
   _idempotencyPayload?: unknown;
+  /** What a transaction read to decide on these writes: none is applied unless all of it still holds. */
+  reads?: TransactionRead[];
 }
 
 export type PreparedBatchOp =

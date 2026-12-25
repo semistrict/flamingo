@@ -18,6 +18,7 @@ import {
 import { COMPILER_VERSION, compilerModules, type CompileResult } from "@flamingo/code-compiler";
 import { InFlight } from "../in-flight.ts";
 import HARNESS_SOURCE from "./harness.js?raw";
+import TRANSACTION_SOURCE from "./transaction.js?raw";
 
 /** The compatibility date code isolates run at (the Worker's own). */
 export const CODE_COMPATIBILITY_DATE = "2026-12-04";
@@ -170,7 +171,7 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
       compatibilityDate: CODE_COMPATIBILITY_DATE,
       compatibilityFlags: ["disallow_importable_env"],
       mainModule: "harness.js",
-      modules: { "harness.js": HARNESS_SOURCE, "user.js": js },
+      modules: { "harness.js": HARNESS_SOURCE, "transaction.js": TRANSACTION_SOURCE, "user.js": js },
       globalOutbound: null,
       // Enforced in production. Local workerd (cf dev, vitest) does not enforce it: code that
       // spins there blocks the whole process, so tests never exercise CPU limits.
@@ -280,6 +281,10 @@ export class BindingHostTarget extends EnvHostTarget {
 
   dbBatch(operations: unknown) {
     return hostCall(() => this.#host.db.batch(operations));
+  }
+
+  dbCommit(transaction: unknown) {
+    return hostCall(() => this.#host.db.commit(transaction));
   }
 
   fetch(request: Request) {

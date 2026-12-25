@@ -28,6 +28,7 @@ export function databaseCodeRunner(env: Env, origin: string | undefined, scope: 
       query: async (request) => absolutizeAssetUrls(await plainResult<QueryResponse>(db.queryRecords(auth, request)), origin),
       batch: async (operations) =>
         absolutizeAssetUrls(await plainResult<{ results: unknown[]; commitSeq?: number }>(db.batch(auth, operations)), origin),
+      commit: (transaction) => db.commitTransaction(auth, transaction),
       // The live query engine expands asset URLs itself, for the origin the socket is opened on.
       watch: (query, onChange) => watchDatabase(db, origin ?? INTERNAL_ORIGIN, auth, query, onChange),
     }),

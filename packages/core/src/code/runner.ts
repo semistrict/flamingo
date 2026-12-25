@@ -9,6 +9,7 @@ import {
   parseInput,
   QueryRequestSchema,
   toFlamingoError,
+  TransactionCommitSchema,
   type AuthContext,
   type BatchOperation,
   type BindingDefinition,
@@ -22,6 +23,7 @@ import {
   type QueryRequest,
   type QueryResponse,
   type RecordEnvelope,
+  type TransactionCommit,
   type WatchEvent,
 } from "@flamingo/protocol";
 import {
@@ -46,6 +48,8 @@ export interface CodeDatabase {
   query(request: QueryRequest): Promise<QueryResponse>;
   /** Apply `operations` atomically. */
   batch(operations: BatchOperation[]): Promise<{ results: unknown[]; commitSeq?: number }>;
+  /** Apply a transaction's operations atomically, if what it read is as it was. */
+  commit(transaction: TransactionCommit): Promise<void>;
   /**
    * Follow `query` on the database's live query engine: `onChange` gets a snapshot, then each
    * change, in order and one at a time (each delivered once the previous one's `onChange`
@@ -241,7 +245,7 @@ export class CodeRunner {
       name: DATABASE_BINDING_NAME,
       kind: "database",
       description:
-        "The database as you, as a page's env.DB is: Security Rules decide what you may read and write (get, query, create, update, delete, batch), and the flamingo: collections are read-only. Inside a stored binding, this.env.DB has no Security Rules (bindings are trusted server code that decides what this.env.CALLER may do), and adds watch.",
+        "The database as you, as a page's env.DB is: Security Rules decide what you may read and write (get, query, create, update, delete, batch), and the flamingo: collections are read-only. Inside a stored binding, this.env.DB has no Security Rules (bindings are trusted server code that decides what this.env.CALLER may do), and adds transaction and watch.",
     };
     const caller: EnvEntryDescription = {
       name: CALLER_BINDING_NAME,
@@ -481,6 +485,11 @@ class DatabaseBinding implements DatabaseHost {
     const { operations: ops } = parseInput(BatchRequestSchema, { operations }, "env.DB.batch()");
     const { results } = await this.#db.batch(ops);
     return { results };
+  }
+
+  async commit(transaction: unknown): Promise<void> {
+    this.#assertOpen();
+    await this.#db.commit(parseInput(TransactionCommitSchema, transaction, "env.DB.transaction()"));
   }
 
   async watch(query: unknown, onChange: (event: WatchEvent) => unknown): Promise<Watch> {
