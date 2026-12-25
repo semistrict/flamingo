@@ -31,12 +31,13 @@ export function cartesianDefinition<T>(input: CartesianInput<T>): ChartDefinitio
   const totals = stacked === "percent" ? totalsOf(points.all) : null;
 
   const writeName = horizontal ? (place: Point<T>["x"]) => shortened(writePlace.axis(place)) : writePlace.axis;
+  const whole = stacked === "percent" ? null : wholeTicks(points.all, Boolean(stacked));
   const values = {
     scale: scaleLinear,
     // A share has its ends, and is not rounded up beyond them.
     nice: stacked !== "percent",
     grid: { stroke: "var(--border)", strokeOpacity: 1 },
-    axis: { line: false, tickLabels: LABELS, ticks: { format: stacked === "percent" ? percent : numbers.axis, size: 0, padding: 8, spacing: horizontal ? 72 : 52 } },
+    axis: { line: false, tickLabels: LABELS, ticks: { format: stacked === "percent" ? percent : numbers.axis, size: 0, padding: 8, ...(whole ? { values: whole } : { spacing: horizontal ? 72 : 52 }) } },
   };
 
   const marks = marksOf(input, horizontal);
@@ -138,6 +139,14 @@ function timesOf<T>(all: readonly Point<T>[]): Date[] {
 function timesFor(times: readonly Date[], count: number): Date[] | null {
   const step = Math.ceil(times.length / count);
   return step === 0 || step > 3 ? null : times.filter((_, index) => (times.length - 1 - index) % step === 0);
+}
+
+/** Each number of an axis that counts a few things, on which the scale would also have a half of one. */
+function wholeTicks<T>(all: readonly Point<T>[], stacked: boolean): number[] | null {
+  const values = all.map((point) => point.y ?? 0);
+  if (!values.every(Number.isInteger)) return null;
+  const most = Math.max(0, ...(stacked ? totalsOf(all).values() : values));
+  return most === 0 || most > 5 || Math.min(...values) < 0 ? null : Array.from({ length: most + 1 }, (_, count) => count);
 }
 
 function totalsOf<T>(all: readonly Point<T>[]): Map<string | number, number> {

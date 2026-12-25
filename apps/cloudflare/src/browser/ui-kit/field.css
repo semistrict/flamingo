@@ -46,6 +46,25 @@
   resize: vertical;
 }
 
+.fl-input[type="file"] {
+  padding: 0 10px 0 4px;
+  align-content: center;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+}
+
+.fl-input::file-selector-button {
+  margin: 0 10px 0 0;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 4px);
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
 .fl-input::placeholder,
 .fl-textarea::placeholder {
   color: var(--muted-foreground);

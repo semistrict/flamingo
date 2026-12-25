@@ -50,6 +50,19 @@ it("a time axis without room for every time on it names every second or third on
   expect(labels.filter((label) => !mondays.includes(label!))).toEqual([]);
 });
 
+it("an axis that counts a few things has no halves", () => {
+  const numbers = (props: object, rows: { day: string; done: number; open: number }[]) => {
+    const { container, unmount } = render(<Chart data={rows} x="day" y={["done", "open"]} aria-label="Tasks" {...props} />);
+    const labels = [...container.querySelectorAll("svg text")].map((label) => label.textContent ?? "").filter((label) => /^[\d.]+$/.test(label));
+    unmount();
+    return labels;
+  };
+  const few = [{ day: "Mon", done: 1, open: 2 }, { day: "Tue", done: 0, open: 3 }];
+  for (const type of ["bar", "line", "area"]) expect(numbers({ type }, few)).toEqual(["0", "1", "2", "3"]);
+  expect(numbers({ stacked: true }, few)).toEqual(["0", "1", "2", "3"]);
+  expect(numbers({}, [{ day: "Mon", done: 0.5, open: 2 }])).toContain("0.5");
+});
+
 describe("times", () => {
   it("are what the viewer's clock shows", () => {
     const noon = new Date(2026, 0, 5, 12, 30);

@@ -143,6 +143,9 @@ function Form() {
         <Field label="Slug" error="Another task has this slug.">
           <Input defaultValue="paint" />
         </Field>
+        <Field label="Photo">
+          <Input type="file" accept="image/*" />
+        </Field>
         <Field label="Notes">
           <Textarea placeholder="What there is to know" />
         </Field>
