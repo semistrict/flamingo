@@ -175,6 +175,8 @@ export async function handleBootstrapRequest(request: Request, env: Env, url: UR
     };
     const orgId = createId("org");
     const ownerUserId = createId("user");
+    const ownerName = body.ownerName ?? "Owner";
+    const ownerRoles = ["admin", "member"];
     const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
     await orgStub.initOrg({
       orgId,
@@ -182,16 +184,18 @@ export async function handleBootstrapRequest(request: Request, env: Env, url: UR
       opsLimit: body.opsLimit ?? 100_000,
     });
     const userStub = env.USER_DO.getByName(doNames.user(ownerUserId));
-    await userStub.upsertUser({ userId: ownerUserId, displayName: body.ownerName ?? "Owner" });
+    await userStub.upsertUser({ userId: ownerUserId, displayName: ownerName });
     await userStub.linkOrg(orgId);
     const memberStub = env.MEMBER_DO.getByName(doNames.member(orgId, ownerUserId));
     await memberStub.upsertMember({
       orgId,
       principalId: ownerUserId,
       principalType: "user",
-      roles: ["admin", "member"],
+      roles: ownerRoles,
       siteGrants: ["*"],
     });
+    // The owner acts by API key, perhaps without ever signing in, and is one of the organization's people.
+    await orgStub.recordMember({ userId: ownerUserId, roles: ownerRoles, name: ownerName });
     const ownerKey = await orgStub.issueApiKey({
       principalId: ownerUserId,
       principalType: "user",

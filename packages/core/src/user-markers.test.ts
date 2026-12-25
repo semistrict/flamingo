@@ -14,8 +14,10 @@ const task: RecordEnvelope = {
   updatedAt: "2026-01-01T00:00:00.000Z",
   ownerId: null,
   sessionId: null,
+  createdBy: null,
+  updatedBy: null,
   data: { assignee: ana, watchers: [ana, ben], log: [{ by: ben }] },
-} as RecordEnvelope;
+};
 
 describe("$user, a person as a value", () => {
   it("equals the same person, whatever name either carries, with or without $eq", () => {

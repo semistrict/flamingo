@@ -16,10 +16,15 @@ const BROWSER_SOURCES = new URL("../../../apps/cloudflare/src/browser/", import.
 const KIT_SOURCES = ["ui-kit.css", ...readdirSync(new URL("ui-kit/", BROWSER_SOURCES)).map((file) => `ui-kit/${file}`)];
 const COLOR_MIX = /color-mix\((?:[^()]|\([^()]*\))*\)/g;
 
+/** The kit's own colors, such as an alert's, with the first that each is given. */
+const OWN_COLOR = /(--fl-[a-z-]*color):\s*([^;]+);/g;
+
 const mixesIn = (source: string) => source.match(COLOR_MIX) ?? [];
+const kit = KIT_SOURCES.map((file) => readFileSync(new URL(file, BROWSER_SOURCES), "utf8")).join("\n");
+const ownColors = new Map([...kit.matchAll(OWN_COLOR)].reverse().map(([, name, value]) => [name!, value!]));
 const mixes = [
   ...new Set([
-    ...KIT_SOURCES.flatMap((file) => mixesIn(readFileSync(new URL(file, BROWSER_SOURCES), "utf8"))),
+    ...mixesIn(kit),
     ...[FLAMINGO_DEFAULT_LIGHT_COLORS, FLAMINGO_DEFAULT_DARK_COLORS].flatMap((theme) => Object.values(theme).flatMap(mixesIn)),
   ]),
 ];
@@ -58,7 +63,7 @@ const TINTED_THEMES: Record<string, ThemeColorOverrides> = {
 
 for (const [name, colors] of Object.entries(TINTED_THEMES)) {
   test(`every mix is a color in ${name}`, async ({ page }) => {
-    const variables = Object.entries(colors).map(([key, value]) => [THEME_COLOR_TOKENS[key as ThemeColorKey], value] as const);
+    const variables = [...Object.entries(colors).map(([key, value]) => [THEME_COLOR_TOKENS[key as ThemeColorKey], value] as const), ...ownColors];
 
     const computed = await page.evaluate(
       ({ variables, mixes }) => {

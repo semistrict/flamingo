@@ -38,19 +38,21 @@ export function Places({ account }) {
         </div>
       </SidebarHeader>
       <SidebarContent>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton render={<Link to="/" activeOptions={{ exact: true }} />}>
-              <Inbox /> <span>Inbox</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-        <SidebarGroup render={<nav aria-label="Pinned" />}>
+        <SidebarGroup role="navigation" aria-label="Desk">
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton render={<Link to="/" activeOptions={{ exact: true }} />}>
+                <Inbox /> <span>Inbox</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroup>
+        <SidebarGroup role="navigation" aria-label="Pinned">
           <SidebarGroupLabel>Pinned</SidebarGroupLabel>
           <SidebarMenu>{pinned.map((name) => link(name))}</SidebarMenu>
           {pinned.length === 0 && <span className="fl-muted none">{pins.error?.message ?? "Pin repos to keep them here."}</span>}
         </SidebarGroup>
-        <SidebarGroup render={<nav aria-label="Repositories" />}>
+        <SidebarGroup role="navigation" aria-label="Repositories">
           <SidebarGroupLabel>Repositories</SidebarGroupLabel>
           <Input size="sm" aria-label="Filter repositories" placeholder="Filter repositories…" value={filter} onChange={(event) => setFilter(event.target.value)} />
           <SidebarMenu>{found.map((repo) => link(repo.full_name, repo.private))}</SidebarMenu>
