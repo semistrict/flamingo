@@ -241,21 +241,24 @@ function parseBindingCallers<T extends { name: string; bindingName: string; meth
     const label = `${kind === "schedule" ? "Schedule" : "Trigger"} '${spec.name}'`;
     if (names.has(spec.name)) throw new FlamingoError("INVALID_QUERY", `Duplicate ${kind} name '${spec.name}' in ${file}.`);
     names.add(spec.name);
-    const binding = bindings.find(({ name }) => name === spec.bindingName);
-    if (!binding) {
-      throw new FlamingoError("INVALID_QUERY", `${label} references unknown binding '${spec.bindingName}'.`, {
-        hint: `Declare binding '${spec.bindingName}' in bindings/ or ${file} before a ${kind} calls it.`,
-      });
-    }
-    if (!isCallableMethod(spec.method) || !binding.methods.includes(spec.method)) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `${label} references unknown or disallowed method '${spec.method}' on binding '${spec.bindingName}'.`,
-        { details: { bindingName: spec.bindingName, method: spec.method, availableMethods: binding.methods } },
-      );
-    }
+    assertBindingMethod(label, spec, bindings);
     return spec;
   });
+}
+
+/** The method `label` names is one of a binding declared in the same commit. */
+function assertBindingMethod(label: string, { bindingName, method }: { bindingName: string; method: string }, bindings: readonly ValidatedBinding[]): void {
+  const binding = bindings.find(({ name }) => name === bindingName);
+  if (!binding) {
+    throw new FlamingoError("INVALID_QUERY", `${label} references unknown binding '${bindingName}'.`, {
+      hint: `Declare binding '${bindingName}' in bindings/ or flamingo.jsonc: what calls it is deployed with it.`,
+    });
+  }
+  if (!isCallableMethod(method) || !binding.methods.includes(method)) {
+    throw new FlamingoError("INVALID_QUERY", `${label} references unknown or disallowed method '${method}' on binding '${bindingName}'.`, {
+      details: { bindingName, method, availableMethods: binding.methods },
+    });
+  }
 }
 
 /**
@@ -480,7 +483,8 @@ export async function prepareGitConfigFromCommit(
     bindings.push(await deps.validateBindingSource(name, input));
   }
 
-  // 5. What calls the bindings: cron schedules (`manifest.schedules`) and triggers (`manifest.triggers`)
+  // 5. What calls the bindings: outside APIs' webhooks, cron schedules (`manifest.schedules`) and triggers (`manifest.triggers`)
+  for (const [id, { webhook }] of apisById) if (webhook) assertBindingMethod(`The webhook of API '${id}'`, webhook, bindings);
   const file = manifestFilename ?? "flamingo.jsonc";
   const schedules =
     manifest.schedules === undefined

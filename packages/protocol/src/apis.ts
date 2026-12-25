@@ -17,6 +17,7 @@ import {
   type ProviderOAuth,
 } from "./provider-catalog.ts";
 import { SecretValueSchema } from "./secrets.ts";
+import { ApiWebhookSchema } from "./webhooks.ts";
 
 /**
  * Outside APIs a database's hosted pages may call (`flamingo:apis`).
@@ -490,6 +491,8 @@ export const SiteApiSchema = z
     paths: z.array(z.string().startsWith("/").max(512)).min(1).max(64).default(["/"]),
     methods: z.array(z.enum(SITE_API_METHODS)).min(1).default([...SITE_API_METHODS]),
     auth: SiteApiAuthSchema,
+    /** The calls the service makes to this site, if any. */
+    webhook: ApiWebhookSchema.optional(),
   })
   .strict();
 export type SiteApi = z.infer<typeof SiteApiSchema>;

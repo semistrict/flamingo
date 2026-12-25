@@ -219,6 +219,8 @@ async onReminder({ params, record }: FlamingoTriggerEvent): Promise<void> {
 - **On deploy,** a new `at` trigger also minds the times documents already hold, those past included; a new `on` trigger starts with the next write. Rolling back to a checkpoint does the same.
 - **Methods are public.** Whoever may invoke the binding can call them too, with any event: check `this.env.CALLER.principalType === "service"` as above, or do only what the database says is due, as `examples/board` does.
 
+For calls from outside services (a push, a payment, a message), give the API a [webhook](page-apis.md#webhooks-when-the-service-calls-you): Flamingo checks who sent each one, then calls the binding's method.
+
 A site has at most 20 triggers. `bindings_manage({ siteId, action: "triggers" })` and the Console's Bindings tab show what each still owes and its last error; the failures are in the site log.
 
 ## Trust: Bindings Are Server Code

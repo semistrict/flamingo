@@ -8,6 +8,7 @@ import {
 import { BindingNameSchema } from "./code.ts";
 import { BindingScheduleCreateSchema } from "./schedules.ts";
 import { MAX_TRIGGERS_PER_DATABASE, TriggerSpecSchema } from "./triggers.ts";
+import { ApiWebhookSchema } from "./webhooks.ts";
 import { SecretValueSchema } from "./secrets.ts";
 import { MAX_SLUG_LENGTH, SLUG_PATTERN } from "./slugs.ts";
 import {
@@ -235,6 +236,7 @@ export const ProjectApiSpecSchema = z
     paths: z.array(z.string().startsWith("/").max(512)).min(1).max(64).default(["/"]),
     methods: z.array(z.enum(SITE_API_METHODS)).min(1).default([...SITE_API_METHODS]),
     auth: ProjectApiAuthSchema,
+    webhook: ApiWebhookSchema.extend({ secret: z.union([SecretValueSchema, SecretEnvRefSchema, z.null()]).default(null) }).optional(),
   })
   .strict();
 export type ProjectApiSpec = z.infer<typeof ProjectApiSpecSchema>;

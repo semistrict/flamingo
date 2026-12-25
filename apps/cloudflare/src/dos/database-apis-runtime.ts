@@ -1,4 +1,4 @@
-import type { AuthContext, SiteApi, SiteApiStatus } from "@flamingo/protocol";
+import type { ApiWebhook, AuthContext, SiteApi, SiteApiStatus } from "@flamingo/protocol";
 import type { Consumer } from "./connections.ts";
 import type { ApiOAuthClient, ApiOAuthStart, ApiTokens } from "./page-apis.ts";
 import type { SharedApiCallPlan } from "./shared-api.ts";
@@ -130,6 +130,12 @@ export class DatabaseApisRuntimeStore {
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
     return fulfillSecretRequest(this.deps, auth, id, value);
+  }
+
+  /** An API's webhook, to check a request against (only the Worker's webhook route asks, for nobody). */
+  async webhook(apiId: string): Promise<{ webhook: ApiWebhook; secret: string | null } | null> {
+    this.deps.getMetaOrThrow();
+    return this.deps.pageApis.webhook(apiId);
   }
 
   async setApiSecret(

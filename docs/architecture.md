@@ -141,7 +141,9 @@ Code never runs inside `DatabaseDO` or the Worker's own isolate. The Worker runs
 
 Triggers (`triggers` in `flamingo.jsonc`, `dos/database-triggers.ts`) call a binding because of a document. The write engine hands every write's changes, cascades included, to `recordWritesSync` in the write's own transaction, which keeps one `_trigger_events` row per trigger and document: due now for an `on` trigger, at the time the document names for an `at` trigger (the document is the wake-up: there is no timer to manage beside it). The `triggers` task then claims due rows (attempt counted, retry time set) before calling, so an eviction during a call repeats it, and removes a row only if its `seq` is still the one it told of. Up to 50 calls of one trigger share a run; one that failed before runs alone. The caller's `uid` (`sys_trigger:<name>`) is how writes made by a write trigger's call are kept from setting off write triggers.
 
-Bindings are reached only from code, pages, clients, schedules and triggers, never registered as MCP tools of their own, so the `/mcp` tool list stays constant whatever the databases hold.
+Webhooks (`webhook` in `apis/<id>.jsonc`, `api/webhooks-api.ts`) are an outside API's calls to a binding. The manifest already says who the service is and already has write-only secrets, so the shared secret is one more field of it (`webhook.secret`). The Worker reads the body (1 MiB at most), asks the `DatabaseDO` for the declaration and the secret, and checks the request (`isWebhookAuthentic` in `@flamingo/core`: a signature or token, described by data, with no code per service) before anything runs or counts against a quota. The method then runs as `sys_webhook:<apiId>` in an ordinary run while the service waits: nothing is queued, since services send again what was not answered. The answer comes from the origin people are signed in to, so it is always plain text or JSON.
+
+Bindings are reached only from code, pages, clients, schedules, triggers and webhooks, never registered as MCP tools of their own, so the `/mcp` tool list stays constant whatever the databases hold.
 
 ### Watches: bindings push, callers never poll
 

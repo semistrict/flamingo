@@ -55,6 +55,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `device-login-api.ts`, `oauth-shared.ts` | Device login (`/oauth/device_authorization`, `/oauth/device/approve`, `/oauth/revoke`, and its `/oauth/token` grants); request parsing and approver checks shared with `oauth-api.ts` |
 | `assets-api.ts` | Worker-signed single/multipart R2 asset upload/download endpoints and `<1 MiB` proxy uploads |
 | `realtime-api.ts` | LiveQuery WebSocket upgrade handshakes and hibernation routing |
+| `webhooks-api.ts` | Calls from outside APIs to stored bindings, once shown to come from them |
 | `embed-api.ts` | Hosted pages inside other apps: a grant for the app's assertion about its viewer, and opening the page (`src/embed/`) |
 | `docs-api.ts` | Markdown docs (`/docs/*`), `/llms.txt`, and public command catalog endpoints (`/v1/commands/*`) |
 | `console-databases-api.ts`, `console-identity-api.ts`, `console-inbox-api.ts` | Console data APIs for databases/folders/Inspector, org/member identity & themes, and personal inbox/workspace state |

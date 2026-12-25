@@ -42,6 +42,7 @@ export interface DatabaseApisRuntimeDependencies {
     | "oauthStart"
     | "oauthClient"
     | "deleteConnectionSync"
+    | "webhook"
   >;
   /** Encrypted secret storage for API credentials. */
   secretStore: Pick<SecretStore, "seal" | "setFieldSync">;

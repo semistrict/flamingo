@@ -11,6 +11,7 @@ import type {
   BatchOperation,
   BindingSchedule,
   BindingScheduleCreateInput,
+  ApiWebhook,
   BindingScheduleRun,
   BindingScheduleUpdateInput,
   CheckpointRecord,
@@ -735,6 +736,11 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
     return this.stores.apisRuntime.fulfillSecretRequest(auth, id, value);
+  }
+
+  /** An outside API's webhook and its secret, for the Worker to check what is posted to it. */
+  async getApiWebhook(apiId: string): Promise<{ webhook: ApiWebhook; secret: string | null } | null> {
+    return this.stores.apisRuntime.webhook(apiId);
   }
 
   async setApiSecret(

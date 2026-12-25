@@ -1,6 +1,7 @@
 import type { FlamingoBackend } from "@flamingo/commands";
 import {
   PROVIDER_CATALOG,
+  webhookPath,
   type ProviderId,
 } from "@flamingo/protocol";
 import { assertDatabaseGrant } from "../auth.ts";
@@ -73,6 +74,7 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
         apis: installed.map((r) => ({
           id: r.id,
           ...r.data,
+          ...(r.data.webhook ? { webhook: { ...(r.data.webhook as object), url: new URL(webhookPath(auth.orgId, input.siteId, r.id), origin).href } } : {}),
           status: statuses.find((s) => s.id === r.id) ?? null,
         })),
       };

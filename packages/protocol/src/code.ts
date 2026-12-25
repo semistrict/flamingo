@@ -270,6 +270,24 @@ interface FlamingoTriggerEvent {
   record: FlamingoRecord | null;
 }
 
+/** What the method named in the webhook of an outside API (apis/<id>.jsonc) is called with, once the request is known to come from the service. The service may send one twice. */
+interface FlamingoWebhookEvent {
+  /** The API's ID. */
+  api: string;
+  /** By lowercase name. */
+  headers: Record<string, string>;
+  query: Record<string, string>;
+  /** As it was sent: JSON.parse it if it is JSON. */
+  body: string;
+  receivedAt: string;
+}
+
+/** What that method may return to answer with something else than an empty 204. A body that is not a string is sent as JSON. */
+interface FlamingoWebhookAnswer {
+  status?: number;
+  body?: unknown;
+}
+
 interface FlamingoRecord {
   id: string;
   path: string;

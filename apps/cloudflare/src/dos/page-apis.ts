@@ -3,6 +3,8 @@ import {
   isSecretRef,
   SiteApiSchema,
   resolveOAuthConfig,
+  WEBHOOK_SECRET_FIELD,
+  type ApiWebhook,
   type AuthContext,
   type SiteApi,
   type SiteApiOAuth,
@@ -188,6 +190,7 @@ export function apiSecretFieldPaths(api: SiteApi): Set<string> {
       if (value === null || isSecretRef(value)) fields.add(`auth.query.${name}`);
     }
   }
+  if (api.webhook) fields.add(WEBHOOK_SECRET_FIELD);
   return fields;
 }
 
@@ -214,6 +217,10 @@ function maskApiDataWithHints(
       const stored = hints.get(`auth.query.${name}`);
       query[name] = stored ? ({ $secret: true, hint: stored.hint, setAt: stored.setAt } satisfies SecretRef) : null;
     }
+  }
+  if (api.webhook) {
+    const stored = hints.get(WEBHOOK_SECRET_FIELD);
+    out.webhook = { ...api.webhook, secret: stored ? ({ $secret: true, hint: stored.hint, setAt: stored.setAt } satisfies SecretRef) : null };
   }
   return out;
 }
@@ -412,6 +419,17 @@ export class PageApiStore {
       query: await resolve("query", auth.query),
       secretValues,
       hasSecretQuery,
+    };
+  }
+
+  /** API `apiId`'s webhook, and the secret shared with its sender (`null` until entered). `null`: it has none. */
+  async webhook(apiId: string): Promise<{ webhook: ApiWebhook; secret: string | null } | null> {
+    const installed = this.getSync(apiId);
+    if (!installed.api.webhook) return null;
+    const sealed = this.secrets.snapshotSync(installed.path).get(WEBHOOK_SECRET_FIELD);
+    return {
+      webhook: installed.api.webhook,
+      secret: sealed ? await this.secrets.decrypt(installed.path, WEBHOOK_SECRET_FIELD, sealed) : null,
     };
   }
 

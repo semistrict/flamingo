@@ -246,6 +246,7 @@ Site-local API manifests (`apis/<id>.jsonc`) continue to work for single-site se
 | `paths` | Allowed path patterns (default `["/"]`). Supports exact paths, terminal `/*`, and interior `*` segments. |
 | `methods` | Allowed HTTP methods (default: GET, HEAD, POST, PUT, PATCH, DELETE). |
 | `auth` | Use `none`, `connection` (recommended for shared credentials), `headers`, or `oauth2`. |
+| `webhook` | The calls the service makes to the site, if any: see [Webhooks](#webhooks-when-the-service-calls-you). |
 
 Requests outside `hosts`, `paths`, or `methods` fail with `FORBIDDEN_SCOPE`. Flamingo never forwards the viewer's cookies or method-override headers (`X-HTTP-Method-Override` and similar), and passes back only safe content headers (`Content-Type`, `ETag`, `Location`, `Retry-After`, `Link`, `X-*`, …), never `Set-Cookie`.
 
@@ -292,6 +293,66 @@ connectButton.onclick = async () => {
 ```
 
 Calling an OAuth API that is not connected fails with `API_NOT_CONNECTED`.
+
+## Webhooks: When the Service Calls You
+
+A manifest's `webhook` lets the service call a [stored binding](code.md#stored-bindings-deployed-via-git) of the site, without a server of yours in between:
+
+```jsonc
+// apis/github.jsonc
+{
+  "name": "GitHub",
+  "hosts": ["api.github.com"],
+  "auth": { "type": "none" },
+  "webhook": {
+    "bindingName": "TRACKER",
+    "method": "onGitHub",
+    "verify": { "type": "hmac-sha256", "header": "X-Hub-Signature-256", "prefix": "sha256=" },
+    "secret": null
+  }
+}
+```
+
+```ts
+// In the binding
+async onGitHub({ headers, body }: FlamingoWebhookEvent): Promise<void> {
+  if (headers["x-github-event"] !== "pull_request") return;
+  const { action, pull_request: pull } = JSON.parse(body);
+  await this.env.DB.transaction(async (tx) => {
+    const id = headers["x-github-delivery"]!;
+    if (await tx.get(`deliveries/${id}`)) return;       // sent twice
+    tx.create("deliveries", {}, { id });
+    tx.create("news", { text: `${pull.title}: ${action}` });
+  });
+}
+```
+
+1. Deploy the manifest with the binding. `apis_manage({ action: "list", siteId })` (or `flamingo apis list`) shows the webhook's `url`: `POST /webhooks/<orgId>/<siteId>/<apiId>`.
+2. Have an owner enter the secret the service signs with: `apis_manage({ action: "request_secret", siteId, path: "flamingo:apis/github", field: "webhook.secret" })`. Until then every call is refused.
+3. Give the service the URL.
+
+**Nothing runs for a request that does not prove who sent it** (`401`), and how it does is what `verify` says:
+
+| `verify` | |
+| :--- | :--- |
+| `type: "hmac-sha256"` | The service signs each request with the secret. |
+| `header`, `prefix` | Where the signature is, and what comes before it. The header may hold several, separated by commas or spaces. |
+| `encoding` | Of the signature: `hex` (default) or `base64`. |
+| `payload` | What is signed, if more than the body: text with `{body}`, `{timestamp}` and `{<header>}` filled in. |
+| `timestamp` | Where the signed time is (`header`, `prefix`), in Unix seconds. Requests more than `toleranceSeconds` (300) old are refused, so nobody can send a recorded one again. |
+| `secretEncoding` | `base64` when the secret is a key written in base64, with or without a prefix such as `whsec_`. |
+| `type: "token"`, `header` | The service sends the secret itself in this header. Use it only if the service does not sign. |
+
+| Service | `verify` |
+| :--- | :--- |
+| Slack | `{ "type": "hmac-sha256", "header": "X-Slack-Signature", "prefix": "v0=", "payload": "v0:{timestamp}:{body}", "timestamp": { "header": "X-Slack-Request-Timestamp" } }` |
+| Stripe | `{ "type": "hmac-sha256", "header": "Stripe-Signature", "prefix": "v1=", "payload": "{timestamp}.{body}", "timestamp": { "header": "Stripe-Signature", "prefix": "t=" } }` |
+| Linear | `{ "type": "hmac-sha256", "header": "Linear-Signature" }` |
+| [Standard Webhooks](https://www.standardwebhooks.com) | `{ "type": "hmac-sha256", "header": "webhook-signature", "encoding": "base64", "secretEncoding": "base64", "payload": "{webhook-id}.{timestamp}.{body}", "timestamp": { "header": "webhook-timestamp" } }` |
+
+- The method gets `{ api, headers, query, body, receivedAt }`: headers by lowercase name (without cookies and credentials), the body as text, up to 1 MiB. `this.env.CALLER.uid` is `sys_webhook:<apiId>`, so a method that pages can call too can tell.
+- It may return `{ status, body }` to answer (a string as plain text, anything else as JSON); without, the answer is an empty `204`. If it throws, the answer is a `500`, for the service to try again, and the reason is in the site's log.
+- **Services send some things twice**, and give up on answers that take long (often after 10 seconds). Keep the delivery's ID, as above, and leave slow work to a [trigger](code.md#triggers-calls-because-of-documents) on what you wrote.
 
 ## Secrets (`$secret`)
 

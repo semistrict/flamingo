@@ -119,7 +119,7 @@ export interface EmulatorHandle {
   readonly gitUrl: string;
   readonly dashboardUrl: string;
   readonly upstream: string | undefined;
-  /** What the project has that the emulator cannot run, and so left out (`bindings/*.ts`, schedules, triggers). */
+  /** What the project has that the emulator cannot run, and so left out (`bindings/*.ts`, schedules, triggers, webhooks). */
   readonly skippedConfig: readonly string[];
   /** List all emulated users currently provisioned in this emulator. */
   listUsers(): EmulatedUserSummary[];

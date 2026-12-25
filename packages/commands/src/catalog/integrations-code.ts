@@ -54,7 +54,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     description: [
       "Inspect Git-deployed outside APIs (`apis/*.jsonc`, for hosted pages' `site.fetch(url)`) and mint one-time secret entry links:",
       "`list` (`data:read`) — list installed APIs (secrets shown as `{ $secret: true, hint }`) and OAuth connection status;",
-      "`request_secret` (`site:manage`) — mint a one-time 1-hour link where a database owner types a secret for an installed API `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you.",
+      "`request_secret` (`site:manage`) — mint a one-time 1-hour link where a database owner types a secret for an installed API `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you. An API with a `webhook` shows its `url`; its secret is the field `webhook.secret`.",
     ].join(" "),
     requiredScopes: [["data:read", "site:manage"]],
     authorize: async (_backend, auth, rawInput) => {
