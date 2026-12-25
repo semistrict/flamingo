@@ -47,7 +47,7 @@ command its sandbox refused, or a tool that only works in production (below).
 - **The grader** acts as the site's members, through `@flamingo/client`, Git and Chromium. It never
   looks at how the agent got there, and no model judges anything. Tasks about choosing a library
   (`support-load`, `stock-check`, `on-call-guide`, `laptop-register`, `shift-handover`, `handbook-search`,
-  `part-library`) also look at the packages the site imports: a page may work with a chart drawn by
+  `part-library`, `meeting-notes`) also look at the packages the site imports: a page may work with a chart drawn by
   hand, and still show that the agent did not learn of `flamingo/charts`.
 
 The emulator cannot run code, so it does not offer `code_execute`, `code_describe` or

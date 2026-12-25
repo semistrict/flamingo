@@ -36,6 +36,7 @@ import {
   useLive,
 } from "../src/index.ts";
 import { DIAGRAMS, MARKDOWN, SOURCE } from "./samples.ts";
+import { Writing } from "./writing.tsx";
 
 const PEOPLE = [
   { value: null, label: "Anyone" },
@@ -59,6 +60,7 @@ export function App() {
         <Numbers />
         <Charts />
         <Data />
+        <Writing />
         <Buttons />
         <Form />
         <Popups />

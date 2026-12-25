@@ -164,6 +164,7 @@ A page loads one of these only when the app imports it, so import what suits the
 | `flamingo/command` | [A command palette](#finding-by-typing) (⌘K) |
 | `flamingo/combobox` | [A choice among many](#finding-by-typing), found by typing; one or several. For a few, use `Select` |
 | `flamingo/calendar` | [A day or a range of days](#days): `DatePicker` and `Calendar` |
+| `flamingo/editor` | [Text that people format](#formatted-text): headings, lists, tasks, links. For plain text, use `Textarea` |
 | `flamingo/3d` | [Things in 3D](#3d) that can be turned: a model from a file, or shapes of your own |
 
 ## Charts and Icons
@@ -271,6 +272,19 @@ import { Calendar, DatePicker } from "flamingo/calendar";
 
 - **`DatePicker`** takes and gives a text such as `2026-03-05`, or null: store that, and it sorts and means the same day everywhere. `min` and `max` are such texts too. On a phone it is the phone's own.
 - **`Calendar`** shows the month in the page, with `Date` objects: one, several (`mode="multiple"`) or a range (`{ from, to }`).
+
+## Formatted Text
+
+```jsx
+import { Editor } from "flamingo/editor";
+
+<Field label="Notes"><Editor value={notes} onChange={setNotes} placeholder="What was decided?" /></Field>
+<Markdown>{meeting.data.notes}</Markdown>
+```
+
+- **`Editor`** shows text as it will look, with buttons for headings, lists, tasks, quotes, links and code. `value` and what `onChange` is called with are Markdown (a text, not an event): store that, and show it with `Markdown`.
+- **People need not know Markdown,** and those who do can type or paste it. A button changes to the source and back. Text with parts that the editor would lose, such as HTML, opens as source.
+- **Save with a button,** or some time after the last change: `onChange` is called on every key.
 
 ## 3D
 

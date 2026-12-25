@@ -3,6 +3,7 @@ import { collabBoard } from "./collab-board.ts";
 import { guestbook } from "./guestbook.ts";
 import { handbookSearch } from "./handbook-search.ts";
 import { laptopRegister } from "./laptop-register.ts";
+import { meetingNotes } from "./meeting-notes.ts";
 import { onCallGuide } from "./on-call-guide.ts";
 import { openDealsReport } from "./open-deals-report.ts";
 import { ordersLookup } from "./orders-lookup.ts";
@@ -31,4 +32,5 @@ export const TASKS: readonly EvalTask[] = [
   shiftHandover,
   handbookSearch,
   partLibrary,
+  meetingNotes,
 ];

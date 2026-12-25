@@ -1,0 +1,208 @@
+/* A field for formatted text: `flamingo/editor`. The text itself looks as `<Markdown>` shows it (prose.css). */
+
+.fl-editor {
+  min-width: 0;
+  border: 1px solid var(--input);
+  border-radius: calc(var(--radius) - 2px);
+  background: color-mix(in oklab, var(--background) 82%, var(--card));
+  color: var(--foreground);
+  font-size: 14px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.fl-editor:has(.fl-editor-text:focus) {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
+}
+
+.fl-editor:has([aria-invalid="true"]) {
+  border-color: var(--destructive);
+}
+
+.fl-editor[data-disabled] {
+  opacity: 0.5;
+}
+
+/* At hand in a long text, and one line on a phone, to be pushed sideways. */
+.fl-editor-toolbar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 3px) calc(var(--radius) - 3px) 0 0;
+  background: var(--card);
+}
+
+.fl-editor-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: calc(var(--radius) - 4px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fl-editor-button:hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.fl-editor-button[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--primary) 16%, transparent);
+  color: var(--foreground);
+}
+
+.fl-editor-button[data-disabled] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.fl-editor-button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.fl-editor-source-button {
+  margin-left: auto;
+}
+
+.fl-editor-separator {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border);
+}
+
+.fl-editor-note {
+  padding: 0 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.fl-editor-text {
+  position: relative;
+  min-height: 120px;
+  padding: 10px 12px;
+  outline: none;
+  white-space: break-spaces;
+  font-variant-ligatures: none;
+}
+
+.fl-editor-source {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  field-sizing: content;
+}
+
+.fl-editor-text .is-editor-empty:first-child::before {
+  float: left;
+  height: 0;
+  color: var(--muted-foreground);
+  content: attr(data-placeholder);
+  pointer-events: none;
+}
+
+.fl-editor-text ul[data-type="taskList"] {
+  padding-left: 0.2em;
+  list-style: none;
+}
+
+.fl-editor-text ul[data-type="taskList"] > li {
+  display: flex;
+  gap: 0.5em;
+}
+
+.fl-editor-text ul[data-type="taskList"] > li > label {
+  flex: none;
+  user-select: none;
+}
+
+.fl-editor-text ul[data-type="taskList"] > li input {
+  width: 1em;
+  height: 1em;
+  margin: 0;
+  vertical-align: -0.1em;
+  accent-color: var(--primary);
+}
+
+.fl-editor-text ul[data-type="taskList"] > li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.fl-editor-text li p,
+.fl-editor-text :is(td, th) p {
+  margin-block: 0;
+}
+
+.fl-editor-text pre {
+  padding: 10px 12px;
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--code-background);
+  color: var(--code-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  white-space: pre-wrap;
+}
+
+.fl-editor-image {
+  padding: 0.1em 0.45em;
+  border-radius: 5px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.fl-editor-text .tableWrapper {
+  overflow-x: auto;
+}
+
+.fl-editor-text .selectedCell,
+.fl-editor-text .ProseMirror-selectednode {
+  background: color-mix(in oklab, var(--primary) 16%, transparent);
+}
+
+.fl-editor-text .ProseMirror-gapcursor {
+  position: absolute;
+  display: none;
+  pointer-events: none;
+}
+
+.fl-editor-text.ProseMirror-focused .ProseMirror-gapcursor {
+  display: block;
+}
+
+.fl-editor-text .ProseMirror-gapcursor::after {
+  position: absolute;
+  top: -2px;
+  display: block;
+  width: 20px;
+  border-top: 1px solid var(--foreground);
+  content: "";
+}
+
+.fl-editor-text.ProseMirror-hideselection *::selection {
+  background: transparent;
+}

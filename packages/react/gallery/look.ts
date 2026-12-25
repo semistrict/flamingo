@@ -239,6 +239,66 @@ async function scenesIn(theme: ThemeName, width: number): Promise<void> {
   await page.close();
 }
 
+/** The editor, as people write: with Markdown's own marks, by paste, and with its buttons. */
+async function writing(): Promise<void> {
+  const { page, frame } = await open("light", 1200, 900);
+  const note = async (what: string, expected: string) => {
+    const is = () => frame.getByTestId("note").textContent();
+    for (let tries = 0; tries < 50 && (await is()) !== expected; tries++) await page.waitForTimeout(20);
+    if ((await is()) !== expected) problems.push(`editor: ${what} gives ${JSON.stringify(await is())}`);
+  };
+  const write = async (...lines: string[]) => {
+    for (const [index, line] of lines.entries()) {
+      if (index > 0) await page.keyboard.press("Enter");
+      await page.keyboard.type(line);
+    }
+  };
+  const clear = async () => {
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Backspace");
+  };
+  // The third editor's bar shows only its last button.
+  const button = (name: string) => frame.getByRole("button", { name, exact: true }).nth(1);
+  if (await button("Bold").isDisabled()) problems.push("editor: its buttons do nothing before one writes");
+  if ((await frame.getByRole("checkbox", { name: "Measure it" }).boundingBox())!.y + 20 < (await frame.getByText("Measure it").last().boundingBox())!.y) problems.push("editor: tasks are not beside their boxes");
+  await frame.getByText("Note", { exact: true }).click();
+  await write("## Fence", "It is **very** old and `flaky`", "- paint", "brush");
+  await note("typing", "## Fence\n\nIt is **very** old and `flaky`\n\n- paint\n- brush");
+  await clear();
+  await write("[ ] one", "two");
+  await note("typing tasks", "- [ ] one\n- [ ] two");
+  await clear();
+
+  const paste = (type: string, text: string) =>
+    frame.getByRole("textbox", { name: "Note", exact: true }).evaluate((field, { type, text }) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData(type, text);
+      field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    }, { type, text });
+  await paste("text/plain", "# One\n\n- [x] *two*");
+  await note("pasting Markdown", "# One\n\n- [x] *two*");
+  await clear();
+  await paste("text/html", '<h2 style="color: red">One</h2><p><span>two <b>three</b></span><script>4</script></p><a href="javascript:alert(1)">five</a>');
+  await note("pasting from another program", "## One\n\ntwo **three**\n\nfive");
+  await clear();
+
+  await write("the shop");
+  await page.keyboard.press("Shift+Home");
+  await button("Link").click();
+  await frame.getByRole("textbox", { name: "Address" }).fill("example.com/paint");
+  await page.keyboard.press("Enter");
+  await note("the link button", "[the shop](https://example.com/paint)");
+  await frame.waitForFunction(() => document.activeElement?.matches(".fl-editor-text")).catch(() => problems.push("editor: the cursor does not come back from the link's form"));
+  await page.keyboard.press("End");
+  await write(" now");
+  await note("writing on after a link", "[the shop](https://example.com/paint) now");
+  await button("Bold").focus();
+  await page.keyboard.press("ArrowRight");
+  if ((await frame.evaluate(() => document.activeElement?.getAttribute("aria-label"))) !== "Italic") problems.push("editor: the arrow keys do not go through the buttons");
+  await page.close();
+}
+
 /** Things in 3D, by mouse: they can be chosen, turned, and scrolled past. */
 async function scenes(): Promise<void> {
   const { page, frame } = await open3d("light", 1200);
@@ -310,7 +370,7 @@ async function touch(): Promise<void> {
 const themes = Object.keys(THEMES) as ThemeName[];
 await scenes();
 for (const theme of themes) await scenesIn(theme, theme.startsWith("custom") ? 390 : 1200);
-await Promise.all([keyboard(), touch(), popups("light", 390), popups("dark", 1200), popups("custom-light", 1200), popups("custom-dark", 390)]);
+await Promise.all([keyboard(), writing(), touch(), popups("light", 390), popups("dark", 1200), popups("custom-light", 1200), popups("custom-dark", 390)]);
 await Promise.all(themes.map((theme) => everything(theme, 390)));
 await Promise.all(themes.map((theme) => everything(theme, 1200)));
 await browser.close();

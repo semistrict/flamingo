@@ -47,5 +47,14 @@ export function kitPlugins(mermaidFile: string): Plugin[] {
       build.onResolve({ filter: /^mermaid$/ }, () => ({ path: `./${basename(mermaidFile)}`, external: true }));
     },
   };
-  return [reactOutside, mermaidBeside];
+  return [reactOutside, mermaidBeside, withoutMarkdownIt];
 }
+
+/** prosemirror-markdown sets up a parser that nobody asks for: the kit has one, and uses only what writes Markdown. */
+const withoutMarkdownIt: Plugin = {
+  name: "without-markdown-it",
+  setup(build) {
+    build.onResolve({ filter: /^markdown-it$/ }, ({ path }) => ({ path, namespace: "without" }));
+    build.onLoad({ filter: /.*/, namespace: "without" }, () => ({ contents: "export default () => null;" }));
+  },
+};

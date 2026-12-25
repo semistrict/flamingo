@@ -96,6 +96,15 @@
     --day: 42px;
   }
 
+  .fl-editor-text {
+    font-size: 16px;
+  }
+
+  .fl-editor-button {
+    min-width: 40px;
+    height: 40px;
+  }
+
   .fl-table-sort {
     min-height: 32px;
   }

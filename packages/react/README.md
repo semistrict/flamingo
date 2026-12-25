@@ -157,6 +157,23 @@ import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, C
 `DatePicker` takes and gives a text such as `2026-03-05`, or null, and is the device's own where there are fingers.
 `Calendar` has `Date` objects, one, several (`mode="multiple"`) or a range.
 
+## Text editor
+
+```tsx
+import { Editor } from "flamingo/editor";
+
+<Field label="Notes">
+  <Editor value={notes} onChange={setNotes} placeholder="What happened?" />
+</Field>
+```
+
+`Editor` is for text with headings, lists, tasks, tables, quotes, links and code, written as it will look. `value` and what `onChange` is called with are
+Markdown: store that, and show it with `Markdown`. Typed Markdown (`## `, `- `, `**bold**`) turns into what it means, and so does pasted
+Markdown. With `name` it is part of a form.
+
+Text with something that it cannot edit without losing it, such as HTML, opens as Markdown source instead, and
+the Markdown button changes between the two. It is built on [Tiptap](https://tiptap.dev), which is only in pages that import this. A plain `Textarea` is enough for text without formatting.
+
 ## 3D
 
 ```tsx

@@ -6,6 +6,7 @@ import { applyRules } from "./inline-rules.tsx";
 import type { MarkdownComponents, MarkdownProps } from "./markdown.tsx";
 import { parseMarkdown } from "./parse-markdown.ts";
 import { safeImage, safeLink } from "./safe-address.ts";
+import { isTaskBox, taskBoxOf } from "./tasks.ts";
 
 interface Options extends Pick<MarkdownProps, "components" | "inline"> {
   /** Within a link, which cannot have another in it. */
@@ -52,7 +53,7 @@ function element(node: Element, options: Options): ReactNode {
     case "kbd":
       return createElement(tag, null, contentOf(node, { components, inLink }));
     case "li":
-      return <li className={isTask(node) ? "fl-prose-task" : undefined}>{contentOf(node, options)}</li>;
+      return <li className={taskBoxOf(node) ? "fl-prose-task" : undefined}>{contentOf(node, options)}</li>;
     case "th":
     case "td":
       return createElement(tag, { ...allowedAttributes(node), style: alignmentOf(node) }, contentOf(node, options));
@@ -98,13 +99,6 @@ function Block({ code, render }: { code: Element; render: MarkdownComponents["co
 
 function TaskBox({ done }: { done: boolean }) {
   return <input type="checkbox" checked={done} disabled readOnly aria-label={done ? "Done" : "Not done"} />;
-}
-
-const isTaskBox = (node: Element | null) => node?.localName === "input" && node.getAttribute("type") === "checkbox";
-
-/** `- [x] this`, whose box is in a paragraph where the list's items are apart. */
-function isTask({ firstElementChild: first }: Element): boolean {
-  return isTaskBox(first?.localName === "p" ? first.firstElementChild : first);
 }
 
 const isCodeBlock = ({ childNodes: [only, more] }: Element) => !more && (only as Element | undefined)?.localName === "code";
