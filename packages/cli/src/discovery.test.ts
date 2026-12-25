@@ -153,7 +153,7 @@ it("passes on why the server cannot run a command instead of blaming the CLI's v
   const result = await run(["site", "preview", "--site", "site_test"], async () => Response.json(error, { status: 404 }));
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("cannot render pages, so it has no site_preview");
-  expect(result.stderr).toContain("browser of your own");
+  expect(result.stderr).toContain("npx @semistrict/flamingo dev preview");
   expect(result.stderr).not.toContain("npx @semistrict/flamingo@latest");
 });
 

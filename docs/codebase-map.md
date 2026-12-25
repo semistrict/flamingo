@@ -30,6 +30,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `audit-log.ts` | Shared append-only control-plane audit log store used by both `OrgDO` and `DatabaseDO` |
 | `org-do.ts`, `org-teams.ts` | Organization metadata, database/folder catalog, teams & inherited database roles, quotas/accounting, OIDC IdPs, org theme, templates, and org audit log |
 | `connections.ts` | Organization-level **Connections Hub** registrations, sealed credentials, maintainer lists, grant policies, safe probes (`test`), and retirement (`delete`) inside `OrgDO` |
+| `org-members.ts` | Who has signed in to the organization, for `OrgDO`: its members list when no identity provider has a directory |
 | `user-do.ts` | Global user identity and cross-org membership index |
 | `member-do.ts`, `member-workspace.ts`, `provider-accounts.ts`, `session-threads.ts` | Per-org member state: personal inbox & starred/recent workspace state, encrypted personal OAuth provider accounts & consents, and active agent thread sessions |
 | `database-do.ts` | Core per-database actor orchestrating records, Security Rules, LiveQuery WebSocket hibernation, assets, checkpoints, and usage |
@@ -99,11 +100,13 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 - **`cli.ts` & `agent-context.ts`:** Global flag parsing (including `--json-errors` canonical stderr envelopes, concise human `Details:` formatting, profiles, and destructive-action `--force` guards), dynamic command discovery, and command dispatch.
 - **`project.ts` & `project/`:** Git-backed `flamingo.jsonc` site project engine behind the thin `project.ts` barrel:
   - `project/types.ts`, `project/load.ts`, `project/build.ts`, `project/validate.ts`, `project/init.ts`, `project/seed.ts`
+  - `project/templates.ts`: what `init --template` starts from: `packages/cli/templates/*` and each `examples/*` with a `flamingo.jsonc`, shipped in the npm package
+  - `project/local-emulator.ts`: the project served locally, for `dev` and `dev preview`
 - **`commands/server-commands.ts` & `commands/discovery.ts`:** Auto-generates CLI subcommands from `FLAMINGO_COMMANDS` and live `/v1/commands` discovery schemas.
 - **`auth/`:** Serialized credential storage (`credential-store.ts`), token refresh (`credentials.ts`), OAuth 2.1 + temporary workspace login (`login.ts`, `oauth-provider.ts`), device login (`device-login.ts`).
 - **`commands/workflows/`:** Rich local & composite CLI workflows that extend or override raw server tools:
   - `login.ts` (`login`) & `setup.ts` (`logout`, `auth scopes`, `use`, `status`)
-  - `git.ts` (`git-credential`, `clone`, `deploy`), `project.ts` (`init`, `seed`), & `dev.ts` (`dev` local SQLite emulator)
+  - `git.ts` (`git-credential`, `clone`, `deploy`), `project.ts` (`init`, `seed`), `dev.ts` (`dev` local SQLite emulator), & `dev-preview.ts` (`dev preview` screenshots with the machine's own Chrome)
   - `site.ts` (`site create/rename/set-slug/checkpoint/rollback/audit/delete/check`) & `open.ts` (`open`), `doctor.ts` (`doctor`)
   - `cli-meta.ts` & `complete.ts` (`search`, `schema`, and shell completion generation)
   - `docs.ts` (`docs`, `docs search`, `skill` — offline embedded guides from `src/docs/embedded.json`)

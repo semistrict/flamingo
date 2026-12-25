@@ -116,7 +116,7 @@ second node with live failover, and running the image without Compose.
 | `tests/e2e` | `@flamingo/e2e` | Playwright end-to-end suite |
 | `tests/git-compat` | `@flamingo/git-compat` | Site Git server compared with Git's own, with fuzzing |
 | `tests/evals` | `@flamingo/evals` | Agent evals: real coding agents doing real jobs with Flamingo |
-| `examples/*` | — | Sources of the templates and example apps (Agent Board, issue tracker, polls, and more) |
+| `examples/*` | — | Example apps, each also a template for `flamingo init --template` (Agent Board, issue tracker, polls, and more) |
 
 `@flamingo/core` stays runtime-agnostic behind `StorageAdapter`, `RealtimeBus`, `AssetStore`,
 `MeterSink`, and `CodeRuntime` so a Node + Postgres runtime can plug in later.

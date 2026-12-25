@@ -1,5 +1,5 @@
 import type { BrowserWorker, Frame, HTTPRequest, Page } from "@cloudflare/puppeteer";
-import type { PreviewBrowserLauncher } from "../src/sites/preview.ts";
+import type { PreviewBrowserLauncher } from "../src/sites/preview-browser.ts";
 
 /** A fake Chromium (Cloudflare Browser Rendering) for preview and site-preview tests. */
 

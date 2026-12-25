@@ -119,6 +119,25 @@ export interface OrgOverview {
   eventsEpoch?: string;
 }
 
+export interface OrgMember {
+  userId: string;
+  displayName: string | null;
+  email: string | null;
+  roles: string[];
+  /** `active`, or what else the sign-in provider calls the membership. */
+  status: string;
+}
+
+export interface OrgMemberList {
+  count: number;
+  /**
+   * `directory`: everyone the sign-in provider lists as a member. `sign_ins`: the provider gives
+   * Flamingo no list, so only those who have signed in to Flamingo so far.
+   */
+  source: "directory" | "sign_ins";
+  members: OrgMember[];
+}
+
 export interface CheckpointRecord {
   checkpointId: string;
   bookmark: string;

@@ -61,7 +61,7 @@ const emulatorStubsPlugin: Plugin = {
   name: "flamingo-emulator-stubs",
   setup(b) {
     // Bindings / code_execute emulation is intentionally omitted in the local SQLite emulator,
-    // so stub `@flamingo/code-compiler` (and `@cloudflare/puppeteer`) to keep the runtime pure JS.
+    // so stub `@flamingo/code-compiler` to keep the runtime pure JS.
     b.onResolve({ filter: /^@flamingo\/code-compiler$/ }, (args) => ({
       path: args.path,
       namespace: "emulator-code-stub",
@@ -78,15 +78,6 @@ const emulatorStubsPlugin: Plugin = {
     }));
     b.onLoad({ filter: /.*/, namespace: "emulator-examples-stub" }, () => ({
       contents: "export const EXAMPLES = [];",
-      loader: "js",
-    }));
-    b.onResolve({ filter: /^@cloudflare\/puppeteer$/ }, (args) => ({
-      path: args.path,
-      namespace: "emulator-puppeteer-stub",
-    }));
-    b.onLoad({ filter: /.*/, namespace: "emulator-puppeteer-stub" }, () => ({
-      contents:
-        'export default { launch() { throw new Error("Cloudflare Browser Rendering is not available in the local emulator; use a local browser or Playwright against the emulator URL."); }, connect() { throw new Error("Cloudflare Browser Rendering is not available in the local emulator."); } };',
       loader: "js",
     }));
   },

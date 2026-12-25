@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeTokenResolver, resolveCredential } from "./auth.ts";
 import { CredentialStore } from "./auth/credential-store.ts";
+import { introduceSignIn } from "./auth/introduce.ts";
 
 const issuer = "https://auth.example.org";
 const mcpUrl = issuer + "/mcp";
@@ -49,6 +50,25 @@ describe("rotating stored OAuth credentials", () => {
     vi.stubGlobal("fetch", fetchFn);
     return { exchange, fetchFn };
   }
+
+  it("introduces a sign-in with its ID token, and with the access token where that is not taken", async () => {
+    const { store } = target();
+    await store.update(mcpUrl, () => ({ tokens: { access_token: "access", token_type: "Bearer", id_token: "id", issuer } }));
+    const server = (accepted: string) =>
+      vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        expect(String(url)).toBe(new URL("/auth/me", mcpUrl).toString());
+        return new Headers(init?.headers).get("Authorization") === `Bearer ${accepted}`
+          ? Response.json({ user: { claims: { email: "ada@acme.example" } }, org: { name: "Acme" } })
+          : Response.json({}, { status: 401 });
+      });
+    const names = { account: "ada@acme.example", organization: "Acme" };
+    const withIdToken = server("id");
+    expect(await introduceSignIn(mcpUrl, store, withIdToken)).toEqual(names);
+    expect(withIdToken).toHaveBeenCalledOnce();
+    expect(await introduceSignIn(mcpUrl, store, server("access"))).toEqual(names);
+    const unreachable = async () => { throw new TypeError("fetch failed"); };
+    expect(await introduceSignIn(mcpUrl, store, unreachable)).toEqual({ account: null, organization: null });
+  });
 
   it("serializes independent MCP and native callers and reuses the winner even after a late 401", async () => {
     const { exchange, fetchFn } = mockIssuer();

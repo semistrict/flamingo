@@ -2,14 +2,15 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { gitBlobTooLargeMessage, MAX_GIT_BLOB_BYTES } from "@flamingo/core/git";
-import { FlamingoError, SITE_AUTHORING_HINT } from "@flamingo/protocol";
+import { FlamingoError, SITE_AUTHORING_HINT, type OrgOverview } from "@flamingo/protocol";
 import { resolveBearerToken } from "../../auth/credentials.ts";
 import { printJson, requireSiteId, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, PROJECT_CONFIG_FILENAMES, updateConfigFile } from "../../config.ts";
 import { pushSiteDirectoryToGitDeploy, type PushSiteToGitDeployResult } from "../../git-deploy.ts";
 import { loadProject, seedProject, validateProjectOffline, type SeedProjectResult } from "../../project.ts";
 import { readProjectManifestOnly, runProjectSiteBuild } from "../../project/build.ts";
-import { deriveProjectSiteName } from "./project.ts";
+import { unseenProjectNote, whoCanOpen } from "../../project/deploy-notes.ts";
+import { deriveProjectSiteName } from "../../project/site-name.ts";
 
 interface GitRunResult {
   code: number;
@@ -392,6 +393,9 @@ const deployCommand: CliCommand = {
       return;
     }
 
+    const unseenNote = options.create === true ? await unseenProjectNote(targetDir, ctx.io.env) : null;
+    if (unseenNote) ctx.io.stderr(unseenNote);
+
     let siteId: string;
     let isNewSite = false;
     let connection: Awaited<ReturnType<CliContext["connect"]>>;
@@ -525,11 +529,13 @@ const deployCommand: CliCommand = {
       seedResult = await seedProject(connection, siteId, targetDir);
     }
 
-    // 5. Read the final recorded deploy metadata updated automatically by git-receive-pack.
-    const updatedGitStatus = (await connection.call("site_inspect", {
-      siteId,
-      section: "git",
-    })) as GitStatusInfo;
+    // 5. Read the final deploy metadata recorded by git-receive-pack, and whose site this is.
+    const [updatedGitStatus, org] = await Promise.all([
+      connection.call("site_inspect", { siteId, section: "git" }) as Promise<GitStatusInfo>,
+      // The site is live by now: a credential that may not read the organization is no failure.
+      (connection.call("org_inspect", { section: "overview" }) as Promise<OrgOverview>).catch(() => null),
+    ]);
+    const access = org ? whoCanOpen(org) : null;
 
     const siteUrl = `${ctx.requireServerUrl()}/sites/${encodeURIComponent(gitStatus.orgId)}/${encodeURIComponent(siteId)}/`;
     printJson(ctx.io, {
@@ -545,7 +551,10 @@ const deployCommand: CliCommand = {
       ...(seedResult ? { seed: seedResult } : {}),
       deploy: updatedGitStatus.deploy,
       siteUrl,
+      ...(access ? { access } : {}),
+      ...(unseenNote ? { next: unseenNote } : {}),
     });
+    if (access) ctx.io.stderr(access);
   },
 };
 

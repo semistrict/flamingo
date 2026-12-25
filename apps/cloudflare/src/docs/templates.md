@@ -1,4 +1,24 @@
-# Project Cloning & Reuse
+# Project Templates, Cloning & Reuse
+
+## Start From a Template
+
+`flamingo init` makes a project from a template: a starter, or a whole example to change into your own.
+
+```sh
+npx @semistrict/flamingo init --list-templates
+npx @semistrict/flamingo init my-doc --template explainer-doc
+cd my-doc
+npx @semistrict/flamingo dev --seed
+```
+
+- `app` (the default): a live list that signed-in members add to.
+- `page`: one page that stores nothing, whose rules let nobody write anything.
+- `data` (also `--no-site`): collections and rules with no page.
+- The examples: `agent-board`, `aws-ops`, `board`, `charts`, `cloudflare-ops`, `explainer-doc`, `github-desk`, `github-repo-pulse`, `issue-tracker`, `polls` and `workspace-calendar`. Each has a README.
+
+The templates come with the CLI, so this works offline.
+
+## Clone and Reuse a Site
 
 Because every Flamingo Site is backed by a standard Git repository containing `flamingo.jsonc`, `flamingo.rules`, `site/`, `apis/*.jsonc`, `bindings/*.ts`, and optional `seed.jsonc`, reusing or duplicating a site is just Git.
 
@@ -23,7 +43,7 @@ Every organization has an **Examples** folder with a site for each example proje
 
 ## Deploy a Fresh Copy From Any Site Repository
 
-To spin up a staging copy, fork an internal tool for another team, or deploy one of the example projects in `examples/*` (`agent-board`, `board`, `issue-tracker`, `polls`, `charts`, `explainer-doc`, `cloudflare-ops`, `aws-ops`):
+To spin up a staging copy or fork an internal tool for another team:
 
 ```sh
 # 1. Clone a source repo (either a Flamingo site or any Git repository with flamingo.jsonc)

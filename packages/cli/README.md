@@ -7,9 +7,13 @@ npx @semistrict/flamingo --help
 npx @semistrict/flamingo init my-app
 cd my-app
 npx @semistrict/flamingo dev           # local SQLite emulator + live site from disk
+npx @semistrict/flamingo dev preview   # a screenshot of the page, before anything is deployed
 npx @semistrict/flamingo login --server https://flamingo.semistrict.com
 npx @semistrict/flamingo deploy --create
 ```
+
+`npx @semistrict/flamingo init --list-templates` lists what else a project can start from.
+`npx @semistrict/flamingo status` says when a newer version of the CLI is out.
 
 `login` always requires an explicit server base URL (`--server <url>`, positional `<url>`, or `FLAMINGO_URL`) and saves it to your user config so subsequent commands use it automatically.
 

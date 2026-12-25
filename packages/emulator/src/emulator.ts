@@ -4,6 +4,8 @@ import type { Duplex } from "node:stream";
 import { createClient, type FlamingoClient } from "@flamingo/client";
 import { doNames, FlamingoError, type ProjectDevUserSpec } from "@flamingo/protocol";
 import { WebSocketServer, type WebSocket as NodeWs } from "ws";
+import { findChrome } from "./browser/find-chrome.ts";
+import { localChrome } from "./browser/local-chrome.ts";
 import {
   collectLocalConfigFiles,
   resolveLocalSitePageFromDir,
@@ -25,6 +27,7 @@ import {
   sitePathFor,
   subdomainSiteUrlFor,
 } from "./routes.ts";
+import { announceRunning } from "./running.ts";
 import {
   createInitialPersistedState,
   loadPersistedState,
@@ -75,7 +78,14 @@ export interface StartEmulatorOptions {
   users?: readonly ProjectDevUserSpec[];
   /** When true, browser requests with no cookie/subdomain start signed out instead of defaulting to `owner`. */
   defaultSignedOut?: boolean;
-  /** Override environment variables used when resolving the default home directory. */
+  /** Whether pages carry the bar that switches between the emulated users (default: true). */
+  userBar?: boolean;
+  /**
+   * The Chrome that `site_preview` renders in, started when first needed (default: the one installed
+   * on this machine). With `null`, or where there is none, the emulator does not offer `site_preview`.
+   */
+  chromePath?: string | null;
+  /** Override environment variables used when resolving the default home directory and finding Chrome. */
   env?: Record<string, string | undefined>;
 }
 
@@ -338,7 +348,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
         getUpstream: () => upstream,
       }),
     handleRpc: (request, mainTarget, rpcOptions) => handleNodeCapnwebRpc(request, mainTarget, rpcOptions),
-    shellBarScriptUrl: EMULATOR_BAR_SCRIPT_URL,
+    ...(options.userBar === false ? {} : { shellBarScriptUrl: EMULATOR_BAR_SCRIPT_URL }),
     ...(localSiteDir
       ? {
           resolveLocalSitePage: ({ orgId: targetOrgId, siteId: targetSiteId, route, viewerIsOwner }) => {
@@ -363,12 +373,16 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       : {}),
   };
 
+  const chromePath = options.chromePath === undefined ? findChrome(options.env) : options.chromePath;
+  const chrome = chromePath ? localChrome(chromePath) : null;
+
   baseBindings = {
     ASSETS_BUCKET: r2Bucket,
     SESSION_SECRET: state.secrets.sessionSecret,
     SECRETS_KEY: state.secrets.secretsKey,
     PLATFORM_ADMIN_SECRET: state.secrets.platformAdminSecret,
     EMULATOR: emulatorHooks,
+    ...(chrome ? { BROWSER_CDP: chrome } : {}),
   };
 
   const workerEnv: EmulatorWorkerEnv = WORKER_RUNTIME.withDurableObjects(baseBindings, exportsMap);
@@ -569,6 +583,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
   const address = server.address() as AddressInfo;
   actualPort = address.port;
   const origin = getOrigin();
+  const withdrawAnnouncement = announceRunning(dataDir, origin);
   const orgId = userStore.defaultOrg.orgId;
   const siteUrl = `${origin}${sitePathFor(orgId, siteId)}`;
   const gitUrl = `${origin}/v1/orgs/${encodeURIComponent(orgId)}/sites/${encodeURIComponent(siteId)}/git`;
@@ -681,6 +696,8 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
     close: async () => {
       if (closed) return;
       closed = true;
+      withdrawAnnouncement();
+      await chrome?.close();
       configWatcher?.close();
       configWatcher = null;
       for (const ws of activeSockets) {

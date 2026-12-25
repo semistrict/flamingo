@@ -1,6 +1,6 @@
 import { newWorkersRpcResponse } from "capnweb";
 import { RPC_SESSION_OPTIONS } from "./rpc-errors.ts";
-import { FlamingoError } from "@flamingo/protocol";
+import { assertSupportedCli, CLI_VERSION_HEADER, FlamingoError } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { isSameOriginRequest, jsonError } from "./http.ts";
 import { checkWorkerDeploymentSecrets } from "./lib/startup-secrets.ts";
@@ -50,6 +50,8 @@ export async function handleWorkerApiRequest(
   try {
     const secretError = checkWorkerDeploymentSecrets(env);
     if (secretError) return jsonError(secretError);
+
+    assertSupportedCli(request.headers.get(CLI_VERSION_HEADER));
 
     const url = new URL(request.url);
 

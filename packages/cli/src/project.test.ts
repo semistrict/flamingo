@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FlamingoError, parseJsonc, type RecordEnvelope } from "@flamingo/protocol";
 import { runCli, type TransportFactory } from "./cli.ts";
-import { deriveProjectSiteName } from "./commands/workflows/project.ts";
+import { deriveProjectSiteName } from "./project/site-name.ts";
 import { validateProjectOffline } from "./project.ts";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
@@ -115,11 +115,14 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
 
     const initRes = await run(["init", projectDir]);
     expect(initRes.code, initRes.stderr).toBe(0);
-    const initJson = JSON.parse(initRes.stdout) as { files: string[]; gitInitialized: boolean };
+    const initJson = JSON.parse(initRes.stdout) as { files: string[]; gitInitialized: boolean; next: string[] };
     expect(initJson.files).toContain("flamingo.jsonc");
     expect(initJson.files).toContain("flamingo.rules");
     expect(initJson.files).toContain("site/index.html");
     expect(initJson.gitInitialized).toBe(true);
+    const next = initJson.next.join("\n");
+    expect(next.indexOf("flamingo dev")).toBeGreaterThan(-1);
+    expect(next.indexOf("flamingo dev")).toBeLessThan(next.indexOf("flamingo deploy --create"));
     await expect(access(join(projectDir, ".git"))).resolves.toBeUndefined();
 
     const rawManifest = await readFile(join(projectDir, "flamingo.jsonc"), "utf8");

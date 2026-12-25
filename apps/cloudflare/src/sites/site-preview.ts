@@ -11,7 +11,8 @@ import { assetStore } from "../asset-store.ts";
 import { contentCacheControl } from "../content-cache.ts";
 import { InFlight } from "../in-flight.ts";
 import type { DatabaseSitePreviewState } from "../dos/org-do.ts";
-import { previewPage, type PreviewBrowserLauncher } from "./preview.ts";
+import { previewPage } from "./preview.ts";
+import type { PreviewBrowserLauncher } from "./preview-browser.ts";
 
 const SITE_PREVIEW_WIDTH = 1280;
 const SITE_PREVIEW_HEIGHT = 800;

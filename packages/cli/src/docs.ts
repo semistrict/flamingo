@@ -215,18 +215,20 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 
 Every Flamingo Site has a built-in Git repository, a deployed static build, and an isolated Database (\`site.db\` / \`env.DB\`). Define your site in a Git-friendly JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`site/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`):
 
-- \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`site/\`
+- \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`site/\`. For a document or report that stores nothing, add \`--template page\`; \`init --list-templates\` lists the rest
 - \`npx @semistrict/flamingo clone <site> ./my-app\` — clone a live site's Git repository and link \`.flamingo.json\`
 - \`npx @semistrict/flamingo dev [dir]\` — run the local SQLite Flamingo emulator serving \`site/\` straight from disk with multi-user testing
+- \`npx @semistrict/flamingo dev preview [dir] --out page.png\` — screenshot a local page with the Chrome on this machine (\`--route\`, \`--device mobile\`, \`--color-scheme light\`, \`--actions\`)
+- **Look before you deploy:** use \`dev\` and \`dev preview\` until the page is right, on desktop and mobile. Deploying puts it in front of the whole organization.
 - \`npx @semistrict/flamingo deploy [dir]\` — push Git source (activating rules/indexes/APIs/bindings/schedules/triggers), run \`site.build\`, and deploy static output (\`--create\`, \`--seed\`, \`--dry-run\`)
 - In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live site) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at deploy time).
 
 Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
 
-- Site verification & preview:
+- Checking the deployed site:
   - \`npx @semistrict/flamingo site check --site <siteId>\` / \`--all\` (runs \`site_preview\` + error-level \`logs_read\`, exits \`1\` on runtime errors)
   - \`npx @semistrict/flamingo open [--console [--tab <tab>]]\` — open the live site or Console Inspector in your browser
-- Verify before sharing (real signed-in browser + \`site_preview\` / \`npx @semistrict/flamingo site preview\`):
+- After deploying, check what only the deployed site has (its data, stored bindings, outside APIs), in a real signed-in browser or with \`site_preview\` / \`npx @semistrict/flamingo site preview\`:
   - After \`deploy\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors.
   - \`npx @semistrict/flamingo site preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
   - \`npx @semistrict/flamingo site preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
@@ -298,11 +300,14 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
 # Flamingo Hosted Sites & Outside APIs Skill
 
 ## Publishing & Iterating Locally
-- Scaffold a new site project: \`npx @semistrict/flamingo init my-app\`
+- Scaffold a new site project: \`npx @semistrict/flamingo init my-app\` (\`--template page\` for a page that stores nothing; \`init --list-templates\` for the rest)
 - Clone an existing site repo: \`npx @semistrict/flamingo clone <site> ./my-app\`
-- Run locally with live reload: \`npx @semistrict/flamingo dev\`
-- Deploy Git source and static build: \`npx @semistrict/flamingo deploy\`
-- Verify in a real signed-in browser AND visually preview before sharing (desktop & mobile, dark default or light mode):
+- Run locally: \`npx @semistrict/flamingo dev\`
+- **Look at the page before you deploy it**, until it is right on desktop and mobile. Open the address \`dev\` prints in a browser, or take screenshots with the Chrome on this machine:
+  - \`npx @semistrict/flamingo dev preview --out page.png\`
+  - \`npx @semistrict/flamingo dev preview --route / --device mobile --color-scheme light --out mobile.png\`
+- Then deploy Git source and static build: \`npx @semistrict/flamingo deploy\`
+- After deploying, check the live site's data, bindings and APIs before you share it:
   - After \`deploy\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console/network for errors.
   - \`npx @semistrict/flamingo site preview --route / --out preview.png\`
   - \`npx @semistrict/flamingo site preview --route / --device mobile --out mobile.png\`

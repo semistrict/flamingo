@@ -10,7 +10,7 @@ import { handleSitePageRequest } from "../src/sites/pages.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
 import { clearOrgSlugCache, primeOrgSlugCache } from "../src/sites/routing.ts";
 import { SHELL_CONFIG_ELEMENT_ID, type ShellConfig } from "../src/sites/shell-config.ts";
-import { isLikelyHtmlSiteRoute } from "../src/sites/pages/shell.ts";
+import { isLikelyHtmlSiteRoute } from "../src/sites/pages/served-page.ts";
 import { env as realEnv } from "./env.ts";
 import { setup } from "./code-setup.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, sessionCookieFrom } from "./fake-bouncer.ts";

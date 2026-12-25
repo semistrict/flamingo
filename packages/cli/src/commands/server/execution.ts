@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { text } from "node:stream/consumers";
 import type { CommandInput, CommandOutput, FlamingoCommandName } from "@flamingo/commands";
 import { FlamingoError } from "@flamingo/protocol";
@@ -12,6 +12,7 @@ import {
   normalizeEnumPositional,
   readJsonArgument,
 } from "./schema-options.ts";
+import { emitPreview } from "./screenshots.ts";
 import { INPUT_OPTION, OUT_OPTION, type InputField, type ServerCommandSpec } from "./types.ts";
 
 /** Commands whose output decides the exit code, so scripts and CI can act on it. */
@@ -171,16 +172,8 @@ async function emitCommandOutput(
     if (!snapshot) throw new Error("Open a fresh view link to inspect this page.");
     ctx.io.stdout(snapshot.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, ""));
   } else if (hasScreenshotOutput) {
-    const preview = output as { screenshotBase64: string; [key: string]: unknown };
-    const { screenshotBase64, ...meta } = preview;
-    const bytes = Buffer.from(screenshotBase64, "base64");
     const outPath = args.options[OUT_OPTION];
-    if (typeof outPath === "string") {
-      await writeFile(outPath, bytes);
-      printJson(ctx.io, { ...meta, screenshotBytes: bytes.byteLength, savedTo: outPath });
-    } else {
-      printJson(ctx.io, { ...meta, screenshotBytes: bytes.byteLength });
-    }
+    await emitPreview(ctx, output as CommandOutput<"site_preview">, typeof outPath === "string" ? outPath : undefined);
   } else {
     printJson(ctx.io, output);
   }

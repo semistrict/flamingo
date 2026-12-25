@@ -1,0 +1,10 @@
+// Flamingo Security Rules
+// Every org member reads every document; owners write.
+match /{document=**} {
+  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+// Signed-in org members add and change items, as the page lets them.
+match /items/{itemId} {
+  allow create, update: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}

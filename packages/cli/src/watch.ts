@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  CLI_VERSION_HEADER,
   FlamingoError,
   THREAD_HEADER,
   validateLiveQueryLimit,
@@ -10,6 +11,7 @@ import {
   type QueryWhere,
   type RecordEnvelope,
 } from "@flamingo/protocol";
+import pkg from "../package.json" with { type: "json" };
 
 export const LIVE_QUERY_EVENTS: readonly LiveQueryEventType[] = ["create", "update", "delete", "enter", "leave"];
 
@@ -197,6 +199,7 @@ export async function watchRecords(options: WatchOptions): Promise<WatchResult> 
 
   const url = buildRealtimeUrl(options.serverUrl, options.orgId, options.siteId);
   const headers: Record<string, string> = {
+    [CLI_VERSION_HEADER]: pkg.version,
     Authorization: `Bearer ${options.token}`,
     ...(options.thread && !options.sessionId ? { [THREAD_HEADER]: options.thread } : {}),
     ...(options.sessionId ? { "X-Flamingo-Session": options.sessionId } : {}),

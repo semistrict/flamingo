@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import pkg from "../package.json" with { type: "json" };
@@ -31,6 +31,9 @@ try {
   assert.match(run("--help"), /Usage: npx @semistrict\/flamingo <command>/);
   assert.match(run("docs", "cli"), /npx @semistrict\/flamingo login --server/);
   assert.match(run("skill"), /npx @semistrict\/flamingo status/);
+  assert.match(run("init", "--list-templates"), /^app .*\n(.*\n)*explainer-doc /m);
+  run("init", "my-doc", "--template", "explainer-doc");
+  assert.match(readFileSync(join(cwd, "my-doc", "flamingo.jsonc"), "utf8"), /"name": "my-doc"/);
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

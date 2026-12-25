@@ -1,7 +1,9 @@
+// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
+// Run locally: npx @semistrict/flamingo dev --seed  |  Deploy via Git: npx @semistrict/flamingo deploy --create --seed
 {
   "schemaVersion": 1,
   "name": "charts",
-  "description": "Monthly sales from CSV and a week of earthquakes from the USGS public feed.",
+  "description": "Charts of monthly sales from a CSV file and of a week of earthquakes from a public feed.",
   "rules": "flamingo.rules",
   "site": {
     "dir": "pages",

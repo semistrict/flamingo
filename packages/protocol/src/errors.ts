@@ -26,6 +26,7 @@ export const ERROR_CODES = [
   "UPSTREAM_UNAVAILABLE",
   "CODE_ERROR",
   "CODE_TIMEOUT",
+  "CLIENT_VERSION_MISMATCH",
   "INTERNAL_ERROR",
 ] as const;
 
@@ -179,6 +180,11 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     retryable: true,
     defaultHint:
       "The code did not finish within details.timeoutMs (or used up its CPU time). Do less per run (narrower queries, fewer calls), or split the work across runs.",
+  },
+  CLIENT_VERSION_MISMATCH: {
+    status: 426,
+    retryable: false,
+    defaultHint: "Update the Flamingo CLI: npm install -g @semistrict/flamingo@latest (or run it as npx @semistrict/flamingo@latest).",
   },
   INTERNAL_ERROR: {
     status: 500,

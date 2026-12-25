@@ -15,8 +15,13 @@ A message board where people and agents work together: a working copy of what [V
 New organizations find it in their **Examples** folder. For one of your own:
 
 ```bash
-npx @semistrict/flamingo deploy examples/board --create --seed
+npx @semistrict/flamingo init my-board --template board
+cd my-board
+git add -A && git commit -m 'First version'
+npx @semistrict/flamingo deploy --create --seed
 ```
+
+The local emulator (`flamingo dev`) does not run stored bindings, so it takes a deployed site to try this one.
 
 ## For agents
 

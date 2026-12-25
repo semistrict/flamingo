@@ -13,18 +13,9 @@ import {
   orgMemberOnly,
   resolveAuthFromBouncerSession,
 } from "../auth.ts";
-import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
-import { getSignInProvider } from "../sign-in/index.ts";
+import type { FlamingoSession } from "../bouncer.ts";
+import { listOrgMembers, type ResolvedOrgMember } from "../org-members.ts";
 import { requireApiSession } from "./shared.ts";
-
-export interface ResolvedOrgMember {
-  userId: string;
-  displayName: string | null;
-  email: string | null;
-  userSub: string | null;
-  roles: string[];
-  status: string;
-}
 
 export interface ResolvedTeamMember extends TeamMember {
   displayName: string | null;
@@ -35,60 +26,19 @@ export interface ResolvedTeamDetails extends Omit<TeamDetails, "members"> {
   members: ResolvedTeamMember[];
 }
 
+export type { ResolvedOrgMember };
+
 const CONSOLE_TEAM_RE = /^\/api\/console\/teams\/([^/]+)$/;
 const CONSOLE_TEAM_MEMBERS_RE = /^\/api\/console\/teams\/([^/]+)\/members$/;
 const CONSOLE_TEAM_MEMBER_RE = /^\/api\/console\/teams\/([^/]+)\/members\/([^/]+)$/;
 
-/** Resolve organization members from the sign-in provider (when supported) + Flamingo UserDO profiles. */
+/** Every member of the session's organization, for Console pickers and lists. */
 export async function resolveOrgMembersForSession(
   env: Env,
   origin: string,
   session: FlamingoSession,
 ): Promise<ResolvedOrgMember[]> {
-  const rawMembers = getSignInProvider(env).capabilities.manageOrgs
-    ? (await listBouncerOrgMembers(env, origin, session)).members
-    : [];
-  const resolved = await Promise.all(
-    rawMembers.map(async (m): Promise<ResolvedOrgMember | null> => {
-      if (!m.user_sub) return null;
-      const userId = await deriveUserId(session.issuer, m.user_sub);
-      const profile = await env.USER_DO.getByName(doNames.user(userId))
-        .getUser()
-        .catch(() => null);
-      return {
-        userId,
-        displayName: profile?.displayName ?? (userId === session.userId ? session.name : null),
-        email: profile?.email ?? null,
-        userSub: m.user_sub,
-        roles: m.roles,
-        status: m.status,
-      };
-    }),
-  );
-
-  const byUserId = new Map<string, ResolvedOrgMember>();
-  for (const item of resolved) {
-    if (item) byUserId.set(item.userId, item);
-  }
-  if (!byUserId.has(session.userId)) {
-    const selfProfile = await env.USER_DO.getByName(doNames.user(session.userId))
-      .getUser()
-      .catch(() => null);
-    byUserId.set(session.userId, {
-      userId: session.userId,
-      displayName: selfProfile?.displayName ?? session.name,
-      email: selfProfile?.email ?? null,
-      userSub: session.bouncerSub,
-      roles: session.roles,
-      status: "active",
-    });
-  }
-
-  return [...byUserId.values()].sort((a, b) => {
-    const aLabel = a.displayName || a.email || a.userSub || a.userId;
-    const bLabel = b.displayName || b.email || b.userSub || b.userId;
-    return aLabel.localeCompare(bLabel, undefined, { sensitivity: "base" });
-  });
+  return (await listOrgMembers(env, origin, session.orgId, session)).members;
 }
 
 export async function resolveUserProfilesMap(

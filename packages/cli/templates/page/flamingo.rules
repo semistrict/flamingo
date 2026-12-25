@@ -1,0 +1,7 @@
+// Flamingo Security Rules
+// This page stores nothing, so there is nothing to allow: what no rule allows is refused.
+// Comments on the page need no rule either. Once it keeps records, say here who may use them:
+//
+// match /items/{itemId} {
+//   allow read, create: if request.auth != null && request.auth.token.flamingo.org_member == true;
+// }

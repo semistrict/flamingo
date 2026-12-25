@@ -471,6 +471,7 @@ describe("universal --dry-run & destructive guard", () => {
     const expectedDryRunWorkflows = new Set([
       "seed",
       "deploy",
+      "dev preview",
       "comments post",
       "comments reply",
       "comments resolve",

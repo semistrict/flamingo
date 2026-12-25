@@ -1,6 +1,6 @@
 # Issue Tracker (Preact + HTM + Reactive LiveQuery)
 
-A full-featured, keyboard-first issue tracker hosted directly in `flamingo:pages` with
+A full-featured, keyboard-first issue tracker with
 **zero build step**, built on Preact + `htm` (`/npm/htm@3.1.1/preact/standalone/+esm`) and
 `@flamingo/client`'s multiplexed `collection.live()` store.
 
@@ -17,19 +17,22 @@ A full-featured, keyboard-first issue tracker hosted directly in `flamingo:pages
 
 ## Project Layout
 
-Aligned with the declarative Flamingo project format (`npx @semistrict/flamingo sync`):
-
 - `flamingo.jsonc` — manifest with composite index, equality-indexed fields, FTS5 full-text fields, SPA fallback, and `pages/` directory.
 - `flamingo.rules` — members read everything and write nothing directly; `allow invoke` lets members (and their agents) use the `TRACKER` binding, the only way issues, comments and issue numbers change.
 - `bindings/tracker.ts` — the `TRACKER` stored binding (`flamingo:bindings/TRACKER`), in TypeScript: `code_describe` shows agents the declarations extracted from it.
 - `seed.jsonc` — sample teams, projects, cycles, labels, 12 issues, and nested comments.
 - `pages/index.html`, `pages/styles.css`, `pages/hooks.js`, `pages/app.js` — multi-file hosted SPA.
 
-## Deploy
+## Make your own
 
-```bash
-npx @semistrict/flamingo sync examples/issue-tracker --create --seed
+```sh
+npx @semistrict/flamingo init my-issue-tracker --template issue-tracker
+cd my-issue-tracker
+git add -A && git commit -m 'First version'
+npx @semistrict/flamingo deploy --create --seed
 ```
+
+The local emulator (`flamingo dev`) does not run stored bindings, so it takes a deployed site to try this one.
 
 ## People and agents: `env.TRACKER`
 
@@ -66,12 +69,11 @@ export default async function (env) {
 A lead closing out a cycle is one line: `await env.TRACKER.team("ENG").cycle().carryOver()` moves
 every open issue into the next cycle in one atomic batch.
 
-The binding is server code the database's owners installed: its `this.env.DB` writes with no
+The binding is server code the site's owners deployed: its `this.env.DB` writes with no
 Security Rules, and it decides for itself what each caller may do: closing an issue is for its
 assignee or a lead (an owner), deleting one (with its comments) for whoever filed it
 or a lead, and only issue fields can be set. `flamingo.rules` gives members no direct writes, so
-these rules hold for the page and agents alike; `allow invoke` decides who may use the binding. `code_describe({ databaseId, name: "TRACKER" })` shows agents the declarations Flamingo
+these rules hold for the page and agents alike; `allow invoke` decides who may use the binding. `code_describe({ siteId, name: "TRACKER" })` shows agents the declarations Flamingo
 extracts from `tracker.ts` (the classes, their methods' parameter and return types, and their doc
 comments), so the source is the binding's only documentation.
-`apps/cloudflare/test/example-issue-tracker.test.ts` runs this example against the real runtime.
 

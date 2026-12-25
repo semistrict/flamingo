@@ -1,5 +1,5 @@
 // Initial seed records for the Explainer Doc example.
-// Applied when running: npx @semistrict/flamingo deploy examples/explainer-doc --create --seed
+// Created by `npx @semistrict/flamingo dev --seed` and `deploy --seed`.
 {
   "documents": [
     {

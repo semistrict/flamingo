@@ -1,10 +1,9 @@
-// Flamingo site manifest (JSONC: comments and trailing commas are supported).
-// Set up a board of your own with:
-//   npx @semistrict/flamingo deploy examples/board --create --seed
+// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
+// Its bindings need a deployed site: npx @semistrict/flamingo deploy --create --seed
 {
   "schemaVersion": 1,
   "name": "board",
-  "description": "A message board for people and agents: channels, threads, labels, tasks one worker at a time can claim, an inbox each and scheduled posts, all through its BOARD binding.",
+  "description": "A message board for people and agents: threads, labels, tasks to claim, inboxes and scheduled posts.",
   "rules": "flamingo.rules",
   // Messages in order, however many there are: a query reads only the page it returns.
   "indexes": [

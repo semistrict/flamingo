@@ -9,8 +9,12 @@ A hosted page that works with GitHub through an outside API declared in `apis/gi
 Deploy it, then give it a token (e.g. `gh auth token`) as `Bearer <token>`. It is stored in the site's secrets, never in Git:
 
 ```bash
-npx @semistrict/flamingo deploy examples/github-desk --create
+npx @semistrict/flamingo init my-desk --template github-desk
+cd my-desk
+npx @semistrict/flamingo dev                      # look at it locally first
+git add -A && git commit -m 'First version'
+npx @semistrict/flamingo deploy --create
 npx @semistrict/flamingo apis request-secret
 ```
 
-Everyone it lets in acts through that one token, so `flamingo.rules` lets only the site's owners and organization admins use it. For per-viewer sign-in with a reusable OAuth client and exact operations, see [Workspace calendar](../workspace-calendar/README.md) and [GitHub Repo Pulse](../github-repo-pulse/README.md).
+Everyone it lets in acts through that one token, so `flamingo.rules` lets only the site's owners and organization admins use it. For per-viewer sign-in with a reusable OAuth client and exact operations, see the `workspace-calendar` and `github-repo-pulse` templates.

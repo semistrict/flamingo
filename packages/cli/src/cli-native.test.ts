@@ -351,7 +351,7 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
     expect(res.code).toBe(0);
     expect(socket.sent[0]).toMatchObject({ op: "subscribe", limit: 1000 });
     expect(capturedUrl).toBe("ws://127.0.0.1:8787/v1/orgs/org_42/sites/site_1/realtime");
-    expect(capturedHeaders).toEqual({ Authorization: "Bearer tok_1", "X-Flamingo-Session": "ses_9" });
+    expect(capturedHeaders).toMatchObject({ Authorization: "Bearer tok_1", "X-Flamingo-Session": "ses_9" });
     const out = JSON.parse(res.stdout) as {
       reason: string;
       timedOut: boolean;

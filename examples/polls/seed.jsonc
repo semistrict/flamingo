@@ -1,4 +1,4 @@
-// Initial polls for the Polls example, applied by: npx @semistrict/flamingo deploy examples/polls --create --seed
+// Initial polls for the Polls example, created by `deploy --seed`
 // The seed is written by whoever syncs (a database owner, whom rules never stop), so
 // it can fill the locked collections. Its polls start with no votes: counts and ballots must match
 // the ballots collection, which only POLLS writes from then on.

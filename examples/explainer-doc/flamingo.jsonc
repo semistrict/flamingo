@@ -1,10 +1,9 @@
-// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
-// Bootstrap a brand-new Explainer Doc database with:
-//   npx @semistrict/flamingo deploy examples/explainer-doc --create --seed
+// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
+// Run locally: npx @semistrict/flamingo dev --seed  |  Deploy via Git: npx @semistrict/flamingo deploy --create --seed
 {
   "schemaVersion": 1,
   "name": "explainer-doc",
-  "description": "Mostly-static technical architecture explainer with Mermaid diagrams and lightweight live status, checklist, sign-offs, and Q&A.",
+  "description": "A technical document with diagrams, plus a live checklist, sign-offs and questions.",
   "rules": "flamingo.rules",
   "indexes": [],
   "site": {

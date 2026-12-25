@@ -15,7 +15,7 @@ export default async function (env) {
 
 Bindings are objects, not endpoints. Their methods can return other objects (an `RpcTarget` or a function), and those come back **by reference**: you call their methods directly, pass them back as arguments, and a call on a result you haven't awaited yet is pipelined into the same round trip. Plain values (records, numbers, arrays of them) come back as copies. The run owns every object you get, and lets go of them all when it ends, so you never dispose anything. The return value of your module (JSON) is the result, and `console.*` output comes back as `logs`.
 
-Hosted sites and clients use the same bindings through `db.env()` (see [Pages and Clients](#pages-and-clients-dbenv)). `examples/issue-tracker` is a whole site built this way: its `TRACKER` binding hands agents teams, cycles, and issues as objects.
+Hosted sites and clients use the same bindings through `db.env()` (see [Pages and Clients](#pages-and-clients-dbenv)). The `issue-tracker` [template](templates.md) is a whole site built this way: its `TRACKER` binding hands agents teams, cycles, and issues as objects.
 
 ## `env`
 
@@ -132,7 +132,7 @@ Code reaches the class's methods, except those starting with `_`; of the objects
 | `this.env.CALLER` | Who the run is for, as above. |
 | `this.env.<NAME>` | Every other stored binding (`allow invoke` applies to callers, not to bindings). |
 
-Plain `fetch(url, init)` in a binding reaches the [outside APIs](page-apis.md) declared in `apis/*.jsonc`, with Flamingo adding the credential; anything else fails. Pass `{ headers: { "X-Flamingo-Api": "<apiId>" } }` to target a specific API explicitly (see `examples/cloudflare-ops/bindings/CLOUDFLARE.ts` and `examples/aws-ops/bindings/AWS_OPS.ts`).
+Plain `fetch(url, init)` in a binding reaches the [outside APIs](page-apis.md) declared in `apis/*.jsonc`, with Flamingo adding the credential; anything else fails. Pass `{ headers: { "X-Flamingo-Api": "<apiId>" } }` to target a specific API explicitly (see the `cloudflare-ops` template's `bindings/CLOUDFLARE.ts` and `examples/aws-ops/bindings/AWS_OPS.ts`).
 
 | Field | Description |
 | :--- | :--- |
@@ -189,7 +189,7 @@ await env.TALLY.follow((total) => render(total));   // now, and after every chan
 
 - `onChange` gets a `snapshot` (the records matching now), then each change in order (`create`, `update` with its `previous`, `delete`, `enter`, `leave`), one at a time: the next waits until the previous `onChange` settled. When the engine can't catch up, or the connection to it drops for good, the watch starts over with a fresh `snapshot`, or ends with an `error` event.
 - A watch lasts until its `close()`, or until the binding instance stops: when the page goes away or the client's `env.close()` (a connection's instance), or when the run ends (`code_execute`). Callbacks a caller passes stay usable for as long as the instance does, whether a method of the binding or of an object it returned (an `RpcTarget`) got them: there is nothing to dispose.
-- Pass on what the caller may see, not the raw records: the binding decides, as for everything else. `examples/polls` pushes each viewer their own poll list, never a ballot.
+- Pass on what the caller may see, not the raw records: the binding decides, as for everything else. The `polls` template pushes each viewer their own poll list, never a ballot.
 
 ## Triggers: Calls Because of Documents
 
@@ -217,7 +217,7 @@ async onReminder({ params, record }: FlamingoTriggerEvent): Promise<void> {
 - **At least once.** A call is owed from the very transaction of the write, and made within moments. If the method throws, it is called again after 15 seconds, then after ever longer waits, 8 times in all, before Flamingo gives up and tells the site's owners. So make a repeat harmless: check the state you are about to change, or keep `seq` with what you write.
 - **No loops.** What a write trigger's own call writes sets off no write triggers. It does set times, and what a time trigger's call writes sets off write triggers.
 - **On deploy,** a new `at` trigger also minds the times documents already hold, those past included; a new `on` trigger starts with the next write. Rolling back to a checkpoint does the same.
-- **Methods are public.** Whoever may invoke the binding can call them too, with any event: check `this.env.CALLER.principalType === "service"` as above, or do only what the database says is due, as `examples/board` does.
+- **Methods are public.** Whoever may invoke the binding can call them too, with any event: check `this.env.CALLER.principalType === "service"` as above, or do only what the database says is due, as the `board` template does.
 
 For calls from outside services (a push, a payment, a message), give the API a [webhook](page-apis.md#webhooks-when-the-service-calls-you): Flamingo checks who sent each one, then calls the binding's method.
 

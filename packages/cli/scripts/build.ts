@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "esbuild";
 import pkg from "../package.json" with { type: "json" };
+import { templateDirs } from "../src/project/templates.ts";
 import { syncEmbeddedDocs } from "./sync-docs.ts";
 
 // Publish only the Node entrypoint. The workspace packages and the separately hosted
@@ -28,6 +29,10 @@ const { metafile } = await build({
 });
 chmodSync("dist/flamingo.js", 0o755);
 
+// What `flamingo init --template` starts projects from.
+rmSync("dist/templates", { recursive: true, force: true });
+for (const [name, dir] of await templateDirs()) cpSync(dir, join("dist/templates", name), { recursive: true });
+
 const manifest = {
   name: "@semistrict/flamingo",
   version: pkg.version,
@@ -38,11 +43,17 @@ const manifest = {
   type: "module",
   engines: { node: ">=22" },
   bin: { flamingo: "./flamingo.js" },
-  files: ["flamingo.js", "THIRD_PARTY_NOTICES.txt"],
+  files: ["flamingo.js", "templates", "THIRD_PARTY_NOTICES.txt"],
 };
 writeFileSync("dist/package.json", JSON.stringify(manifest, null, 2) + "\n");
 copyFileSync("../../LICENSE", "dist/LICENSE");
 copyFileSync("README.md", "dist/README.md");
+
+/** Packages that name their license without including its text. */
+const UNSHIPPED_LICENSES: Record<string, string> = {
+  "@cloudflare/puppeteer":
+    "Copyright 2017 Google Inc.\n\nLicensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0\n",
+};
 
 // Include the licenses of the third-party code actually bundled into the CLI.
 const packages = new Set<string>();
@@ -51,9 +62,10 @@ for (const input of Object.keys(metafile.inputs)) {
   if (root) packages.add(root);
 }
 const notices = [...packages].sort().map((root) => {
-  const { name, version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const license = readdirSync(root).find((file) => /^licen[cs]e(\.(md|txt))?$/i.test(file));
-  if (!license) throw new Error(`Missing license for ${name}`);
-  return `${name} ${version}\n\n${readFileSync(join(root, license), "utf8")}`;
+  const { name, version, license } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const file = readdirSync(root).find((entry) => /^licen[cs]e(\.(md|txt))?$/i.test(entry));
+  const text = file ? readFileSync(join(root, file), "utf8") : UNSHIPPED_LICENSES[name];
+  if (!text) throw new Error(`Missing license for ${name} (${license})`);
+  return `${name} ${version}\n\n${text}`;
 });
 writeFileSync("dist/THIRD_PARTY_NOTICES.txt", notices.join("\n\n"));

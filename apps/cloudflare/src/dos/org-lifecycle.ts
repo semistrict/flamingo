@@ -451,6 +451,7 @@ export class OrgLifecycleStore {
       if (!current || current.temporary !== 1) return;
       for (const table of [
         "_org_meta",
+        "_org_members",
         "_team_sync_outbox",
         "_inherited_role_sync_outbox",
         "_team_members",

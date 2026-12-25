@@ -5,6 +5,8 @@ export {
   type EmulatorHandle,
   type StartEmulatorOptions,
 } from "./emulator.ts";
+export { findChrome } from "./browser/find-chrome.ts";
+export { findRunningEmulator, type RunningEmulator } from "./running.ts";
 export {
   resetDataDir,
   resolveDefaultDataDir,

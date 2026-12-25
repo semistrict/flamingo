@@ -79,6 +79,25 @@ describe("provisioning a member in an isolate that has not seen it", () => {
     await expect(provisionCold({ ...promoted, name: "Renamed User" }, memberOnlyEnv)).rejects.toThrow("asked");
   });
 
+  it("follows what Bouncer calls the organization, and keeps the name when an identity leaves it out", async () => {
+    const session = await identity();
+    const nameOf = async () => (await env.ORG_DO.getByName(doNames.org(session.orgId)).initOrg({ orgId: session.orgId, name: "?" })).name;
+    await provisionCold({ ...session, orgName: null });
+    expect(await nameOf()).toBe("Known User's Workspace");
+    await provisionCold(session);
+    expect(await nameOf()).toBe("Known Org");
+    await provisionCold({ ...session, orgName: null }, memberOnlyEnv);
+    expect(await nameOf()).toBe("Known Org");
+  });
+
+  it("lists the members in their organization", async () => {
+    const session = await identity();
+    const org = env.ORG_DO.getByName(doNames.org(session.orgId));
+    await provisionCold(session);
+    await provisionCold({ ...session, roles: ["admin"] });
+    expect(await org.listKnownMembers()).toEqual([{ userId: session.userId, roles: ["admin"] }]);
+  });
+
   it("provisions again after someone else wrote the member", async () => {
     const session = await identity();
     await provisionCold(session);

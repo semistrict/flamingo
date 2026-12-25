@@ -38,10 +38,10 @@ export const DOCS = [
   },
   {
     slug: "templates",
-    title: "Project Cloning & Reuse",
+    title: "Project Templates, Cloning & Reuse",
     section: "Start Here",
     description:
-      "Clone any Flamingo site's Git repository with `flamingo clone` and deploy fresh copies (`flamingo deploy --create --seed`) across your organization.",
+      "Start a project from a template with `flamingo init --template`, clone any Flamingo site's Git repository with `flamingo clone` and deploy fresh copies (`flamingo deploy --create --seed`) across your organization.",
   },
   {
     slug: "backing-end-user-agents",

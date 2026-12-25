@@ -42,6 +42,7 @@ import {
 import type { CreateDeviceLoginInput } from "./org-oauth/types.ts";
 import { OrgQuotaStore, QUOTA_TABLES_SQL, type QuotaUsageEvent } from "./org-quota.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
+import { ORG_MEMBERS_TABLE_SQL, OrgMemberStore, type KnownOrgMember } from "./org-members.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
 import { EXAMPLES } from "@flamingo/examples";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
@@ -105,6 +106,7 @@ export class OrgDO extends FlamingoDurableObject {
   private readonly events = new OrgEventHub();
   private readonly audit: AuditLogStore;
   private readonly teams: OrgTeamStore;
+  private readonly members: OrgMemberStore;
   private readonly slugs: OrgSlugStore;
   private readonly folders: OrgFoldersStore;
   private readonly quotas: OrgQuotaStore;
@@ -151,6 +153,7 @@ export class OrgDO extends FlamingoDurableObject {
         this.folders.revokeDeletedTeamSync(teamId);
       },
     });
+    this.members = new OrgMemberStore(ctx.storage.sql);
     this.slugs = new OrgSlugStore(ctx.storage.sql);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId);
     this.folders = new OrgFoldersStore({
@@ -296,6 +299,7 @@ export class OrgDO extends FlamingoDurableObject {
         ctx.storage.sql.exec(OAUTH_TABLES_SQL);
         this.ctx.storage.sql.exec(`
           ${ORG_META_TABLE_SQL}
+          ${ORG_MEMBERS_TABLE_SQL}
           ${DATABASES_TABLES_SQL}
           ${ORG_THEME_TABLE_SQL}
           ${ORG_AUDIT_SQL}
@@ -324,6 +328,15 @@ export class OrgDO extends FlamingoDurableObject {
   /** Long-poll watcher for live org-scoped change notifications (zero SQLite reads while idle). */
   async watchOrgChanges(input?: OrgWatchInput): Promise<OrgWatchResult> {
     return this.events.watch(input);
+  }
+
+  async recordMember(member: KnownOrgMember): Promise<void> {
+    this.members.recordSync(member);
+  }
+
+  /** People who have signed in as members of this organization. */
+  async listKnownMembers(): Promise<KnownOrgMember[]> {
+    return this.members.listSync();
   }
 
   async getWorkloadIdentityIssuer(requestOrigin?: string): Promise<string | null> {
@@ -522,6 +535,11 @@ export class OrgDO extends FlamingoDurableObject {
   /** Last Bouncer-synced organization slug, if any (Bouncer's `organization.slug` is authoritative). */
   async getOrgSlug(): Promise<string | null> {
     return this.lifecycle.getMetaOrNull()?.org_slug ?? null;
+  }
+
+  /** The organization at Bouncer this one mirrors; null for any other. */
+  async getBouncerOrgId(): Promise<string | null> {
+    return this.lifecycle.getMetaOrNull()?.bouncer_org_id ?? null;
   }
 
   /** Narrowly set or clear this org's cached Bouncer slug without promoting temporary orgs. */

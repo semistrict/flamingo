@@ -2,6 +2,7 @@ import { hostname } from "node:os";
 import { FlamingoError } from "@flamingo/protocol";
 import { resolveAgentName } from "../../agent-context.ts";
 import { finishDeviceLogin, startDeviceLogin } from "../../auth/device-login.ts";
+import { introduceSignIn } from "../../auth/introduce.ts";
 import { login, temporaryLogin } from "../../auth/login.ts";
 import { printJson, type CliArgs, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { parseServerUrl, updateConfigFile } from "../../config.ts";
@@ -71,10 +72,14 @@ async function saveServer(ctx: CliContext, serverUrl: string): Promise<void> {
   await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: serverUrl });
 }
 
-async function reportSignedIn(ctx: CliContext, serverUrl: string): Promise<void> {
-  await saveServer(ctx, serverUrl);
+async function reportSignedIn(ctx: CliContext, { serverUrl, mcpUrl }: LoginServer): Promise<void> {
+  const [{ account, organization }] = await Promise.all([
+    introduceSignIn(mcpUrl, ctx.store, ctx.fetch),
+    saveServer(ctx, serverUrl),
+  ]);
+  const who = `${account ? ` as ${account}` : ""}${organization ? ` in ${organization}` : ""}`;
   const profileNote = ctx.profile !== "default" ? ` (profile '${ctx.profile}')` : "";
-  ctx.io.stderr(`Signed in to ${serverUrl}${profileNote} (saved as default server).`);
+  ctx.io.stderr(`Signed in to ${serverUrl}${who}${profileNote} (saved as default server).`);
 }
 
 async function runTemporaryLogin(ctx: CliContext, { serverUrl, mcpUrl }: LoginServer, options: CliArgs["options"]) {
@@ -150,7 +155,7 @@ async function runDeviceLogin(ctx: CliContext, { serverUrl, mcpUrl }: LoginServe
     ].join("\n"),
   );
   await finishDeviceLogin(target, pending, ctx.signal);
-  await reportSignedIn(ctx, serverUrl);
+  await reportSignedIn(ctx, { serverUrl, mcpUrl });
 }
 
 async function runBrowserLogin(ctx: CliContext, { serverUrl, mcpUrl }: LoginServer, options: CliArgs["options"]) {
@@ -169,7 +174,7 @@ async function runBrowserLogin(ctx: CliContext, { serverUrl, mcpUrl }: LoginServ
       }
     },
   });
-  await reportSignedIn(ctx, serverUrl);
+  await reportSignedIn(ctx, { serverUrl, mcpUrl });
 }
 
 export const loginCommand: CliCommand = {

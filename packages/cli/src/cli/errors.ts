@@ -3,6 +3,7 @@ import {
   toFlamingoError,
   type FlamingoErrorEnvelope,
 } from "@flamingo/protocol";
+import pkg from "../../package.json" with { type: "json" };
 import type { CliIo } from "../cli-command.ts";
 
 const MAX_DETAIL_ENTRIES = 8;
@@ -124,6 +125,21 @@ export function toCliErrorEnvelope(err: unknown): FlamingoErrorEnvelope {
     }
   }
   return toFlamingoError(err).toEnvelope();
+}
+
+/**
+ * What went wrong while a command read the server's answer. Reading a field of something that is not
+ * there is how a CLI of another version than the server first notices, so that is what to tell people.
+ */
+export function asUnreadableAnswer(err: unknown): unknown {
+  // A request that failed is a TypeError too, with its cause or a code.
+  const unreadable = err instanceof TypeError && err.cause === undefined && !("code" in err);
+  if (!unreadable) return err;
+  return new FlamingoError(
+    "CLIENT_VERSION_MISMATCH",
+    `Flamingo CLI ${pkg.version} could not read the server's answer: the two are most likely of different versions.`,
+    { details: { cliVersion: pkg.version, reason: err.message }, cause: err },
+  );
 }
 
 export function reportError(io: CliIo, err: unknown, jsonErrors = false): void {

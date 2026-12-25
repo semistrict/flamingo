@@ -1,10 +1,9 @@
-// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
-// Bootstrap a brand-new Issue Tracker workspace with:
-//   npx @semistrict/flamingo deploy examples/issue-tracker --create --seed
+// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
+// Its bindings need a deployed site: npx @semistrict/flamingo deploy --create --seed
 {
   "schemaVersion": 1,
   "name": "issue-tracker",
-  "description": "Full-featured keyboard-first issue tracker built with Preact + HTM over Flamingo's multiplexed LiveQuery store with shell IndexedDB cache hydration; every write goes through its TRACKER binding.",
+  "description": "A keyboard-first issue tracker in Preact whose writes all go through a stored binding.",
   "rules": "flamingo.rules",
   // The latest issues by number, read a page at a time however many there are.
   "indexes": [{ "name": "issues_number", "collection": "issues", "fields": [{ "field": "number", "dir": "desc" }] }],

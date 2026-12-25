@@ -66,6 +66,10 @@ All site code and configuration live in Git. Create a new project or clone an ex
 npx @semistrict/flamingo init my-app
 cd my-app
 
+# Or start from a page that stores nothing, or from a whole example
+npx @semistrict/flamingo init --list-templates
+npx @semistrict/flamingo init my-doc --template explainer-doc
+
 # Or clone an existing live site
 npx @semistrict/flamingo clone site_your_site ./my-app
 ```
@@ -104,6 +108,22 @@ npx @semistrict/flamingo dev --upstream http://localhost:5173
 
 `flamingo dev` serves `site/` straight from disk, reloads `flamingo.rules` / `flamingo.jsonc` / `apis/*` in-process on save, and prints isolated multi-user browser URLs (`@owner`, `@member`, `@viewer`) so you can verify Security Rules and UI changes locally in seconds.
 
+**Look at the page here, before you deploy it.** Nobody else can see it yet, it needs no sign-in, and a change shows on the next reload.
+Open the printed address in a browser, or have the Chrome already on your machine take a screenshot:
+
+```sh
+npx @semistrict/flamingo dev preview --out page.png
+npx @semistrict/flamingo dev preview --route /report --device mobile --color-scheme light --out mobile.png
+
+# A screenshot after each step, too: steps-1.png, then steps.png at the end
+npx @semistrict/flamingo dev preview --out steps.png \
+  --actions '[{"op":"click","selector":"#add"},{"op":"screenshot"},{"op":"click","selector":"#done"}]'
+```
+
+`dev preview` uses the `flamingo dev` that is running for the project, or starts one for this screenshot alone on a copy of its data.
+It takes the options of `site preview`, and reports the page's height, console output, uncaught errors and failed requests with the screenshot.
+Your own browser tools work on the printed address as well. `flamingo dev --no-bar` leaves the bar that switches users out of their screenshots (`dev preview` always does).
+
 ### 3. Deploy Atomically from Git (`npx @semistrict/flamingo deploy`)
 
 Commit your changes and deploy:
@@ -115,9 +135,9 @@ npx @semistrict/flamingo deploy --create   # omit --create on subsequent deploys
 
 `deploy` pushes your Git source to the site's built-in Git Smart HTTP repository (atomically activating `flamingo.rules`, indexes, `apis/*.jsonc`, `bindings/*.ts`, and schedules), runs `site.build` if configured, and pushes compiled static assets to `refs/flamingo/deploy`. Plain `git push` works too when serving straight from `refs/heads/main`.
 
-### 4. Visually Preview & Verify Before Sharing (`site_preview`)
+### 4. Verify the Deployed Site (`site_preview`)
 
-Inspect how a deployed route or inline draft HTML renders in headless Chromium — without leaving MCP or the CLI:
+Once the page looks right locally, check what only the deployed site has: its real data, stored bindings, outside APIs and members. `site_preview` renders a deployed route, or draft HTML, in headless Chromium. It is also the way to see a page from MCP, with no project on your machine:
 
 - **One-shot visual preview (`site_preview`):** `site_preview({ siteId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`). Pass `{ siteId, html }` for draft HTML before committing, or `{ html }` for standalone HTML.
 - **Test as another user or role (site owners only):** By default, `site_preview` renders as the logged-in user. Site owners can pass `asRoles` (e.g. `["member"]`, `["viewer"]`, `["editor"]`) and optional `asUser` (`{ uid, displayName, principalType }`) to verify Security Rules and viewer UI as a regular end user.
@@ -154,8 +174,8 @@ await db.collection("tasks").create({ title: "Review PR", status: "open" });
 
 `db` (also accessible as `site.db`) is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this site's database. Organization-level calls (`db.org.*`) and `db.admin.*` are not available to pages. LiveQuery subscriptions accept an integer `limit` in `1..1000` (default `50`). When `state.truncated` is true, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })`. Paginated queries accept `1..100` records per page (default `25`).
 
-- **Simple docs & dashboards:** Vanilla JS + `collection.live()` + `/npm/mermaid@11.4.1/+esm` needs zero frontend framework (see `examples/explainer-doc`).
-- **Rich interactive apps (zero build step):** Pair `collection.live()` with Preact + `htm` (`/npm/htm@3.1.1/preact/standalone/+esm`) via a ~20-line `useLiveQuery` hook (see `examples/issue-tracker`).
+- **Simple docs & dashboards:** Vanilla JS + `collection.live()` + `/npm/mermaid@11.4.1/+esm` needs zero frontend framework (start from `npx @semistrict/flamingo init my-doc --template explainer-doc`).
+- **Rich interactive apps (zero build step):** Pair `collection.live()` with Preact + `htm` (`/npm/htm@3.1.1/preact/standalone/+esm`) via a ~20-line `useLiveQuery` hook (see the `issue-tracker` template).
 - **Bundled apps (React, Vite, Svelte, etc.):** Set `site.build` and `site.dir` (e.g. `"dist"`) in `flamingo.jsonc` and use `flamingo dev --upstream http://localhost:5173` during development.
 
 ### 6. Use npm Packages

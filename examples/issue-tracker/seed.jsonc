@@ -1,5 +1,5 @@
 // Initial workspace seed for the Issue Tracker example.
-// Applied when running: npx @semistrict/flamingo deploy examples/issue-tracker --create --seed
+// Created by `npx @semistrict/flamingo dev --seed` and `deploy --seed`.
 {
   "documents": [
     // Teams

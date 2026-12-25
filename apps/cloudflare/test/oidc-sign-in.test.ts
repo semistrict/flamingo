@@ -614,6 +614,41 @@ describe("pluggable OIDC sign-in (zero BOUNCER_* config)", () => {
     expect(mcpRes.status).toBe(401);
   });
 
+  it("names an organization first seen through a nameless access token, and lists its members", async () => {
+    const oidcEnv = makeOidcEnv();
+    const claims = { ls_org_id: "ls_org_cli_first", ls_org_name: "CLI First Inc" };
+    const accessTokenOf = (sub: string) =>
+      fakeOidc.signAccessToken({ sub, organization_id: claims.ls_org_id, azp: OIDC_CLI_CLIENT_ID });
+    const callOrgInspect = async (sub: string, section: string) => {
+      const res = await send(oidcEnv, "/v1/commands/org_inspect", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${await accessTokenOf(sub)}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ section }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as Record<string, unknown>;
+    };
+
+    expect(await callOrgInspect("cli_user_1", "overview")).toMatchObject({ name: "Workspace" });
+
+    // What `flamingo login` does with the ID token of the same sign-in.
+    const idToken = await fakeOidc.signIdToken({ aud: OIDC_CLI_CLIENT_ID, sub: "cli_user_1", name: "Cleo", ...claims });
+    const me = await send(oidcEnv, "/auth/me", { headers: { Authorization: `Bearer ${idToken}` } });
+    expect(await me.json()).toMatchObject({ org: { name: "CLI First Inc", orgSlug: "cli-first-inc" } });
+
+    // Another member's nameless token takes nothing back.
+    expect(await callOrgInspect("cli_user_2", "overview")).toMatchObject({ name: "CLI First Inc" });
+    const [first, second] = await Promise.all(["cli_user_1", "cli_user_2"].map((sub) => deriveUserId(OIDC_ISSUER, sub)));
+    expect(await callOrgInspect("cli_user_2", "members")).toMatchObject({
+      count: 2,
+      source: "sign_ins",
+      members: expect.arrayContaining([
+        expect.objectContaining({ userId: first, displayName: "Cleo" }),
+        expect.objectContaining({ userId: second, displayName: null }),
+      ]),
+    });
+  });
+
   it("supports trailing-slash OIDC issuers verbatim across discovery, callback, and /mcp tokens", async () => {
     const trailingIssuer = "https://idp.trailing.test/";
     const trailingProvider = new FakeOidcProvider(trailingIssuer);

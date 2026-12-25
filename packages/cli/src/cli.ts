@@ -4,8 +4,16 @@ import { FlamingoError } from "@flamingo/protocol";
 import pkg from "../package.json" with { type: "json" };
 import { configDir } from "./auth/credential-store.ts";
 import type { CliArgs, CliCommand, CliOptionSpec } from "./cli-command.ts";
-import { buildCliContext, httpTransport, processIo, type RunCliOptions, type TransportFactory } from "./cli/context.ts";
 import {
+  buildCliContext,
+  httpTransport,
+  processIo,
+  type CliRuntime,
+  type RunCliOptions,
+  type TransportFactory,
+} from "./cli/context.ts";
+import {
+  asUnreadableAnswer,
   formatErrorDetails,
   parseJsonErrorsEnv,
   parseJsonErrorsFlag,
@@ -43,7 +51,7 @@ export async function runCli(
     signal,
   }: RunCliOptions = {},
 ): Promise<number> {
-  let closeConnection: (() => Promise<void>) | undefined;
+  let runtime: CliRuntime | undefined;
   let jsonErrors = parseJsonErrorsFlag(argv) ?? parseJsonErrorsEnv(io.env);
   try {
     // Find the command from its words first: its options decide how the rest parses.
@@ -196,7 +204,7 @@ export async function runCli(
     const dirPosIndex = expected.findIndex((p) => p.name === "dir");
     const projectDir = dirPosIndex >= 0 && args[dirPosIndex] ? resolve(cwd, args[dirPosIndex]!) : undefined;
     const resolvedConfig = discoveredConfig ?? await resolveConfig(values, projectDir);
-    const runtime = buildCliContext({
+    runtime = buildCliContext({
       io,
       cwd,
       userConfigDir,
@@ -210,12 +218,11 @@ export async function runCli(
       fetchFn,
       signal,
     });
-    closeConnection = runtime.close;
     return (await command.run(runtime.ctx, { positionals: args, options: values, afterDoubleDash })) ?? 0;
   } catch (err) {
-    reportError(io, err, jsonErrors);
+    reportError(io, runtime?.serverAnswered() ? asUnreadableAnswer(err) : err, jsonErrors);
     return 1;
   } finally {
-    await closeConnection?.();
+    await runtime?.close();
   }
 }

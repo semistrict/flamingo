@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { text } from "node:stream/consumers";
+import type { FlamingoCommandSpec } from "@flamingo/commands";
+import { z } from "zod";
 import type { CliOptionSpec } from "../../cli-command.ts";
 import { allowedFieldsForAction } from "./action-metadata.ts";
 import {
@@ -73,6 +75,11 @@ export function inputFields(schema: JsonSchema, bundled?: readonly InputField[])
     // A changed schema cannot turn a literal string argument into a local file read.
     fileInput: !bundled || bundled.some((f) => f.field === field && f.kind === "json"),
   }));
+}
+
+/** The input fields of a command as this CLI knows it. */
+export function bundledInputFields(command: Pick<FlamingoCommandSpec, "input">): InputField[] {
+  return inputFields(z.toJSONSchema(command.input, { io: "input", unrepresentable: "any" }) as JsonSchema);
 }
 
 /**
@@ -195,7 +202,7 @@ export function buildCommandOptions(
     options[OUT_OPTION] = {
       type: "string",
       valueName: "path",
-      description: "Write the rendered screenshot image to this file path",
+      description: "Write the screenshot to this PNG file; those of `screenshot` actions go next to it, as <name>-1.png and so on",
     };
   }
   options[INPUT_OPTION] = {

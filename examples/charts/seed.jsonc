@@ -1,4 +1,4 @@
-// 12 months of sample sales matching examples/charts/sales.csv so Day-1 installs show a live chart immediately.
+// 12 months of sample sales matching sales.csv so Day-1 installs show a live chart immediately.
 {
   "documents": [
     { "collection": "sales", "id": "2025-01", "data": { "month": "2025-01", "online": 18400, "retail": 12500 } },

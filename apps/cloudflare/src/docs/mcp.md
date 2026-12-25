@@ -34,7 +34,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 | Scope | Unlocks |
 | :--- | :--- |
-| `org:read` | `org_inspect` (`overview`, `teams`, `workspace`, `connections`, `theme`, `audit_log`), `inbox_read`, `inbox_manage`, `connections_catalog`, `site_inspect` |
+| `org:read` | `org_inspect` (`overview`, `teams`, `members`, `workspace`, `connections`, `theme`, `audit_log`), `inbox_read`, `inbox_manage`, `connections_catalog`, `site_inspect` |
 | `billing:read` | `org_inspect` (`usage`) |
 | `connections:manage` (explicit user OAuth scope) | `connections_inspect`, `connections_manage` |
 | `org:manage` (organization admins) | `org_manage` (`set_theme`), `teams_manage` |
@@ -56,7 +56,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 ### 1. Discover & Manage Organization, Workspace, Inbox & Sites
 | Tool | Purpose |
 | :--- | :--- |
-| `org_inspect` | Read organization data by `section` (default `overview`): `overview` (sites, folders, agents, quotas), `teams` (org teams & members), `workspace` (the signed-in user's starred sites, recently opened/edited sites, and unread inbox count), `connections` (human manager URL), `theme` (effective `:root` CSS vars & page layout guidelines), `audit_log`, or `usage` (op counts & remaining quota; requires `billing:read`) |
+| `org_inspect` | Read organization data by `section` (default `overview`): `overview` (sites, folders, agents, quotas), `teams` (org teams & members), `members` (who is in the organization, and so can open its sites), `workspace` (the signed-in user's starred sites, recently opened/edited sites, and unread inbox count), `connections` (human manager URL), `theme` (effective `:root` CSS vars & page layout guidelines), `audit_log`, or `usage` (op counts & remaining quota; requires `billing:read`) |
 | `org_manage` | Organization admins (`org:manage`): `set_theme` (`theme` or `null` to reset) |
 | `teams_manage` | Organization admins (`org:manage`): `create`, `update`, `delete`, `add_member`, `remove_member`, `set_member_role` |
 | `inbox_read` | Read (`mode: 'list'`, default, with `filter`: `'unread'`/`'all'`/`'archived'`, `siteId`, `kind`, `beforeSeq`, `limit`) or long-poll (`mode: 'watch'`, `afterSeq`, `unreadOnly`, `timeoutMs`) the signed-in user's personal inbox event stream (`org:read`) |
@@ -125,11 +125,11 @@ Include this short checklist in your agent's skill instructions when backing a p
 ```markdown
 When using Flamingo MCP & CLI:
 1. Call `org_inspect` first to find or create the target site (`site_...`).
-2. Author all site code and configuration in Git: run `npx @semistrict/flamingo init my-app` (new site) or `npx @semistrict/flamingo clone <site> ./my-app` (existing site), edit `site/`, `flamingo.rules`, `flamingo.jsonc`, `apis/*.jsonc`, and `bindings/*.ts` locally, test against the local SQLite emulator with `npx @semistrict/flamingo dev`, and publish with `npx @semistrict/flamingo deploy` (or `git push`).
+2. Author all site code and configuration in Git: run `npx @semistrict/flamingo init my-app` (new site) or `npx @semistrict/flamingo clone <site> ./my-app` (existing site), edit `site/`, `flamingo.rules`, `flamingo.jsonc`, `apis/*.jsonc`, and `bindings/*.ts` locally, look at the page locally with `npx @semistrict/flamingo dev` (or `npx @semistrict/flamingo dev preview` for a screenshot), and only then publish with `npx @semistrict/flamingo deploy` (or `git push`).
 3. Call `site_manage({ action: "checkpoint", siteId })` before bulk record mutations or data migrations.
 4. Keep the default global read rule (organization members only) in `flamingo.rules` and add only the write or narrower read rules you need; non-members are always denied before rules run.
 5. Format rules offline with `npx @semistrict/flamingo rules fmt flamingo.rules`, test drafts with `rules_inspect({ action: "test", ... })`, deploy via Git, and verify with `rules_inspect({ action: "audit", siteId })`.
 6. Before authoring hosted pages in `site/`, call `org_inspect({ section: "theme" })`. Include `/__flamingo/ui.css` and `/__flamingo/ui.js` in `<head>`, leave `html`, `body`, and outer wrappers with a transparent/unset background (no outer card or border) so pages fit the org's theme and custom styles, use `:root` theme CSS variables instead of fixed colors, fluid widths, `16px` padding + `var(--radius)` on inner surface boxes, fixed pixel heights for charts, and content-driven height (avoid `vh` or `height: 100%` on `html`/`body`).
-7. After deploying a site, call `site_preview` (desktop + `device: "mobile"`) to verify layout and check for console/network errors before sharing.
+7. Check layout on desktop and mobile with `npx @semistrict/flamingo dev preview` before deploying. After deploying, call `site_preview` to check the live site's data, bindings and console/network errors before sharing.
 8. Use an integer `limit` in `1..100` for `records_query` or `1..1000` for `records_watch`. Always supply an `idempotencyKey` on mutations that might retry.
 ```

@@ -20,6 +20,14 @@ afterEach(() => {
 });
 
 describe("flamingo dev", () => {
+  it.each([["dev"], ["dev", "preview"]])("says so when the directory it is given is not there: %s %s", async (...path) => {
+    const stderr: string[] = [];
+    const io: CliIo = { stdout: () => {}, stderr: (line) => stderr.push(line), env: {}, cwd: makeTempDir() };
+    expect(await runCli([...path.filter(Boolean), "/about.html"], { io })).not.toBe(0);
+    expect(stderr.join("\n")).toContain("There is no directory '/about.html'.");
+    expect(stderr.join("\n")).toContain("--route");
+  });
+
   it("runs pages.build, starts the local emulator, syncs compiled dist/ + rules + seed + dev.users, and serves the site", async () => {
     const projectDir = makeTempDir("flamingo-proj-");
     const dataDir = makeTempDir("flamingo-data-");

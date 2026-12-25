@@ -1,5 +1,5 @@
 import { StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client";
-import { FlamingoError, sitesMatching, THREAD_HEADER, type OrgOverview } from "@flamingo/protocol";
+import { CLI_VERSION_HEADER, FlamingoError, sitesMatching, THREAD_HEADER, type OrgOverview } from "@flamingo/protocol";
 import { resolveAgentName } from "../agent-context.ts";
 import { CredentialStore } from "../auth/credential-store.ts";
 import { nativeTokenResolver, resolveCredential } from "../auth.ts";
@@ -12,6 +12,7 @@ import { threadContext } from "../commands/sessions.ts";
 import { missingServerUrlError, parseServerUrl, type ResolvedCliConfig } from "../config.ts";
 import { connectFlamingo, type FlamingoConnection } from "../connection.ts";
 import type { WebSocketFactory } from "../watch.ts";
+import pkg from "../../package.json" with { type: "json" };
 
 /** Opens the transport to the server's MCP endpoint. */
 export type TransportFactory = (target: {
@@ -26,6 +27,7 @@ export const httpTransport: TransportFactory = async (target) =>
   new StreamableHTTPClientTransport(new URL(target.mcpUrl), {
     authProvider: await resolveCredential(target),
     requestInit: { headers: {
+      [CLI_VERSION_HEADER]: pkg.version,
       ...(target.agentName ? { "X-Flamingo-Agent-Name": target.agentName } : {}),
       ...(target.thread ? { [THREAD_HEADER]: target.thread } : {}),
     } },
@@ -75,7 +77,14 @@ export interface BuildCliContextOptions {
   signal: AbortSignal | undefined;
 }
 
-export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext; close: () => Promise<void> } {
+export interface CliRuntime {
+  ctx: CliContext;
+  close(): Promise<void>;
+  /** Whether the command has got as far as an answer from the server. */
+  serverAnswered(): boolean;
+}
+
+export function buildCliContext(opts: BuildCliContextOptions): CliRuntime {
   const { io, cwd, userConfigDir, resolvedConfig, quiet, transport, fetchCatalog, webSocketFactory, fetchFn, signal } =
     opts;
   const rawServerUrl = resolvedConfig.server.value;
@@ -224,5 +233,6 @@ export function buildCliContext(opts: BuildCliContextOptions): { ctx: CliContext
     close: async () => {
       await connection?.close();
     },
+    serverAnswered: () => connection?.answered ?? false,
   };
 }

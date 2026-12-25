@@ -37,6 +37,7 @@ import type {
   LogsWatchInput,
   LogsWatchResponse,
   MemberSiteState,
+  OrgMemberList,
   OrgOverview,
   OrgThemeInput,
   SitePreviewInput,
@@ -158,6 +159,7 @@ export interface FlamingoBackend {
   /** Refuse (`FORBIDDEN_SCOPE`) unless the caller has the organization `admin` role; `action` says what for. */
   assertOrgAdmin(auth: AuthContext, action: string): Promise<void>;
   orgOverview(auth: AuthContext): Promise<OrgOverview>;
+  orgMembers(auth: AuthContext): Promise<OrgMemberList>;
   teamsList(auth: AuthContext): Promise<Team[]>;
   teamCreate(auth: AuthContext, input: TeamInput): Promise<Team>;
   team(auth: AuthContext, teamId: string): {

@@ -3,6 +3,7 @@ export * from "./slugs.ts";
 export * from "./site-reference.ts";
 export * from "./teams.ts";
 export * from "./errors.ts";
+export * from "./cli-version.ts";
 export * from "./input.ts";
 export * from "./known-fields.ts";
 export * from "./limits.ts";

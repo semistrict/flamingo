@@ -37,11 +37,13 @@ export interface OfflineProjectValidationResult {
 export interface InitProjectOptions {
   name?: string;
   force?: boolean;
-  withSite?: boolean;
+  /** Which project to start from (see `listTemplates`). */
+  template?: string;
 }
 
 export interface InitProjectResult {
   projectDir: string;
+  template: string;
   files: string[];
   gitInitialized?: boolean;
 }

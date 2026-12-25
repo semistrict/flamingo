@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { startEmulator, type EmulatorHandle } from "@flamingo/emulator";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "./cli.ts";
+import { projectDataDir } from "./project/local-emulator.ts";
 
 function runGit(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -177,6 +178,9 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(deploy1Json.pushed).toBe(true);
     expect(deploy1Json.commit).toBe(v1Sha);
     expect(deploy1Json.deploy.commit).toBe(v1Sha);
+    // It ends with who the link is for.
+    expect(deploy1.stderr.split("\n").at(-1)).toBe("Anyone signed in to Local Emulator Org can open this.");
+    expect(JSON.parse(deploy1.stdout)).toMatchObject({ access: "Anyone signed in to Local Emulator Org can open this." });
 
     const fetchLiveSiteHtml = async () => {
       const shellRes = await fetch(emu.siteUrl);
@@ -224,6 +228,18 @@ describe("flamingo git-credential, clone, and deploy", () => {
 
     // Live site must STILL be Dev B's Version 2 (untouched by Dev A's failed deploy!).
     expect(await fetchLiveSiteHtml()).toContain("Version 2 from Dev B");
+
+    // 5. A new site from a project nobody has served locally says so, and only then.
+    const deployNew = () => execCli(["deploy", "--create"], { cwd: devA, env: { ...baseEnv, FLAMINGO_EMULATOR_HOME: dataDir } });
+    const unseen = await deployNew();
+    expect(unseen.code, unseen.stderr).toBe(0);
+    expect(unseen.stderr).toContain("nobody has looked at its pages yet");
+    expect(JSON.parse(unseen.stdout)).toMatchObject({ createdSite: true, next: expect.stringContaining("flamingo dev'") });
+    await mkdir(await projectDataDir(devA, { FLAMINGO_EMULATOR_HOME: dataDir }));
+    const seen = await deployNew();
+    expect(seen.code, seen.stderr).toBe(0);
+    expect(seen.stderr).not.toContain("nobody has looked");
+    expect(JSON.parse(seen.stdout)).not.toHaveProperty("next");
 
     // 7. Committing a >2 MiB media file fails early in `flamingo deploy` with $asset guidance.
     const bigDir = await makeDir("flamingo-big-media-");

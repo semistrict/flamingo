@@ -321,7 +321,7 @@ match /secrets/{secretId} {
     const webhook = { bindingName: "TASKS", method: "onPush", verify: { type: "token", header: "X-Token" } };
     mkdirSync(join(projectDir, "apis"));
     writeFileSync(join(projectDir, "apis", "tracker.jsonc"), JSON.stringify({ hosts: ["api.example.com"], auth: { type: "none" }, webhook }));
-    const emu = await startEmulator({ dataDir: makeTempDir(), projectDir, loadProjectConfig: true, port: 0 });
+    const emu = await startEmulator({ dataDir: makeTempDir(), projectDir, loadProjectConfig: true, port: 0, chromePath: null });
     handles.push(emu);
     expect(emu.skippedConfig).toEqual(["bindings/tasks.ts", "flamingo.jsonc schedules", "flamingo.jsonc triggers", "apis/tracker.jsonc webhook"]);
 

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { compileRules, prepareRulesBundle } from "@flamingo/core";
-import { parseCollectionPath, parseDocumentPath } from "@flamingo/protocol";
+import { parseCollectionPath, parseDocumentPath, parseJsonc } from "@flamingo/protocol";
 import { buildEmbeddedDocsJson } from "../scripts/sync-docs.ts";
 
 /** Every ```rules block in the developer docs and the user guides must compile. */
@@ -34,14 +34,13 @@ describe("documented rules", () => {
 
 describe("examples/agent-board template source", () => {
   const dir = new URL("../../../examples/agent-board/", import.meta.url).pathname;
-  const seed = JSON.parse(readFileSync(join(dir, "seed.json"), "utf8")) as {
-    indexes: unknown[];
+  const seed = parseJsonc(readFileSync(join(dir, "seed.jsonc"), "utf8")) as {
     documents: Array<{ collection: string; id: string; data: Record<string, unknown> }>;
   };
 
-  it("has rules and index settings that form a valid bundle", () => {
+  it("has rules that form a valid bundle", () => {
     const rules = readFileSync(join(dir, "flamingo.rules"), "utf8");
-    const prepared = prepareRulesBundle({ rules, indexes: seed.indexes });
+    const prepared = prepareRulesBundle({ rules, indexes: [] });
     expect(prepared.ok ? [] : prepared.diagnostics).toEqual([]);
   });
 

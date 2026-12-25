@@ -13,6 +13,7 @@ const OPS_LIMIT = 250_000;
 export async function provisionMember(env: Env, member: VouchedMember, appOrigin: string): Promise<void> {
   const { orgId, userId } = member;
   const user = env.USER_DO.getByName(doNames.user(userId));
+  const org = env.ORG_DO.getByName(doNames.org(orgId));
   await Promise.all([
     env.MEMBER_DO.getByName(doNames.member(orgId, userId)).followIssuer({
       orgId,
@@ -20,13 +21,15 @@ export async function provisionMember(env: Env, member: VouchedMember, appOrigin
       roles: member.roles,
       assertedAt: member.assertedAt,
     }),
-    env.ORG_DO.getByName(doNames.org(orgId)).initOrg({
+    org.initOrg({
       orgId,
       name: member.orgName ?? "Workspace",
       followName: member.orgName !== null,
       opsLimit: OPS_LIMIT,
       appOrigin,
     }),
+    // Only for the list of members: no reason to turn anyone away.
+    org.recordMember({ userId, roles: member.roles }).catch(() => {}),
     user.upsertUser({
       userId,
       issuer: member.issuer,

@@ -1,10 +1,9 @@
-// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
-// Bootstrap a Keyless AWS Ops Dashboard in one command:
-//   npx @semistrict/flamingo deploy examples/aws-ops --create --seed
+// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
+// Its bindings need a deployed site: npx @semistrict/flamingo deploy --create --seed
 {
   "schemaVersion": 1,
   "name": "aws-ops",
-  "description": "Keyless AWS Ops Dashboard monitoring service health, Lambda metrics, Cost Explorer spend, S3 buckets, and EC2 instances via OIDC (zero static AWS keys).",
+  "description": "An AWS dashboard with no stored keys: service health, Lambda metrics, spend, S3 and EC2.",
   "rules": "flamingo.rules",
   "indexedFields": [
     { "match": "aws_services/{serviceId}", "fields": ["region", "status"] },

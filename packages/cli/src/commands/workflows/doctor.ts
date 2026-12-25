@@ -1,8 +1,10 @@
 import { resolve } from "node:path";
 import { FLAMINGO_MCP_SCOPES, FlamingoError } from "@flamingo/protocol";
 import type { ServerCredentials } from "../../auth/credential-store.ts";
+import { asUnreadableAnswer } from "../../cli/errors.ts";
 import { printJson, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { findManifestPath, validateProjectOffline } from "../../project.ts";
+import { reportCliVersion } from "../../newer-version.ts";
 import { extractStoredScopes } from "./setup.ts";
 
 export const SERVER_PROBE_TIMEOUT_MS = 8_000;
@@ -47,7 +49,7 @@ export function sanitizeServerUrlForDisplay(rawUrl: string): string {
 export type DoctorCheckStatus = "pass" | "warn" | "fail";
 
 export interface DoctorCheckResult {
-  id: "config" | "auth" | "project" | "server" | "site";
+  id: "cli" | "config" | "auth" | "project" | "server" | "site";
   status: DoctorCheckStatus;
   message: string;
   details?: Record<string, unknown>;
@@ -103,6 +105,19 @@ function resolveTokenExpiry(
 
   const accessToken = typeof stored.tokens?.access_token === "string" ? stored.tokens.access_token : undefined;
   return { expiresAtMs: accessToken ? decodeJwtExpiryMs(accessToken) : undefined, fromTemporary: false };
+}
+
+async function checkCli(ctx: CliContext, offline: boolean): Promise<DoctorCheckResult> {
+  const { version, newerVersion, update } = await reportCliVersion(ctx, offline);
+  return newerVersion
+    ? {
+        id: "cli",
+        status: "warn",
+        message: `Flamingo CLI ${version} is out of date: ${newerVersion} is out.`,
+        details: { version, newerVersion },
+        hint: `Run '${update}'.`,
+      }
+    : { id: "cli", status: "pass", message: `Flamingo CLI ${version}.`, details: { version } };
 }
 
 function checkConfig(ctx: CliContext): { check: DoctorCheckResult; serverUrlValid: boolean } {
@@ -513,7 +528,8 @@ async function checkSite(
         siteUrl,
       },
     };
-  } catch (err) {
+  } catch (raw) {
+    const err = asUnreadableAnswer(raw);
     const isTimeout = err instanceof ProbeTimeoutError;
     return {
       id: "site",
@@ -554,14 +570,15 @@ const doctorCommand: CliCommand = {
     const explicitDir = typeof options.dir === "string" && options.dir.trim() ? options.dir.trim() : undefined;
 
     const { check: configCheck, serverUrlValid } = checkConfig(ctx);
-    const [{ check: authCheck, signedIn }, projectCheck, { check: serverCheck, reachable }] = await Promise.all([
+    const [cliCheck, { check: authCheck, signedIn }, projectCheck, { check: serverCheck, reachable }] = await Promise.all([
+      checkCli(ctx, offline),
       checkAuth(ctx),
       checkProject(ctx, explicitDir),
       checkServer(ctx, offline, serverUrlValid),
     ]);
     const siteCheck = await checkSite(ctx, { offline, signedIn, serverReachable: reachable });
 
-    const checks: DoctorCheckResult[] = [configCheck, authCheck, projectCheck, serverCheck, siteCheck];
+    const checks: DoctorCheckResult[] = [cliCheck, configCheck, authCheck, projectCheck, serverCheck, siteCheck];
     const summary = { pass: 0, warn: 0, fail: 0 };
     for (const check of checks) {
       summary[check.status]++;

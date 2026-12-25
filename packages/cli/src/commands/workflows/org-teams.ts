@@ -276,6 +276,18 @@ const orgInfoCommand: CliCommand = {
   },
 };
 
+const orgMembersCommand: CliCommand = {
+  path: ["org", "members"],
+  category: CATEGORY,
+  summary: "Count and list the people in the organization",
+  description:
+    "Shortcut for org_inspect({ section: 'members' }). 'source' says whether the list is everyone the sign-in provider knows ('directory') or only those who have signed in to Flamingo so far ('sign_ins').",
+  async run(ctx) {
+    const result = await (await ctx.connect()).call("org_inspect", { section: "members" });
+    printJson(ctx.io, result);
+  },
+};
+
 const orgUsageCommand: CliCommand = {
   path: ["org", "usage"],
   category: CATEGORY,
@@ -554,6 +566,7 @@ const teamsDeleteCommand: CliCommand = {
 
 export const ORG_TEAMS_COMMANDS: readonly CliCommand[] = [
   orgInfoCommand,
+  orgMembersCommand,
   orgUsageCommand,
   orgAuditCommand,
   teamsListCommand,

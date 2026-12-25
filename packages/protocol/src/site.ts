@@ -604,13 +604,13 @@ export interface SitePreviewFailedRequest {
 export const PROJECT_SYNC_GUIDE = [
   "When editing a site's frontend files, Security Rules (`flamingo.rules`), stored bindings (`bindings/*.ts`), outside APIs (`apis/*.jsonc`), or `flamingo.jsonc` — and you have shell access — prefer the Flamingo CLI (`npx @semistrict/flamingo`) and Git:",
   "(1) Clone: run `npx @semistrict/flamingo clone <siteId> ./my-site`.",
-  "(2) Edit & preview locally: run `npx @semistrict/flamingo dev` and use your normal filesystem tools.",
+  "(2) Edit with your normal filesystem tools and look at the page locally, before anyone else can: `npx @semistrict/flamingo dev` serves it, and `npx @semistrict/flamingo dev preview --out page.png` takes a screenshot of it with the Chrome on this machine.",
   "(3) Deploy: commit and run `npx @semistrict/flamingo deploy` (or `git push`) to deploy atomically.",
 ].join(" ");
 
 /** Concise visual-verification guide surfaced via MCP server instructions. */
 export const SITE_PREVIEW_GUIDE = [
-  "After deploying or editing a site — or before saving draft HTML — call `site_preview` for a quick visual screenshot, layout metrics, console output, page errors, and blocked-request diagnostics.",
+  "Without shell access, call `site_preview` with your draft `html` before saving it: a screenshot, layout metrics, console output, page errors, and blocked-request diagnostics. With shell access, look at the local page with `npx @semistrict/flamingo dev preview` before you deploy; `site_preview` of the deployed route comes after that, if at all.",
   "By default, `site_preview` acts as the logged-in user. Site owners can pass `asRoles` (and optional `asUser`) to test the site as another role (e.g. `[\"member\"]`, `[\"viewer\"]`, `[\"editor\"]`) with Security Rules enforced.",
   "Supports `device` presets (`desktop`, `mobile`, `mobile-landscape`, `tablet`, `tablet-landscape`), custom viewport/DPR/touch/UA overrides, and `colorScheme` (`dark` default, or `light`).",
 ].join(" ");
@@ -697,11 +697,23 @@ export const PREVIEW_DEVICES: Readonly<Record<PreviewDevicePreset, PreviewDevice
   },
 };
 
-/** One interactive step executed inside the previewed site before capturing the screenshot. */
+/** One interactive step executed inside the previewed site before the final screenshot. */
 export type SitePreviewAction =
   | { op: "click"; selector: string }
   | { op: "fill"; selector: string; value: string }
-  | { op: "wait"; ms?: number; selector?: string };
+  | { op: "wait"; ms?: number; selector?: string }
+  | { op: "screenshot" };
+
+/** Most `screenshot` actions one `site_preview` call may take. */
+export const MAX_PREVIEW_STEP_SCREENSHOTS = 8;
+
+/** The page as a `screenshot` action found it. */
+export interface SitePreviewStep {
+  /** Position of the action in `actions`, counted from 1. */
+  action: number;
+  height: number;
+  screenshotBase64: string;
+}
 
 /** Input to `site_preview`: render a deployed site route or inline HTML in headless Chromium. */
 export interface SitePreviewInput {
@@ -719,7 +731,7 @@ export interface SitePreviewInput {
   colorScheme: "light" | "dark";
   waitMs: number;
   hideChrome: boolean;
-  /** Optional interactive steps (`click`, `fill`, `wait`) run after initial load before screenshotting. */
+  /** Optional interactive steps (`click`, `fill`, `wait`, `screenshot`) run after initial load, before the final screenshot. */
   actions?: SitePreviewAction[];
   /** Site owner only: preview the site under these exact simulated roles (Security Rules enforced). */
   asRoles?: string[];
@@ -767,6 +779,8 @@ export interface SitePreviewResult {
   pageErrors: string[];
   failedRequests: SitePreviewFailedRequest[];
   role?: BrowserRoleInfo;
+  /** One per `screenshot` action, in order. */
+  steps?: SitePreviewStep[];
   truncated?: {
     console?: boolean;
     pageErrors?: boolean;

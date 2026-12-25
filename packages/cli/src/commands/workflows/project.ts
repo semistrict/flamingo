@@ -1,36 +1,77 @@
-import { resolve, win32 } from "node:path";
-import { FlamingoError, SITE_AUTHORING_HINT } from "@flamingo/protocol";
-import { printJson, requireSiteId, type CliCommand } from "../../cli-command.ts";
-import { initProject, loadProject, loadSeedDocuments, seedProject } from "../../project.ts";
+import { relative, resolve } from "node:path";
+import { FlamingoError, SITE_AUTHORING_HINT, type SiteProjectManifest } from "@flamingo/protocol";
+import { printJson, requireSiteId, type CliArgs, type CliCommand } from "../../cli-command.ts";
+import {
+  initProject,
+  listTemplates,
+  loadProject,
+  loadSeedDocuments,
+  NO_SITE_TEMPLATE,
+  seedProject,
+} from "../../project.ts";
+import { readProjectManifestOnly } from "../../project/build.ts";
 
-/** Derive a fallback site name from a POSIX or Windows project directory path. */
-export function deriveProjectSiteName(targetDir: string): string {
-  const trimmed = targetDir.replace(/[\\/]+$/, "");
-  const name = win32.basename(trimmed);
-  if (!name || /^[a-zA-Z]:$/.test(name)) return "flamingo-app";
-  return name;
+/** From a new project to a deployed site. */
+function nextSteps(dir: string, manifest: SiteProjectManifest | undefined): string[] {
+  const seed = manifest?.seed === undefined ? "" : " --seed";
+  const bound = Object.keys(manifest?.bindings ?? {}).length > 0;
+  return [
+    ...(dir ? [`cd ${dir}`] : []),
+    `npx @semistrict/flamingo dev${seed}  (${
+      bound
+        ? "look at its layout in a browser: the stored bindings it works through run only once it is deployed"
+        : "look at it in a browser; its data stays on this machine"
+    })`,
+    "npx @semistrict/flamingo dev preview  (or get a screenshot of it)",
+    "git add -A && git commit -m 'First version'",
+    `npx @semistrict/flamingo deploy --create${seed}`,
+  ];
+}
+
+function templateOption(options: CliArgs["options"]): string | undefined {
+  const template = typeof options.template === "string" ? options.template.trim() : undefined;
+  if (options["no-site"] !== true) return template;
+  if (template) {
+    throw new FlamingoError("INVALID_QUERY", "Pass either --template or --no-site, not both.", {
+      hint: `--no-site is short for --template ${NO_SITE_TEMPLATE}.`,
+    });
+  }
+  return NO_SITE_TEMPLATE;
 }
 
 const initCommand: CliCommand = {
   path: ["init"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Scaffold a new Git-backed Flamingo site project directory (flamingo.jsonc + rules + site/)",
+  summary: "Start a new Git-backed Flamingo site project, from a starter or an example (--template)",
   description:
     SITE_AUTHORING_HINT +
-    "\n\nCreates a Git-backed Flamingo site project directory with flamingo.jsonc (JSONC manifest), flamingo.rules, and starter site/, and runs `git init -b main` if not already in a Git repository. Run locally with `npx @semistrict/flamingo dev` and deploy with `npx @semistrict/flamingo deploy --create`.",
+    "\n\nMakes a project directory with flamingo.jsonc (JSONC manifest), flamingo.rules and the site's files, and runs `git init -b main` if not already in a Git repository. Without --template it is a small live list; --template page is one page that stores nothing; --list-templates names the rest, whole apps and documents to change into your own. Run it locally with `npx @semistrict/flamingo dev` and look at it, then deploy with `npx @semistrict/flamingo deploy --create`.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     name: { type: "string", valueName: "name", description: "Site name in flamingo.jsonc (default: directory name)" },
-    "no-site": { type: "boolean", description: "Skip scaffolding the starter site/ directory" },
+    template: { type: "string", valueName: "name", description: "What to start from (default: app; see --list-templates)" },
+    "list-templates": { type: "boolean", description: "List the templates with a line on each, and make nothing" },
+    "no-site": { type: "boolean", description: "Collections and rules with no page (short for --template data)" },
   },
   async run(ctx, { positionals: [dir], options }) {
+    if (options["list-templates"] === true) {
+      const templates = await listTemplates();
+      const width = Math.max(...templates.map(({ name }) => name.length));
+      for (const { name, description } of templates) ctx.io.stdout(`${name.padEnd(width)}  ${description}`);
+      return;
+    }
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
     const result = await initProject(targetDir, {
       name: typeof options.name === "string" ? options.name : undefined,
-      withSite: options["no-site"] !== true,
+      template: templateOption(options),
       force: options.force === true,
     });
-    printJson(ctx.io, options["no-site"] ? result : { ...result, siteAuthoring: { guide: SITE_AUTHORING_HINT } });
+    const manifest = (await readProjectManifestOnly(targetDir))?.manifest;
+    printJson(ctx.io, {
+      ...result,
+      ...(manifest?.site ? { siteAuthoring: { guide: SITE_AUTHORING_HINT } } : {}),
+      next: nextSteps(relative(ctx.cwd, targetDir), manifest),
+    });
   },
 };
 

@@ -1,10 +1,9 @@
-// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
-// Bootstrap a brand-new Polls database with:
-//   npx @semistrict/flamingo deploy examples/polls --create --seed
+// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
+// Its bindings need a deployed site: npx @semistrict/flamingo deploy --create --seed
 {
   "schemaVersion": 1,
   "name": "polls",
-  "description": "Polls whose ballots nobody can read: the polls and ballots collections are locked shut by Security Rules, and a page and agents reach them only through the POLLS stored binding, the same objects for both.",
+  "description": "Polls with secret ballots: a stored binding is the only way to them, for pages and agents.",
   "rules": "flamingo.rules",
   // POLLS.list() finds the caller's own ballots by voter.
   "indexedFields": [{ "match": "ballots/{ballot}", "fields": ["voter", "poll"] }],

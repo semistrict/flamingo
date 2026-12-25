@@ -24,23 +24,9 @@ import {
   SiteViewerAuthError,
 } from "../viewer.ts";
 import { renderShell } from "./html.ts";
+import { isLikelyHtmlSiteRoute, resolveServedPage } from "./served-page.ts";
 import { shellConfigFor } from "./shell-config.ts";
-import { databaseStub, escapeHtml, isHtml, loadTheme } from "./shared.ts";
-
-/**
- * Predict whether a hosted site route is likely to resolve to an HTML page (so shell metadata
- * can overlap with `DatabaseDO.resolveSitePage`) vs a non-HTML asset extension (`.js`, `.css`,
- * images, fonts, JSON, etc., where org theme must never be fetched eagerly).
- */
-export function isLikelyHtmlSiteRoute(route: string): boolean {
-  const clean = (route.split(/[?#]/, 1)[0] ?? "").trim();
-  if (!clean || clean === "/" || clean.endsWith("/")) return true;
-  const lastSegment = clean.slice(clean.lastIndexOf("/") + 1);
-  const dotIndex = lastSegment.lastIndexOf(".");
-  if (dotIndex <= 0 || dotIndex === lastSegment.length - 1) return true;
-  const ext = lastSegment.slice(dotIndex + 1).toLowerCase();
-  return ext === "html" || ext === "htm";
-}
+import { escapeHtml, isHtml, loadTheme } from "./shared.ts";
 
 export async function serveShell(
   request: Request,
@@ -125,7 +111,6 @@ export async function serveShell(
     for (const cookie of setCookie) redirectHeaders.append("Set-Cookie", cookie);
     return new Response(null, { status: 308, headers: redirectHeaders });
   }
-  const db = databaseStub(env, site.orgId, site.databaseId);
   const trackMemberOpen =
     request.method === "GET" &&
     !previewHideChrome &&
@@ -156,18 +141,7 @@ export async function serveShell(
 
   // Overlap read-only HTML shell metadata with resolveSitePage on likely HTML routes; never fetch
   // org theme eagerly on non-HTML file extensions (e.g. .js, .css, images, fonts, .json).
-  const pagePromise = timing.measure("page", async () => {
-    if (env.EMULATOR?.resolveLocalSitePage) {
-      const local = await env.EMULATOR.resolveLocalSitePage({
-        orgId: site.orgId,
-        siteId: site.databaseId,
-        route: site.route,
-        viewerIsOwner: Boolean(auth.siteRoles?.includes("owner") || auth.member?.roles.includes("admin")),
-      });
-      if (local) return local;
-    }
-    return db.resolveSitePage(auth, site.route);
-  });
+  const pagePromise = timing.measure("page", () => resolveServedPage(env, auth, site, site.route));
   const eagerMetadata = isLikelyHtmlSiteRoute(site.route)
     ? fetchShellMetadata().then(
         (value) => ({ ok: true as const, value }),
@@ -186,23 +160,6 @@ export async function serveShell(
       return jsonError(err, errHeaders);
     }
     throw err;
-  }
-  if (!page && env.EMULATOR?.upstreamConfigured && isLikelyHtmlSiteRoute(site.route)) {
-    const dbMeta = await env.ORG_DO.getByName(doNames.org(site.orgId))
-      .getDatabaseMeta(site.databaseId)
-      .catch(() => null);
-    page = {
-      pageId: "upstream-dev",
-      route: site.route || "/",
-      contentType: "text/html; charset=utf-8",
-      body: "",
-      cacheControl: "private, no-store",
-      etag: '"upstream-dev"',
-      hideChrome: false,
-      comments: true,
-      themeMode: "inherit",
-      databaseName: dbMeta?.name ?? "Local App",
-    };
   }
   if (!page) {
     if (eagerMetadata && ctx) ctx.waitUntil(eagerMetadata);
@@ -302,7 +259,8 @@ export async function serveShell(
           shellThemeMarkup,
           canonicalUrl,
           page.title,
-          env.EMULATOR?.shellBarScriptUrl,
+          // The emulator's user switcher is a tool for people: a screenshot shows the page without it.
+          previewHideChrome === undefined ? env.EMULATOR?.shellBarScriptUrl : undefined,
         ),
     { headers },
   );

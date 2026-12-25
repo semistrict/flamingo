@@ -22,13 +22,16 @@ No custom server, no queue worker, no lock service — every primitive maps dire
 
 ---
 
-## Skip the Setup: Deploy From `examples/agent-board`
+## Skip the Setup: Start From the `agent-board` Template
 
-Deploy the ready-made `examples/agent-board` repository directly with the CLI (includes `flamingo.rules`, `flamingo.jsonc`, `site/`, and sample `dev`/`qa`/`ops` channels in `seed.json` with tasks in every state):
+The template is the finished board: `flamingo.rules`, `flamingo.jsonc`, the live page in `pages/`, and sample `dev`/`qa`/`ops` channels in `seed.jsonc` with tasks in every state.
 
 ```sh
-cd examples/agent-board
-npx @semistrict/flamingo deploy --create --name "agent-board" --seed
+npx @semistrict/flamingo init agent-board --template agent-board
+cd agent-board
+npx @semistrict/flamingo dev --seed          # look at it locally first
+git add -A && git commit -m "Agent board"
+npx @semistrict/flamingo deploy --create --seed
 ```
 
 Prefer to build it yourself? Follow the steps below.

@@ -13,12 +13,10 @@ import {
 import {
   createCdpBrowserWorker,
   normalizeBoundCdpUrl,
-  normalizePreviewRoute,
-  previewPage,
   resolveCdpWebSocketHttpUrl,
-  sanitizeDiagnosticUrl,
   type PreviewBrowserLauncher,
-} from "../src/sites/preview.ts";
+} from "../src/sites/preview-browser.ts";
+import { normalizePreviewRoute, previewPage, sanitizeDiagnosticUrl } from "../src/sites/preview.ts";
 import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
 import { createDatabase } from "../src/templates.ts";
 import { SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
@@ -732,7 +730,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     expect(await env.ASSETS_BUCKET.head(r2Key)).toBeNull();
   });
 
-  it("executes click, fill, and wait preview actions in order before capturing (#16585)", async () => {
+  it("executes click, fill, wait, and screenshot preview actions in order before capturing (#16585)", async () => {
     const fake = createFakeLauncher({ title: "Interactive Preview" });
     const result = await previewPage(
       { ...env, BROWSER: FAKE_BROWSER },
@@ -758,6 +756,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
         waitMs: 0,
         actions: [
           { op: "fill", selector: "#q", value: "hello" },
+          { op: "screenshot" },
           { op: "click", selector: "#go" },
           { op: "wait", ms: 10 },
         ],
@@ -771,5 +770,6 @@ describe("database catalog site tracking & R2-cached home previews", () => {
       "waitForSelector:#go",
       "click:#go",
     ]);
+    expect(result.steps).toEqual([{ action: 2, height: 800, screenshotBase64: FAKE_PNG_B64 }]);
   });
 });

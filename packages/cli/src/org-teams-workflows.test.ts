@@ -179,6 +179,7 @@ describe("flamingo org & teams CLI workflows", () => {
     const workflowPaths = WORKFLOW_COMMANDS.map((c) => c.path.join(" "));
     for (const expected of [
       "org info",
+      "org members",
       "org usage",
       "org audit",
       "teams list",
@@ -223,6 +224,18 @@ describe("flamingo org & teams CLI workflows", () => {
     expect(JSON.parse(dryRejected.stderr)).toMatchObject({
       error: { code: "INVALID_QUERY", message: "'org info' does not support --dry-run." },
     });
+  });
+
+  it("handles `org members` calling org_inspect({ section: 'members' })", async () => {
+    const list = {
+      count: 1,
+      source: "sign_ins" as const,
+      members: [{ userId: "usr_1", displayName: "Ada", email: "ada@acme.example", roles: ["admin"], status: "active" }],
+    };
+    const orgMembers = vi.fn<FlamingoBackend["orgMembers"]>(async () => list);
+    const res = await runTestCli(["org", "members"], { backend: { orgMembers } });
+    expect(res.code, res.stderr).toBe(0);
+    expect(JSON.parse(res.stdout)).toEqual(list);
   });
 
   it("handles `org usage` calling org_inspect({ section: 'usage' }), honoring optional explicit --site only", async () => {

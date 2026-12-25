@@ -19,6 +19,16 @@ export function clearProvisionedMembers(): void {
   knownFacts.clear();
 }
 
+/** Whether it worked: no reason to turn anyone away, and an object on the code before a deploy cannot. */
+async function listInOrg(env: Env, { orgId, principalId, roles }: ProvisionedMember): Promise<boolean> {
+  try {
+    await env.ORG_DO.getByName(doNames.org(orgId)).recordMember({ userId: principalId, roles });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Write down a verified identity the first time it is seen, and again whenever it says something new.
  *
@@ -36,7 +46,10 @@ export async function provisionMember(
   stated: IdentityFacts,
   provisionRest: () => Promise<boolean>,
 ): Promise<void> {
-  const facts: IdentityFacts = { ...stated, roles: member.roles };
+  // People are listed in their organization too. Saying so here also lists, on their next request, the
+  // members written down before there was such a list.
+  const listed = member.principalType === "user";
+  const facts: IdentityFacts = { ...stated, roles: member.roles, ...(listed ? { listed } : {}) };
   const name = doNames.member(member.orgId, member.principalId);
   if (holdsFacts(knownFacts.get(name), facts)) return;
 
@@ -44,8 +57,8 @@ export async function provisionMember(
   // Provisioning again is always safe, so an unreadable record is as good as none. An object still on
   // the code before a deploy, for one, has no such method.
   if (!(await stub.holdsIdentityFacts(facts).catch(() => false))) {
-    const complete = await provisionRest();
-    await stub.upsertMember({ ...member, ...(complete ? { identityFacts: facts } : {}) });
+    const [complete, inOrgList] = await Promise.all([provisionRest(), listed ? listInOrg(env, member) : true]);
+    await stub.upsertMember({ ...member, ...(complete && inOrgList ? { identityFacts: facts } : {}) });
   }
   if (knownFacts.size >= MAX_KNOWN_MEMBERS) knownFacts.clear();
   knownFacts.set(name, mergeFacts(knownFacts.get(name), facts));

@@ -137,7 +137,7 @@ describe("flamingo doctor", () => {
 
     const report = JSON.parse(res.stdout) as DoctorReport;
     expect(report.ok).toBe(true);
-    expect(report.summary).toEqual({ pass: 4, warn: 1, fail: 0 });
+    expect(report.summary).toEqual({ pass: 5, warn: 1, fail: 0 });
 
     const byId = new Map(report.checks.map((c) => [c.id, c]));
     expect(byId.get("config")?.status).toBe("pass");
@@ -270,7 +270,7 @@ describe("flamingo doctor", () => {
     });
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      expect(String(input)).toBe(`${SERVER_URL}/llms.txt`);
+      expect([`${SERVER_URL}/llms.txt`, "https://registry.npmjs.org/@semistrict%2fflamingo/latest"]).toContain(String(input));
       return new Response("# Flamingo\n", { status: 200 });
     });
 
@@ -290,13 +290,13 @@ describe("flamingo doctor", () => {
     });
 
     expect(res.code).toBe(0);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(summaryMock).toHaveBeenCalledTimes(1);
     expect(res.stdout).not.toContain("stored_tok_never_print");
 
     const report = JSON.parse(res.stdout) as DoctorReport;
     expect(report.ok).toBe(true);
-    expect(report.summary).toEqual({ pass: 5, warn: 0, fail: 0 });
+    expect(report.summary).toEqual({ pass: 6, warn: 0, fail: 0 });
     const byId = new Map(report.checks.map((c) => [c.id, c]));
     expect(byId.get("server")?.status).toBe("pass");
     expect(typeof byId.get("server")?.details?.latencyMs).toBe("number");

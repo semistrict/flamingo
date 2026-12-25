@@ -9,7 +9,8 @@ import { readSandboxToken } from "../sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp } from "../security.ts";
 import { currentSiteAuth } from "../viewer.ts";
 import { expiredSandboxHtml, injectSandboxBootstrap } from "./html.ts";
-import { databaseStub, isHtml, loadTheme } from "./shared.ts";
+import { resolveServedPage } from "./served-page.ts";
+import { isHtml, loadTheme } from "./shared.ts";
 
 /** Inside another app, that app decides between light and dark, whatever the organization's theme says. */
 function followingApp(record: OrgThemeRecord | null): OrgThemeRecord | null {
@@ -65,19 +66,7 @@ export async function serveSandbox(
   let page: ResolvedSitePage | null = null;
   try {
     const auth = await timing.measure("auth", () => currentSiteAuth(env, sandbox.auth, sandbox.databaseId));
-    if (env.EMULATOR?.resolveLocalSitePage) {
-      page = await env.EMULATOR.resolveLocalSitePage({
-        orgId: sandbox.orgId,
-        siteId: sandbox.databaseId,
-        route,
-        viewerIsOwner: Boolean(auth.siteRoles?.includes("owner") || auth.member?.roles.includes("admin")),
-      });
-    }
-    if (!page) {
-      page = await timing.measure("page", () =>
-        databaseStub(env, sandbox.orgId, sandbox.databaseId).resolveSitePage(auth, route),
-      );
-    }
+    page = await timing.measure("page", () => resolveServedPage(env, auth, sandbox, route));
   } catch (err) {
     headers.set("Cache-Control", "no-store");
     return jsonError(err, headers);

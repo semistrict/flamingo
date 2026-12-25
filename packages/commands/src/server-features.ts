@@ -2,7 +2,8 @@ import { FlamingoError } from "@flamingo/protocol";
 
 /**
  * What some commands need of the server and not every server has: `code` runs code and stored
- * bindings, `browser` renders pages. The local emulator has neither.
+ * bindings, `browser` renders pages. The local emulator never has `code`, and has `browser` where
+ * the machine has a Chrome.
  */
 export type ServerFeature = "code" | "browser";
 
@@ -13,7 +14,7 @@ const MISSING: Record<ServerFeature, { cannot: string; hint: string }> = {
   },
   browser: {
     cannot: "render pages",
-    hint: "Open the site in a browser of your own, such as with Playwright, or deploy it to a hosted Flamingo (the local emulator never renders pages). An operator turns it on with the BROWSER binding or BROWSER_CDP_URL.",
+    hint: "Look at the page on your own machine instead: `npx @semistrict/flamingo dev` serves the project at a local address, and `npx @semistrict/flamingo dev preview --out page.png` takes a screenshot of it with the Chrome installed there (CHROME_PATH names another one). An operator turns this on for a server with the BROWSER binding or BROWSER_CDP_URL.",
   },
 };
 

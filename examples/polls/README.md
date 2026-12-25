@@ -33,15 +33,20 @@ stored binding is the only way to it, for the page and for agents alike.
   declarations extracted from it.
 - `pages/index.html`, `pages/app.js`, `pages/styles.css`: the page, in plain JavaScript, styled
   with the organization's theme tokens.
-- `seed.jsonc`: two polls with no votes yet. The seed is written by whoever syncs (an owner, whom rules never stop), so it can fill the locked collections.
+- `seed.jsonc`: two polls with no votes yet. The seed is written by whoever deploys (an owner, whom rules never stop), so it can fill the locked collections.
 
 ## Run it
 
 ```bash
-npx @semistrict/flamingo sync examples/polls --create --seed
+npx @semistrict/flamingo init my-polls --template polls
+cd my-polls
+git add -A && git commit -m 'First version'
+npx @semistrict/flamingo deploy --create --seed
 ```
 
-Open the database's site as a member, ask a question, and vote. Try reading `polls` or `ballots`
+The local emulator (`flamingo dev`) does not run stored bindings, so it takes a deployed site to try this one.
+
+Open the site as a member, ask a question, and vote. Try reading `polls` or `ballots`
 any other way: `records_query`, `db.query()`, or the page's own `env.DB.get("polls/offsite")` are
 all refused with `RULE_DENIED`.
 
@@ -57,5 +62,5 @@ export default async function (env) {
 }
 ```
 
-`code_describe({ databaseId, name: "POLLS" })` shows the declarations Flamingo extracts from
+`code_describe({ siteId, name: "POLLS" })` shows the declarations Flamingo extracts from
 `polls.ts`: the `Polls` class, the `Poll` objects it returns, and their doc comments.

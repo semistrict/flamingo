@@ -22,7 +22,7 @@ Wherever a tool takes a `siteId`, the site's URL slug or its exact name (ignorin
 ### 1. Organization, Workspace, Inbox & Site Control Plane
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |
-| `org_inspect` | `readOnly` | Read organization-level data by `section` (default `'overview'`): `overview` (sites, folders, quotas, agents, IdPs), `teams` (org teams & members), `workspace` (starred sites, recently opened/edited sites, and unread inbox count), `connections` (signed-in org connection manager URL), `theme` (effective `:root` CSS vars, stylesheets, guidelines), `audit_log` (immutable org audit log), or `usage` (op accounting & remaining quotas; requires `billing:read`). |
+| `org_inspect` | `readOnly` | Read organization-level data by `section` (default `'overview'`): `overview` (sites, folders, quotas, agents, IdPs), `teams` (org teams & members), `members` (who is in the org, from its identity provider or, without one, from who has signed in), `workspace` (starred sites, recently opened/edited sites, and unread inbox count), `connections` (signed-in org connection manager URL), `theme` (effective `:root` CSS vars, stylesheets, guidelines), `audit_log` (immutable org audit log), or `usage` (op accounting & remaining quotas; requires `billing:read`). |
 | `org_manage` | `idempotent` | Org admin (`org:manage` + fresh `admin` role check) updates org settings by `action`: `set_theme` (`theme` object or `null` to reset to Flamingo defaults). |
 | `teams_manage` | `destructive: true` | Org admin (`org:manage`) manages organization teams (`create`, `update`, `delete`, `add_member`, `remove_member`, `set_member_role`). |
 | `inbox_read` | `readOnly` | Read (`mode: 'list'`, default, with `filter`: `'unread'`/`'all'`/`'archived'`, `siteId`, `kind`, `beforeSeq`, `limit`) or long-poll (`mode: 'watch'`, `afterSeq`, `unreadOnly`, `timeoutMs`) the signed-in user's personal inbox event stream (`org:read`). |
@@ -87,7 +87,7 @@ CLI authentication is OAuth 2.1 like every other `/mcp` client: `npx @semistrict
 ## Agent Workflow Pattern (Recommended Loop)
 
 1. Call `org_inspect` (default `section: "overview"`) → discover target `siteId` and remaining quota.
-2. Author all site code, `flamingo.rules`, `flamingo.jsonc` (indexes/schedules), `apis/*.jsonc`, and `bindings/*.ts` in Git: run `npx @semistrict/flamingo init` or `npx @semistrict/flamingo clone <site> ./dir` → iterate locally with `npx @semistrict/flamingo dev` → commit and push via `npx @semistrict/flamingo deploy` (or `git push`).
+2. Author all site code, `flamingo.rules`, `flamingo.jsonc` (indexes/schedules), `apis/*.jsonc`, and `bindings/*.ts` in Git: run `npx @semistrict/flamingo init` or `npx @semistrict/flamingo clone <site> ./dir` → look at the page locally with `npx @semistrict/flamingo dev` or `npx @semistrict/flamingo dev preview` → commit and push via `npx @semistrict/flamingo deploy` (or `git push`).
 3. Before bulk-writing production records or running data migrations, call `site_manage({ action: "checkpoint", siteId })` to obtain `chk_...`.
 4. Test draft Security Rules ([auth-and-sessions.md](auth-and-sessions.md)) with `rules_inspect({ action: "test", ... })`, deploy via Git, and verify with `rules_inspect({ action: "audit", siteId })`.
 5. Read data with `records_query` using `select` and small `limit` values; write with `records_mutate` using deterministic `idempotencyKey` values so retries never duplicate records.

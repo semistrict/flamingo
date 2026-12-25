@@ -9,6 +9,7 @@ import {
 import { gitRemoteUrlFor } from "../api/git-api.ts";
 import { assertDatabaseGrant, assertOrgAdmin, auditActorFromAuth, orgMemberOnly } from "../auth.ts";
 import { resolveDatabaseSiteUrl } from "../lib/site-url.ts";
+import { describeOrgMembers } from "../org-members.ts";
 import { rollbackDatabase } from "../rollback.ts";
 import {
   authorizedCatalog,
@@ -21,6 +22,7 @@ type OrgWorkspaceMethods = Pick<
   FlamingoBackend,
   | "assertOrgAdmin"
   | "orgOverview"
+  | "orgMembers"
   | "teamsList"
   | "teamCreate"
   | "team"
@@ -81,6 +83,7 @@ export function buildOrgWorkspaceBackend(ctx: BackendContext): OrgWorkspaceMetho
         sites: raw.sites.map((site) => withSiteUrl(site, orgSlug)),
       };
     },
+    orgMembers: (auth) => describeOrgMembers(env, origin, orgMemberOnly(auth)),
     teamsList: async (auth) => {
       const teams = await orgStub(auth).listTeams();
       if (!auth.isGuest) return teams;

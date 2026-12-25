@@ -12,7 +12,8 @@ The CLI exposes every MCP command and adds local Git, emulator, and realtime wor
 
 - **Git-backed site projects (`flamingo.jsonc`):** define static site files (`site/`), Security Rules (`flamingo.rules`), index & schedule specs, outside API manifests (`apis/*.jsonc`), and stored bindings (`bindings/*.ts`) in a standard Git repository (`npx @semistrict/flamingo init`, `npx @semistrict/flamingo clone`, `npx @semistrict/flamingo deploy`, `npx @semistrict/flamingo seed`).
 - **Local SQLite emulator (`npx @semistrict/flamingo dev`):** run the exact Flamingo runtime locally on `node:sqlite` + local disk storage, serving `site/` straight from disk (or proxying `--upstream` for Vite/framework HMR), auto-reloading config files in-process, and isolating multiple emulated users (`@owner`, `@member`, `@viewer`, or custom `dev.users`).
-- **Live site verification & files:** inspect rendered desktop/mobile screenshots (`site preview`), verify live site health in one command (`site check`), open the site or Console Inspector (`open`), upload or download arbitrary binary assets (`assets put` / `assets download`), and import or export database records (`records import` / `records export`).
+- **Screenshots before deploying (`npx @semistrict/flamingo dev preview`):** render a page of the local project with the Chrome on your machine, on desktop or mobile, in light or dark, and after each step of an interaction.
+- **Live site verification & files:** inspect screenshots of the deployed site (`site preview`), verify live site health in one command (`site check`), open the site or Console Inspector (`open`), upload or download arbitrary binary assets (`assets put` / `assets download`), and import or export database records (`records import` / `records export`).
 - **Realtime LiveQuery & long-polling:** subscribe to collections, collection-groups, or recursive subtrees (`npx @semistrict/flamingo watch`), with bounded `--timeout`, return-on-first-data `--once` long-polling, and gapless `--after-seq` resume.
 - **Unified logs:** query recent logs (`npx @semistrict/flamingo logs`) or follow live (`npx @semistrict/flamingo logs -f`).
 - **Offline embedded docs & skills:** every Flamingo guide and agent skill ships with the CLI (`npx @semistrict/flamingo docs`, `npx @semistrict/flamingo docs search`, `npx @semistrict/flamingo skill`) — zero network calls or source downloads required.
@@ -35,6 +36,17 @@ A tool named `reports_run_daily` would appear as `flamingo reports run-daily`. A
 
 If discovery is unavailable, the CLI falls back to the commands bundled with your installation. Use `FLAMINGO_DISCOVERY=0 flamingo --help` to see that snapshot without a network request. The `docs` and `skill` commands always work offline. Changes to local behavior such as file transfers, browser sign-in, the local emulator, or the embedded guides still require a CLI upgrade.
 
+### Updating the CLI
+
+`npx @semistrict/flamingo status` and `npx @semistrict/flamingo doctor` say when a newer version is out. Set `NO_UPDATE_NOTIFIER=1` to stop them asking the npm registry.
+
+```sh
+npm install -g @semistrict/flamingo@latest   # a global install
+npx @semistrict/flamingo@latest --version    # npx, which otherwise keeps using the version it has cached
+```
+
+The CLI sends its version with every request. A server that no longer supports it answers `CLIENT_VERSION_MISMATCH`, with the version it needs and how to update.
+
 ## Setup & Context
 
 ```sh
@@ -51,7 +63,7 @@ npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.
 # 2. Save default site (user config, or --local for .flamingo.json)
 npx @semistrict/flamingo use --site site_your_site
 
-# 3. Inspect active context and sign-in status (including temporary Claim URL / expiry)
+# 3. Inspect active context and sign-in status (including temporary Claim URL / expiry, and whether a newer CLI is out)
 npx @semistrict/flamingo status
 ```
 
@@ -118,11 +130,17 @@ npx @semistrict/flamingo dev --reset
 
 # Proxy a local frontend dev server (e.g. Vite HMR) inside the sandboxed site shell
 npx @semistrict/flamingo dev --upstream http://localhost:5173
+
+# Look at a page before deploying it: a screenshot from the Chrome on this machine
+npx @semistrict/flamingo dev preview --out page.png
+npx @semistrict/flamingo dev preview --route /report --device mobile --color-scheme light --out mobile.png
 ```
 
 - **Direct disk serving:** Static files in `site/` (or `site.dir` in `flamingo.jsonc`) are served directly from disk on every reload — zero push step needed during local iteration.
 - **Instant config reload:** Editing `flamingo.rules`, `flamingo.jsonc`, or `apis/*.jsonc` reloads rules, indexes, and APIs into the local emulator automatically (disable with `--no-watch`).
-- **Not in the emulator:** It cannot run code or render pages, so it does not offer `code_execute`, `code_describe`, `bindings_manage` or `site_preview`, and leaves out your stored bindings (`bindings/*.ts`), schedules, triggers and APIs' webhooks (`dev` names them on startup). Open the printed URLs in a browser to check pages, and deploy to test bindings.
+- **Screenshots (`dev preview`):** Uses the `flamingo dev` running for the project, or starts one for this screenshot alone on a copy of its data. It takes the options of `site preview`. A `{"op":"screenshot"}` among its `--actions` saves the page as the steps before it left it: `--out steps.png` writes `steps-1.png` and so on, and `steps.png` at the end. It needs Chrome, Chromium, Edge or Brave; `CHROME_PATH` names another one.
+- **The user bar:** The bar that switches users is left out of `dev preview`'s screenshots. For those of your own browser tools, start with `flamingo dev --no-bar`.
+- **Not in the emulator:** It cannot run code, so it does not offer `code_execute`, `code_describe` or `bindings_manage`, and leaves out your stored bindings (`bindings/*.ts`), schedules, triggers and APIs' webhooks (`dev` names them on startup). Deploy to test those. `site_preview` is there when the machine has a Chrome.
 - **Multi-user testing:** `dev` prints isolated browser URLs (`http://<handle>.localhost:<port>/...`) and bearer tokens for `@owner`, `@member`, `@viewer` (and any custom `dev.users` in `flamingo.jsonc`), plus `cliEnv` (`FLAMINGO_URL`, `FLAMINGO_ORG_ID`, `FLAMINGO_SITE_ID`, `FLAMINGO_TOKEN`) so you can run CLI commands against your local emulator.
 - **Persistent state:** Local SQLite and asset files persist under `~/.flamingo/emulator/<project>/` (override with `--data-dir <dir>`).
 
@@ -199,11 +217,16 @@ Workflow commands:
 # 1. Scaffold a new Git-backed site project (runs `git init -b main`)
 npx @semistrict/flamingo init my-app
 
+# Or start from a template: a page that stores nothing, or a whole example such as a document or an issue tracker
+npx @semistrict/flamingo init --list-templates
+npx @semistrict/flamingo init my-doc --template explainer-doc
+
 # Or clone an existing live site's built-in Git repository (wires credential helper + .flamingo.json)
 npx @semistrict/flamingo clone site_your_site ./my-app
 
-# 2. Develop & test locally against the exact SQLite emulator
+# 2. Develop & test locally against the exact SQLite emulator, and look at the page before you deploy it
 npx @semistrict/flamingo dev ./my-app
+npx @semistrict/flamingo dev preview ./my-app --out page.png
 
 # 3. Commit changes, then deploy (pushes Git source to activate rules/indexes/APIs/bindings/schedules,
 #    runs site.build if configured, and pushes static output to refs/flamingo/deploy)
@@ -218,11 +241,14 @@ npx @semistrict/flamingo seed ./my-app [--dry-run]
 ```
 
 - **Standard Git works directly:** `flamingo clone` and `flamingo deploy` configure `origin` and `credential.<url>.helper` (`!npx @semistrict/flamingo git-credential`), so plain `git push`, `git pull`, branches, tags, and code review work natively. Non-fast-forward pushes are rejected with `VERSION_CONFLICT` so concurrent edits are never silently overwritten.
+- **Who can open it:** `deploy` ends by saying who can open the site: anyone signed in to your organization. `npx @semistrict/flamingo org members` lists them.
 - **Browse the repository in the Console:** The Site Inspector's **Source** tab (`/console/sites/<siteId>/source`, or `flamingo open --console --tab source`) shows files, the commit log, what each commit changed, and every branch and tag, and marks the deployed commit. Whoever may clone the site may browse it.
 - **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored in SQLite `_secrets` on the live site) or use `npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <field>` to generate a one-time secret entry link for a site owner.
 - **Organization connections & 13-provider catalog:** Run `flamingo connections catalog` to inspect built-in presets (GitHub, Google Workspace, Notion, Slack, Linear, Stripe, Discord, Jira, Figma, OpenAI, Anthropic, Cloudflare, AWS) and declare `auth: { "type": "connection", "name": "reports" }` in `apis/<id>.jsonc`. Run `flamingo login --connections` and `flamingo connections inspect` to review pending site requests, `flamingo connections test --name <name>` to verify credentials, `flamingo connections grant` to approve, or `flamingo connections delete --name <name> --revision <rev>` to retire a connection. Each viewer can run `flamingo connections connect --api agenda` to open the personal OAuth consent page. See [outside APIs](/docs/page-apis).
 
 ## Live Site Preview, Verification & Opening
+
+These look at the deployed site. While you are still writing a page, use `flamingo dev` and `flamingo dev preview`.
 
 Every site hosts its sandboxed live app at `/sites/<orgId>/<siteId>/` (and `/s/<orgSlug>/<siteSlug>/` or org subdomains). Before writing any HTML, run `npx @semistrict/flamingo org inspect theme` and follow the org guidelines.
 
@@ -243,7 +269,7 @@ npx @semistrict/flamingo site preview --html '<!doctype html><h1>Draft</h1>' --o
 npx @semistrict/flamingo site check --site site_your_site
 npx @semistrict/flamingo site check --all --device mobile
 
-# Diagnose local environment, auth, server connectivity, and Git remote health
+# Diagnose the CLI's version, local environment, auth, server connectivity, and Git remote health
 npx @semistrict/flamingo doctor
 ```
 
@@ -469,7 +495,7 @@ The first row must contain unique, nonempty column names. The importer handles q
 
 Each row gets a generated key unless you select a unique `--id-column`. The key remains a string field in the record. CSV upserts require a key and read access to the target collection. Use `--dry-run` to see counts, inferred types, and sample records. Validation runs before writing. Normal rules apply and each batch of up to 100 writes commits independently. Earlier batches remain if a later one fails. Use `--checkpoint` to capture a recovery point.
 
-The `examples/charts` project includes a sample file, a live sales chart, and a second chart backed by the USGS public API.
+The `charts` template (`npx @semistrict/flamingo init my-charts --template charts`) includes a sample file, a live sales chart, and a second chart backed by the USGS public API.
 
 ## Security Rules, Roles, Code & Bindings
 
@@ -501,6 +527,7 @@ Inspect your organization, manage themes, group sites with shared one-level fold
 ```sh
 npx @semistrict/flamingo org inspect                                                 # List sites and folders
 npx @semistrict/flamingo org inspect workspace                                       # Starred/recent sites & unread inbox count
+npx @semistrict/flamingo org members                                                 # Who is in the organization, and so can open its sites
 npx @semistrict/flamingo org inspect theme                                           # Effective page theme & guidelines
 npx @semistrict/flamingo org inspect audit-log --limit 25                            # Top-level organization audit log
 npx @semistrict/flamingo org inspect usage                                           # Operation usage & remaining quota

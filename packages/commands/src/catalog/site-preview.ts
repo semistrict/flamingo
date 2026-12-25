@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { FlamingoError, PREVIEW_DEVICE_PRESETS, PreviewRoleUserInputSchema } from "@flamingo/protocol";
+import {
+  FlamingoError,
+  MAX_PREVIEW_STEP_SCREENSHOTS,
+  PREVIEW_DEVICE_PRESETS,
+  PreviewRoleUserInputSchema,
+} from "@flamingo/protocol";
 import { defineCommand } from "../command.ts";
 import { READ_ONLY } from "./shared.ts";
 
@@ -88,7 +93,7 @@ export const SITE_PREVIEW_COMMANDS = [
       fullPage: z
         .boolean()
         .default(true)
-        .describe("Capture full scrollable height up to 4000px (default true); false captures only the initial viewport."),
+        .describe("Capture full scrollable height up to 12000px (default true); false captures only the initial viewport."),
       colorScheme: z
         .enum(["dark", "light"])
         .default("dark")
@@ -121,12 +126,13 @@ export const SITE_PREVIEW_COMMANDS = [
               ms: z.number().int().min(0).max(5000).optional().describe("Wait duration in ms (0..5000)."),
               selector: z.string().min(1).optional().describe("Optional CSS selector to wait for."),
             }),
+            z.object({ op: z.literal("screenshot") }).describe("Also take a screenshot at this point."),
           ]),
         )
         .max(20)
         .optional()
         .describe(
-          "Optional interactive steps (click, fill, wait) executed inside the page after initial load before taking the screenshot.",
+          `Optional interactive steps (click, fill, wait, screenshot) executed inside the page after initial load, before the final screenshot. Put { op: 'screenshot' } after a step to see the page as that step left it (at most ${MAX_PREVIEW_STEP_SCREENSHOTS}).`,
         ),
       asRoles: previewAsRoles,
       asUser: previewAsUser,
@@ -147,13 +153,31 @@ export const SITE_PREVIEW_COMMANDS = [
           hint: "Pass siteId alongside route, or pass html alone for a standalone preview.",
         });
       }
+      const screenshots = input.actions?.filter((action) => action.op === "screenshot").length ?? 0;
+      if (screenshots > MAX_PREVIEW_STEP_SCREENSHOTS) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `'actions' takes ${screenshots} screenshots; at most ${MAX_PREVIEW_STEP_SCREENSHOTS} are allowed.`,
+          { hint: "Keep the ones that show something new. The final screenshot is always taken." },
+        );
+      }
       return backend.sitePreview(auth, input);
     },
     formatResult: (result) => {
-      const { screenshotBase64, ...meta } = result;
+      const { screenshotBase64, steps, ...meta } = result;
+      const image = (data: string) => ({ type: "image" as const, data, mimeType: result.mimeType });
+      // The final screenshot is the first image, then one for each entry of `steps`.
       return [
-        { type: "text", text: JSON.stringify(meta, null, 2) },
-        { type: "image", data: screenshotBase64, mimeType: result.mimeType },
+        {
+          type: "text",
+          text: JSON.stringify(
+            steps ? { ...meta, steps: steps.map(({ action, height }) => ({ action, height })) } : meta,
+            null,
+            2,
+          ),
+        },
+        image(screenshotBase64),
+        ...(steps ?? []).map((step) => image(step.screenshotBase64)),
       ];
     },
   }),

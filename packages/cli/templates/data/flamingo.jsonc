@@ -1,0 +1,17 @@
+// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
+// Run locally: npx @semistrict/flamingo dev  |  Deploy via Git: npx @semistrict/flamingo deploy --create
+{
+  "schemaVersion": 1,
+  "name": "data",
+  "description": "Collections, rules and indexes with no page, for agents and other programs.",
+  "rules": "flamingo.rules",
+  // Equality-indexed fields (nothing is indexed unless declared; queries read at most 5000 documents):
+  // "indexedFields": [{ "match": "tasks/{taskId}", "fields": ["status"] }],
+  // Composite, full-text, or vector index specs:
+  // Ordered indexes: a query they serve reads only the page it returns, however long the list:
+  // "indexes": [{ "name": "latest", "collection": "tasks", "fields": [{ "field": "createdAt", "dir": "desc" }] }],
+  // Outside APIs: drop <id>.jsonc files in apis/ or declare inline under "apis": { ... }
+  // "apis": "apis",
+  // Stored bindings: live objects sites and agents' code use as env.<NAME>
+  // "bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } },
+}

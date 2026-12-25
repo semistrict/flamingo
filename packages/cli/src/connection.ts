@@ -34,6 +34,8 @@ export interface FlamingoConnection {
   call<TName extends FlamingoCommandName>(name: TName, input: CommandInput<TName>): Promise<CommandOutput<TName>>;
   /** The deployed server validates these inputs, which can be newer than our bundled schemas. */
   callDiscovered(command: Tool, input: Record<string, unknown>): Promise<unknown>;
+  /** Whether the server has answered a call. */
+  readonly answered: boolean;
   close(): Promise<void>;
 }
 
@@ -51,18 +53,31 @@ function resultText(content: unknown): string {
   return block?.text ?? "";
 }
 
-/** First binary image content block in a tool result, if any (e.g. `site_preview`). */
-function resultImage(content: unknown): { data: string; mimeType: string } | null {
-  if (!Array.isArray(content)) return null;
-  const block = content.find(
-    (item): item is { type: "image"; data: string; mimeType: string } =>
-      item !== null &&
-      typeof item === "object" &&
-      (item as { type?: unknown }).type === "image" &&
-      typeof (item as { data?: unknown }).data === "string" &&
-      typeof (item as { mimeType?: unknown }).mimeType === "string",
-  );
-  return block ? { data: block.data, mimeType: block.mimeType } : null;
+interface ImageBlock {
+  type: "image";
+  data: string;
+  mimeType: string;
+}
+
+function isImageBlock(item: unknown): item is ImageBlock {
+  if (item === null || typeof item !== "object") return false;
+  const { type, data, mimeType } = item as Partial<ImageBlock>;
+  return type === "image" && typeof data === "string" && typeof mimeType === "string";
+}
+
+/** Put the screenshots of a `site_preview` result back where its command has them: the final one, then each step's. */
+function withImages(payload: unknown, content: unknown): unknown {
+  const [final, ...ofSteps] = Array.isArray(content) ? content.filter(isImageBlock) : [];
+  if (!final || payload === null || typeof payload !== "object" || Array.isArray(payload)) return payload;
+  const { steps } = payload as { steps?: unknown };
+  return {
+    ...payload,
+    screenshotBase64: final.data,
+    mimeType: final.mimeType,
+    ...(Array.isArray(steps) && steps.length === ofSteps.length
+      ? { steps: steps.map((step: object, index) => ({ ...step, screenshotBase64: ofSteps[index]!.data })) }
+      : {}),
+  };
 }
 
 function parseJson(text: string): unknown {
@@ -79,13 +94,17 @@ function unauthenticatedError(serverUrl?: string): FlamingoError {
   });
 }
 
-/** The server rejected the credential (HTTP 401): say how to get a valid one. */
-function asAuthError(err: unknown, serverUrl?: string): unknown {
+/**
+ * What an HTTP error from the server means: how to get a valid credential when it rejected this one
+ * (401), or the server's own words.
+ */
+function asServerError(err: unknown, serverUrl?: string): unknown {
   const rejected =
     err instanceof UnauthorizedError ||
     (err instanceof SdkHttpError && err.code === SdkErrorCode.ClientHttpAuthentication);
-  if (!rejected) return err;
-  return unauthenticatedError(serverUrl);
+  if (rejected) return unauthenticatedError(serverUrl);
+  const body = err instanceof SdkHttpError ? parseErrorEnvelope(parseJson(String(err.data.text))) : null;
+  return body ? FlamingoError.fromBody(body) : err;
 }
 
 /** Walk every page of MCP `listTools()` before concluding a tool is absent. Returns `undefined` if `listTools()` fails. */
@@ -171,8 +190,9 @@ export async function connectFlamingo(
     version: pkg.version,
   });
   await client.connect(transport).catch((err: unknown) => {
-    throw asAuthError(err, opts?.serverUrl);
+    throw asServerError(err, opts?.serverUrl);
   });
+  let answered = false;
 
   /**
    * When a tool call fails with a protocol error, check whether the tool is absent from
@@ -216,22 +236,22 @@ export async function connectFlamingo(
         name === "view_eval" ? { timeout: MAX_VIEW_EVAL_TIMEOUT_MS + 10_000 } : undefined,
       );
     } catch (err) {
-      throw await hiddenToolError(command, asAuthError(err, opts?.serverUrl));
+      throw await hiddenToolError(command, asServerError(err, opts?.serverUrl));
     }
+    answered = true;
     const text = resultText(result.content);
     const payload = parseJson(text);
     if (result.isError) {
       const body = parseErrorEnvelope(payload);
       throw body ? FlamingoError.fromBody(body) : new FlamingoError("INTERNAL_ERROR", text || `${name} failed.`);
     }
-    const image = resultImage(result.content);
-    if (image && payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
-      return { ...payload, screenshotBase64: image.data, mimeType: image.mimeType };
-    }
-    return payload;
+    return withImages(payload, result.content);
   };
 
   return {
+    get answered() {
+      return answered;
+    },
     async call(name, input) {
       const command = findCommand(name);
       if (!command) throw new FlamingoError("NOT_FOUND", `Unknown command '${name}'.`);

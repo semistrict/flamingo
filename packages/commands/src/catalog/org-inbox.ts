@@ -22,6 +22,7 @@ export const ORG_INBOX_COMMANDS = [
       "Read organization-level information (choose `section`, default `'overview'`):",
       "`connections` — open the signed-in organization connection manager to register service keys or OAuth apps, manage maintainers and approve site requests;",
       "`overview` — compact summary of accessible sites, shared folders, active quotas, registered agents, and IdPs (call this first to discover site/folder IDs);",
+      "`members` — the people in the organization, with their count, names, emails and roles; `source` says whether that is everyone (`directory`) or only those who have signed in to Flamingo so far (`sign_ins`);",
       "`teams` — list organization teams or supply `teamId` to see a team’s members and site roles;",
       "`workspace` — the signed-in user's starred sites, recently opened sites, recently edited sites, and unread inbox count;",
       "`theme` — resolved `:root` CSS variables, appearance, fonts, stylesheets, org design guidelines, and hosted-site layout rules (call before authoring hosted sites);",
@@ -36,6 +37,7 @@ export const ORG_INBOX_COMMANDS = [
       } else if (
         section === "connections" ||
         section === "overview" ||
+        section === "members" ||
         section === "teams" ||
         section === "workspace" ||
         section === "theme" ||
@@ -46,7 +48,7 @@ export const ORG_INBOX_COMMANDS = [
     },
     input: z.object({
       section: z
-        .enum(["overview", "teams", "workspace", "connections", "theme", "audit_log", "usage"])
+        .enum(["overview", "members", "teams", "workspace", "connections", "theme", "audit_log", "usage"])
         .default("overview")
         .describe("Which organization section to read (default 'overview')."),
       teamId: TeamIdSchema.optional().describe("For section='teams', inspect one team by ID."),
@@ -60,6 +62,8 @@ export const ORG_INBOX_COMMANDS = [
           return backend.orgConnections(auth);
         case "overview":
           return backend.orgOverview(auth);
+        case "members":
+          return backend.orgMembers(auth);
         case "teams":
           return input.teamId ? backend.team(auth, input.teamId).get() : backend.teamsList(auth);
         case "workspace":

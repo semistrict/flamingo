@@ -219,7 +219,9 @@ async function provisionBouncerOrg(
   env: Env,
   org: {
     orgId: string;
-    name: string;
+    /** What Bouncer calls it, when the identity says. */
+    name: string | null;
+    fallbackName: string;
     issuer: string;
     bouncerOrgId: string | null;
     claimedSlug: string | null;
@@ -234,7 +236,8 @@ async function provisionBouncerOrg(
   const orgStub = env.ORG_DO.getByName(doNames.org(org.orgId));
   const { slug } = await orgStub.initOrg({
     orgId: org.orgId,
-    name: org.name,
+    name: org.name ?? org.fallbackName,
+    ...(org.name ? { followName: true } : {}),
     opsLimit: 250_000,
     temporary: org.temporary ?? false,
     temporaryExpiresAt: org.temporaryExpiresAt ? org.temporaryExpiresAt * 1000 : null,
@@ -261,7 +264,7 @@ export async function provisionBouncerIdentity(
   await provisionMember(
     env,
     { orgId, principalId: userId, principalType: "user", roles: identity.roles },
-    { name, temporary, temporaryExpiresAt },
+    { name, orgName: identity.orgName, temporary, temporaryExpiresAt },
     async () => {
       const userStub = env.USER_DO.getByName(doNames.user(userId));
       const [orgSettled] = await Promise.all([
@@ -269,7 +272,8 @@ export async function provisionBouncerIdentity(
           env,
           {
             orgId,
-            name: identity.orgName ?? (name ? `${name}'s Workspace` : "Personal Workspace"),
+            name: identity.orgName,
+            fallbackName: name ? `${name}'s Workspace` : "Personal Workspace",
             issuer: identity.issuer,
             bouncerOrgId: identity.bouncerOrgId,
             claimedSlug: normalizeOrgSlug(identity.orgSlug),
@@ -368,7 +372,8 @@ export async function syncBouncerAccessTokenToDos(
         env,
         {
           orgId,
-          name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
+          name: orgName ?? null,
+          fallbackName: claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace",
           issuer,
           bouncerOrgId: bouncerOrgId ?? null,
           claimedSlug: extractClaimOrgSlug(claims),

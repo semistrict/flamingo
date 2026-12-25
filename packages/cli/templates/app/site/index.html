@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Flamingo App</title>
+  <link rel="stylesheet" href="/__flamingo/ui.css" />
+  <script type="module" src="/__flamingo/ui.js"></script>
+</head>
+<body>
+  <main class="fl-page fl-stack" style="--fl-page-max: 44rem;">
+    <header class="fl-row fl-row-between">
+      <div>
+        <h1 style="margin: 0; font-size: 1.5rem;">Flamingo App</h1>
+        <p id="status" style="margin: 4px 0 0; color: var(--muted-foreground); font-size: 13px;">Connecting…</p>
+      </div>
+      <span id="count" class="fl-badge">0 items</span>
+    </header>
+
+    <section class="fl-card">
+      <div class="fl-card-body fl-stack fl-stack-sm">
+        <form id="create-form" class="fl-row fl-row-sm fl-row-nowrap">
+          <input id="title-input" class="fl-input" placeholder="Add a new item…" required />
+          <button type="submit" class="fl-btn fl-btn-primary">Add</button>
+        </form>
+        <div id="items" class="fl-stack fl-stack-xs"></div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

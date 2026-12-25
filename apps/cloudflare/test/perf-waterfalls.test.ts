@@ -130,7 +130,7 @@ describe("independent reads and writes", () => {
       throw new TypeError("The RPC receiver does not implement the method");
     });
     const env = {
-      ORG_DO: { getByName: () => ({ initOrg }) },
+      ORG_DO: { getByName: () => ({ initOrg, recordMember: async () => {} }) },
       USER_DO: { getByName: () => ({ upsertUser, linkOrg }) },
       MEMBER_DO: { getByName: () => ({ upsertMember, holdsIdentityFacts }) },
     } as unknown as Env;

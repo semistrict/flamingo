@@ -4,7 +4,9 @@ import { FlamingoError, normalizeScopes, type OrgOverview } from "@flamingo/prot
 import type { ServerCredentials } from "../../auth/credential-store.ts";
 import { revokeDeviceLogin } from "../../auth/device-login.ts";
 import { printJson, type CliCommand } from "../../cli-command.ts";
+import { asUnreadableAnswer } from "../../cli/errors.ts";
 import { missingServerUrlError, parseServerUrl, PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
+import { reportCliVersion } from "../../newer-version.ts";
 import { commandPath } from "../server-commands.ts";
 import { loginCommand } from "./login.ts";
 
@@ -249,6 +251,7 @@ const statusCommand: CliCommand = {
           }
         : {}),
     };
+    const newer = reportCliVersion(ctx, options.offline === true);
     const summary: Record<string, unknown> = {
       server: ctx.resolvedConfig.server.value ? ctx.resolvedConfig.server : null,
       site: ctx.resolvedConfig.site.value ? ctx.resolvedConfig.site : null,
@@ -289,10 +292,13 @@ const statusCommand: CliCommand = {
           }
         } catch (err) {
           summary.connected = false;
-          summary.connectionError = err instanceof Error ? err.message : String(err);
+          const reason = asUnreadableAnswer(err);
+          summary.connectionError = reason instanceof Error ? reason.message : String(reason);
+          if (reason instanceof FlamingoError) summary.connectionHint = reason.hint;
         }
       }
     }
+    summary.cli = await newer;
 
     printJson(ctx.io, summary);
   },

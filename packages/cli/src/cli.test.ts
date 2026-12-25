@@ -553,6 +553,50 @@ describe("flamingo CLI: server commands", () => {
   });
 });
 
+describe("flamingo CLI: screenshots of steps", () => {
+  it("writes each step's screenshot next to the final one", async () => {
+    const png = (name: string) => Buffer.from(name).toString("base64");
+    const outFile = join(configDir, "page.png");
+    const res = await flamingo(
+      ["site", "preview", "--html", "<h1>Hi</h1>", "--actions", '[{"op":"screenshot"},{"op":"wait"},{"op":"screenshot"}]', "--out", outFile],
+      {
+        sitePreview: async () => ({
+          screenshotBase64: png("final"),
+          steps: [
+            { action: 1, height: 800, screenshotBase64: png("first") },
+            { action: 3, height: 900, screenshotBase64: png("second") },
+          ],
+          mimeType: "image/png",
+          device: "desktop",
+          width: 1280,
+          height: 900,
+          contentHeight: 900,
+          deviceScaleFactor: 1,
+          isMobile: false,
+          hasTouch: false,
+          title: "Steps",
+          colorScheme: "dark",
+          console: [],
+          pageErrors: [],
+          failedRequests: [],
+        }),
+      },
+    );
+    expect(res.stderr).toBe("");
+    const step = (n: number) => join(configDir, `page-${n}.png`);
+    expect(JSON.parse(res.stdout)).toMatchObject({
+      savedTo: outFile,
+      steps: [
+        { action: 1, height: 800, savedTo: step(1), screenshotBytes: 5 },
+        { action: 3, height: 900, savedTo: step(2), screenshotBytes: 6 },
+      ],
+    });
+    expect(res.stdout).not.toContain("screenshotBase64");
+    const files = await Promise.all([outFile, step(1), step(2)].map((path) => readFile(path, "utf8")));
+    expect(files).toEqual(["final", "first", "second"]);
+  });
+});
+
 describe("flamingo CLI: help and sign-in", () => {
   it("lists every command, a group's commands, and a command's options", async () => {
     const overview = await flamingo(["--help"]);

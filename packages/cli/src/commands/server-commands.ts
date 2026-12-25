@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { FLAMINGO_COMMANDS } from "@flamingo/commands";
 import type { CliCommand, CliOptionSpec } from "../cli-command.ts";
 import type { DiscoveredCommand } from "./discovery.ts";
@@ -17,8 +16,8 @@ import {
   allowedFieldsForAction,
 } from "./server/action-metadata.ts";
 import { isDestructiveInvocation, redactSensitiveFields } from "./server/safety.ts";
-import { commandPath, inputFields, optionName } from "./server/schema-options.ts";
-import { INPUT_OPTION, type InputField, type JsonSchema, type ServerCliCommand } from "./server/types.ts";
+import { bundledInputFields, commandPath, optionName } from "./server/schema-options.ts";
+import { INPUT_OPTION, type InputField, type ServerCliCommand } from "./server/types.ts";
 
 /**
  * CLI subcommands derived from Flamingo MCP commands:
@@ -53,7 +52,7 @@ const bundled = FLAMINGO_COMMANDS.filter((command) => !OVERRIDDEN_COMMANDS.has(c
 const bundledFields = new Map<string, InputField[]>(
   bundled.map((command) => [
     command.name,
-    inputFields(z.toJSONSchema(command.input, { io: "input", unrepresentable: "any" }) as JsonSchema),
+    bundledInputFields(command),
   ]),
 );
 const bundledFieldNames = new Map<string, ReadonlySet<string>>(
