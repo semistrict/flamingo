@@ -18,7 +18,7 @@ const wasmDir = join(root, "wasm");
 const stamp = join(wasmDir, "inputs.sha256");
 
 /** What the wasm is built from (files, and every file under directories): changing one rebuilds it. */
-const INPUTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src", "build.ts", "scripts/install-toolchain.sh"];
+const INPUTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src", "compiler.js", "isolate.js", "build.ts", "scripts/install-toolchain.sh"];
 
 function inputFiles(): string[] {
   return INPUTS.flatMap((input) => {
@@ -40,6 +40,13 @@ export function compilerInputsHash(): string {
     hash.update("\0");
   }
   return hash.digest("hex");
+}
+
+/** The glue, whose `initSync` starts a new instance each time: `compiler.js` replaces one that crashed. */
+function restartable(glue: string): string {
+  const onlyOnce = /(function initSync\(module\) \{\n)\s*if \(wasm !== undefined\) return wasm;\n/;
+  if (!onlyOnce.test(glue)) throw new Error("wasm-bindgen's initSync has changed: see restartable() in packages/code-compiler/build.ts");
+  return glue.replace(onlyOnce, "$1");
 }
 
 /** Builds the wasm unless it is built from the current sources already (or `force`). */
@@ -67,7 +74,7 @@ export function buildCompiler({ force = false }: { force?: boolean } = {}): void
     rmSync(wasmDir, { recursive: true, force: true });
     mkdirSync(wasmDir);
     copyFileSync(join(out, "compiler_bg.wasm"), join(wasmDir, "compiler.wasm"));
-    copyFileSync(join(out, "compiler.js"), join(wasmDir, "compiler-glue.js"));
+    writeFileSync(join(wasmDir, "compiler-glue.js"), restartable(readFileSync(join(out, "compiler.js"), "utf8")));
     copyFileSync(join(out, "compiler.d.ts"), join(wasmDir, "compiler-glue.d.ts"));
     writeFileSync(stamp, `${inputs}\n`);
   } finally {

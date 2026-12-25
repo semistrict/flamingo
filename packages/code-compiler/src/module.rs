@@ -10,7 +10,8 @@ use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
 use oxc_transformer::{TransformOptions, Transformer};
 
-use crate::position::Position;
+use crate::MAX_ERRORS;
+use crate::position::{Position, Positions};
 
 pub struct Compiled {
     pub js: String,
@@ -34,7 +35,7 @@ pub fn compile(source: &str, with_declarations: bool) -> Result<Compiled, Vec<St
             })
             .build(&ret.program)
             .code;
-        (dts, ret.diagnostics.iter().map(|d| describe(source, d)).collect())
+        (dts, describe(source, &ret.diagnostics))
     });
 
     let semantic = SemanticBuilder::new().with_check_syntax_error(true).build(&program);
@@ -47,14 +48,19 @@ pub fn compile(source: &str, with_declarations: bool) -> Result<Compiled, Vec<St
 }
 
 fn check<'d>(source: &str, diagnostics: impl IntoIterator<Item = &'d OxcDiagnostic>) -> Result<(), Vec<String>> {
-    let errors: Vec<String> = diagnostics.into_iter().map(|d| describe(source, d)).collect();
+    let errors = describe(source, diagnostics);
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
-/// `line:column: message`.
-fn describe(source: &str, diagnostic: &OxcDiagnostic) -> String {
-    match Position::of(source, diagnostic) {
-        Some(Position { line, column }) => format!("{line}:{column}: {}", diagnostic.message),
+/// `line:column: message` of each, up to a number nobody reads to the end of.
+fn describe<'d>(source: &str, diagnostics: impl IntoIterator<Item = &'d OxcDiagnostic>) -> Vec<String> {
+    let mut positions = Positions::new(source);
+    let describe = |diagnostic: &OxcDiagnostic| match diagnostic.labels.first() {
+        Some(label) => {
+            let Position { line, column } = positions.at(label.offset() as usize);
+            format!("{line}:{column}: {}", diagnostic.message)
+        }
         None => diagnostic.message.to_string(),
-    }
+    };
+    diagnostics.into_iter().take(MAX_ERRORS).map(describe).collect()
 }

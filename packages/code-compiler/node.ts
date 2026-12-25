@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { CompiledSite, SiteSource } from "@flamingo/protocol";
-import { compileSite, initSync } from "./wasm/compiler-glue.js";
+import { createCompiler } from "./compiler.js";
 
 /**
  * Flamingo's compiler of sites' modules in this process, for Node.js (`flamingo dev`,
@@ -12,14 +12,6 @@ import { compileSite, initSync } from "./wasm/compiler-glue.js";
 export function nodeSiteCompiler(wasm: string | URL = new URL("./wasm/compiler.wasm", import.meta.url)): {
   compileSite(files: SiteSource[], allPaths: string[]): CompiledSite;
 } {
-  let loaded = false;
-  return {
-    compileSite(files, allPaths) {
-      if (!loaded) {
-        initSync({ module: readFileSync(wasm) });
-        loaded = true;
-      }
-      return compileSite(files, allPaths) as CompiledSite;
-    },
-  };
+  const { compileSite } = createCompiler(() => new WebAssembly.Module(readFileSync(wasm)));
+  return { compileSite };
 }

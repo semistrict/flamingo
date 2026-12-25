@@ -91,6 +91,8 @@ export interface SiteBuildsDeps {
 export class SiteBuilds {
   readonly #deps: SiteBuildsDeps;
   readonly #rows: SiteBuildRows;
+  /** Builds a push or deploy under way has stored and is about to put live. */
+  readonly #held = new Holds();
 
   constructor(deps: SiteBuildsDeps) {
     this.#deps = deps;
@@ -166,7 +168,7 @@ export class SiteBuilds {
 
   /**
    * Store a complete build and answer its ID. It shows once {@link goLiveSync} or {@link deploy} is
-   * called, and goes like an unfinished upload if neither is.
+   * called. Call {@link discardSync} when done with it, live or not: it is held until then.
    */
   async store(input: StoreSiteBuildInput): Promise<string> {
     const files: HashedSourceFile[] = [];
@@ -177,10 +179,12 @@ export class SiteBuilds {
     const build = { ...input, force: false, files: files.map(({ path, hash, size }) => ({ path, hash, size })) };
     const unfinished = input.resumable ? this.#rows.findUnpublishedSync(build) : null;
     const buildId = unfinished ?? this.#createSync(build).buildId;
+    this.holdSync(buildId);
     try {
       await this.#storeMissing(buildId, files, input.ignoreQuota);
     } catch (err) {
-      if (!input.resumable) this.discardSync([buildId]);
+      if (input.resumable) this.#held.releaseSync(buildId);
+      else this.discardSync(buildId);
       throw err;
     }
     return buildId;
@@ -205,10 +209,17 @@ export class SiteBuilds {
     return this.#rows.compiledSync(compiledFrom);
   }
 
-  /** Delete those of `buildIds` that never went live: nobody is going to publish them. */
-  discardSync(buildIds: readonly string[]): void {
-    const unused = buildIds.filter((id) => this.#rows.getSync(id)?.publishedAt === null);
-    if (unused.length > 0) this.#deps.transactionSync(() => this.#removeSync(unused));
+  /** Keep a build, whatever else is deployed, until {@link discardSync}. */
+  holdSync(buildId: string): void {
+    this.#buildSync(buildId);
+    this.#held.holdSync(buildId);
+  }
+
+  /** Let go of a held build, and delete it if it never went live: nobody is going to publish it. */
+  discardSync(buildId: string): void {
+    this.#held.releaseSync(buildId);
+    if (this.#rows.getSync(buildId)?.publishedAt !== null) return;
+    this.#deps.transactionSync(() => this.#removeSync([buildId]));
   }
 
   /**
@@ -344,9 +355,11 @@ export class SiteBuilds {
     });
   }
 
+  /** Delete those of `buildIds` that nobody holds. */
   #removeSync(buildIds: readonly string[]): void {
-    if (buildIds.length === 0) return;
-    const { freedBytes, objectKeys } = this.#rows.removeSync(buildIds);
+    const unused = buildIds.filter((id) => !this.#held.hasSync(id));
+    if (unused.length === 0) return;
+    const { freedBytes, objectKeys } = this.#rows.removeSync(unused);
     this.#deps.objects.queueDeletesSync(objectKeys, Date.now() + RESTORE_WINDOW_MS);
     if (freedBytes > 0) this.#deps.recordStorageFreedSync(freedBytes);
   }
@@ -432,4 +445,23 @@ function noSuchBuild(buildId: string): FlamingoError {
     details: { buildId },
     hint: `List the site's builds with site_inspect({ section: "builds" }). A site keeps its live build and the ${KEPT_SITE_BUILDS} others that were live last; an upload is deleted when it was not published within a day, or ${MAX_UNPUBLISHED_SITE_BUILDS} newer ones wait to be.`,
   });
+}
+
+/** IDs in use, each until released as often as it was held. */
+class Holds {
+  readonly #counts = new Map<string, number>();
+
+  hasSync(id: string): boolean {
+    return this.#counts.has(id);
+  }
+
+  holdSync(id: string): void {
+    this.#counts.set(id, (this.#counts.get(id) ?? 0) + 1);
+  }
+
+  releaseSync(id: string): void {
+    const left = (this.#counts.get(id) ?? 0) - 1;
+    if (left > 0) this.#counts.set(id, left);
+    else this.#counts.delete(id);
+  }
 }

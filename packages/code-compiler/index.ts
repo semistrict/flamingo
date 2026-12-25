@@ -1,6 +1,7 @@
 /// <reference path="./wasm-module.d.ts" />
 import type { CompiledSite, SiteSource } from "@flamingo/protocol";
 import ISOLATE_SOURCE from "./isolate.js?raw";
+import COMPILER_SOURCE from "./compiler.js?raw";
 import GLUE_SOURCE from "./wasm/compiler-glue.js?raw";
 import INPUTS_HASH from "./wasm/inputs.sha256?raw";
 
@@ -42,6 +43,11 @@ export async function compilerModules(): Promise<CompilerModules> {
   const { default: wasm } = await import("./wasm/compiler.wasm?module");
   return {
     mainModule: "isolate.js",
-    modules: { "isolate.js": ISOLATE_SOURCE, "compiler-glue.js": GLUE_SOURCE, "compiler.wasm": { wasm } },
+    modules: {
+      "isolate.js": ISOLATE_SOURCE,
+      "compiler.js": COMPILER_SOURCE,
+      "wasm/compiler-glue.js": GLUE_SOURCE,
+      "compiler.wasm": { wasm },
+    },
   };
 }

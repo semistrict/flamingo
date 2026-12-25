@@ -23,7 +23,7 @@ export type PreparedBranchSite = CommitContents | { kind: "app"; buildId: string
 export interface BranchSitesDeps {
   objects: GitObjectReader;
   compiler: SiteCompiler;
-  builds: Pick<SiteBuilds, "findCompiledSync" | "store" | "goLiveSync" | "discardSync">;
+  builds: Pick<SiteBuilds, "findCompiledSync" | "store" | "holdSync" | "goLiveSync" | "discardSync">;
   deploys: Pick<SiteDeploys, "liveBuildIdSync" | "followsBranchSync" | "recordSync">;
 }
 
@@ -62,9 +62,12 @@ export class BranchSites {
     return this.#compileApp(commitOid, site, contentIds);
   }
 
-  /** Store what {@link compile} made of an app. */
+  /** Store what {@link compile} made of an app. It is kept until {@link discardSync}. */
   async store(site: CompiledBranchSite, createdBy: string | null): Promise<PreparedBranchSite> {
-    if (site.kind === "kept") return { kind: "app", buildId: site.buildId };
+    if (site.kind === "kept") {
+      this.#deps.builds.holdSync(site.buildId);
+      return { kind: "app", buildId: site.buildId };
+    }
     if (site.kind !== "compiled") return site;
     return { kind: "app", buildId: await this.#deps.builds.store({ ...site.build, createdBy }) };
   }
@@ -81,9 +84,9 @@ export class BranchSites {
     if (site.kind === "files" || !stays) deploys.recordSync({ ...branch, buildId: null, deployedAt: atIso, deployedBy: by });
   }
 
-  /** Let go of what was stored for commits no branch moved to. */
-  discardSync(sites: Iterable<PreparedBranchSite>): void {
-    this.#deps.builds.discardSync([...sites].flatMap((site) => (site.kind === "app" ? site.buildId : [])));
+  /** Let go of what {@link store} gave. A build that has not gone live is deleted. */
+  discardSync(site: PreparedBranchSite): void {
+    if (site.kind === "app") this.#deps.builds.discardSync(site.buildId);
   }
 
   async #compileApp(commitOid: string, site: CommitSite, contentIds: ReadonlyMap<string, string>): Promise<CompiledBranchSite> {

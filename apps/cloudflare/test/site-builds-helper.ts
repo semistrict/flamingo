@@ -12,7 +12,9 @@ import { ORIGIN, setupOrg } from "./encryption-helpers.ts";
 import { env } from "./env.ts";
 import {
   deployTestSiteDo,
+  moveBranchesHttp,
   moveBranchHttp,
+  pushNewBranchesHttp,
   pushTestFilesHttp,
   testBuildFile,
   tryPushTestFilesHttp,
@@ -71,6 +73,10 @@ export async function openSite(label: string) {
     tryPush: (files: TestSiteFiles) => tryPushTestFilesHttp(SELF.fetch.bind(SELF), { ...address, files }),
     /** Push a commit the site has on another branch to `main`. */
     tryPushCommit: (commitOid: string) => moveBranchHttp(SELF.fetch.bind(SELF), { ...address, commitOid }),
+    /** Move, or with `null` delete, several branches in one push. */
+    tryPushBranches: (branches: Record<string, string | null>) => moveBranchesHttp(SELF.fetch.bind(SELF), { ...address, branches }),
+    /** The first push of a repository with several branches. */
+    tryPushNewBranches: (branches: Record<string, TestSiteFiles>) => pushNewBranchesHttp(SELF.fetch.bind(SELF), { ...address, branches }),
     builds: async () => (await org.mcp<SiteBuildList>("site_inspect", { siteId: databaseId, section: "builds" })).body,
     goBackTo: (buildId: string) =>
       org.mcp<SiteBuildInfo & { error?: { code: string } }>("site_manage", { action: "publish_build", siteId: databaseId, buildId }),

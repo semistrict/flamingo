@@ -67,7 +67,7 @@ export interface LegacyDeployRefDeps {
   unmoved: UnmovedDeploy;
   gitObjects: GitObjects;
   deploys: Pick<SiteDeploys, "currentSync" | "clearSync">;
-  builds: Pick<SiteBuilds, "assertMayDeploy" | "store" | "goLiveSync" | "deploy">;
+  builds: Pick<SiteBuilds, "assertMayDeploy" | "store" | "goLiveSync" | "deploy" | "discardSync">;
   getMetaSync(): DbMeta | null;
   onSiteChanged(): Promise<void>;
 }
@@ -157,7 +157,11 @@ export class LegacyDeployRef {
     if (findSiteAppEntry(commit.files.keys())) return this.#assertAppLive(commit);
     await this.#deps.builds.assertMayDeploy(commit);
     const buildId = await this.#deps.builds.store({ ...commit, files: sourceFiles(objects, commit), createdBy: caller.by });
-    await this.#deps.builds.deploy(buildId, { ...caller, force: commit.force });
+    try {
+      await this.#deps.builds.deploy(buildId, { ...caller, force: commit.force });
+    } finally {
+      this.#deps.builds.discardSync(buildId);
+    }
   }
 
   /**
@@ -189,6 +193,7 @@ export class LegacyDeployRef {
       else if (recorded?.ref === DEPLOY_REF) deploys.clearSync();
       unmoved.forgetSync();
     });
+    if (buildId) builds.discardSync(buildId);
     await this.#deps.onSiteChanged().catch((err: unknown) => {
       console.error("Announcing a site's move to builds failed:", err);
     });

@@ -2,14 +2,15 @@
 //! in their place where it cannot load them as they are written.
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{CallExpression, Expression, ImportDeclarationSpecifier, ImportExpression, Program, Statement, StringLiteral};
-use oxc_ast_visit::{VisitJsMut, walk_js_mut::{walk_call_expression, walk_import_expression}};
+use oxc_ast::ast::{CallExpression, Decorator, Expression, ImportDeclarationSpecifier, ImportExpression, Program, Statement, StringLiteral};
+use oxc_ast_visit::{VisitJsMut, walk_js_mut::{walk_call_expression, walk_decorator, walk_import_expression}};
 use oxc_span::GetSpan;
 use oxc_str::JSStr;
 
 use super::files::{SiteFiles, browser_specifier, extension, file_name};
 use super::{Language, SiteError};
-use crate::position::Position;
+use crate::MAX_ERRORS;
+use crate::position::{Position, Positions};
 
 /// Stylesheets a browser cannot read until something has turned them into CSS.
 const PREPROCESSED: [&str; 4] = ["less", "sass", "scss", "styl"];
@@ -73,13 +74,16 @@ pub fn rewrite<'a>(program: &mut Program<'a>, allocator: &'a Allocator, module: 
     program.body.retain_mut(|statement| rewriter.statement(statement));
     rewriter.visit_program(program);
 
+    let mut positions = Positions::new(module.source);
     let Rewriter { mut imports, prelude, mut errors, .. } = rewriter;
     if !errors.is_empty() {
         errors.sort_by_key(|(offset, _)| *offset);
-        return Err(errors.into_iter().map(|(_, error)| error).collect());
+        errors.truncate(MAX_ERRORS);
+        return Err(errors.into_iter().map(|(offset, message)| SiteError { position: positions.at(offset), message }).collect());
     }
     imports.sort_by_key(|(offset, _)| *offset);
-    Ok(Rewritten { imports: imports.into_iter().map(|(_, import)| import).collect(), prelude })
+    let imports = imports.into_iter().map(|(offset, import)| Import { position: positions.at(offset), ..import }).collect();
+    Ok(Rewritten { imports, prelude })
 }
 
 /// What an import takes from the file it names.
@@ -98,9 +102,10 @@ enum Form<'n> {
 struct Rewriter<'a, 's> {
     module: Module<'s>,
     allocator: &'a Allocator,
+    /// Their positions are found at the end, all at once.
     imports: Vec<(usize, Import)>,
     prelude: String,
-    errors: Vec<(usize, SiteError)>,
+    errors: Vec<(usize, String)>,
 }
 
 impl<'a> VisitJsMut<'a> for Rewriter<'a, '_> {
@@ -112,6 +117,11 @@ impl<'a> VisitJsMut<'a> for Rewriter<'a, '_> {
             self.error(offset, "import() needs the file's name as a plain string, such as import('./page.jsx').".into());
         }
         walk_import_expression(self, import);
+    }
+
+    fn visit_decorator(&mut self, decorator: &mut Decorator<'a>) {
+        self.error(decorator.span.start as usize, "Browsers do not have decorators yet. Call the function yourself instead.".into());
+        walk_decorator(self, decorator);
     }
 
     fn visit_call_expression(&mut self, call: &mut CallExpression<'a>) {
@@ -174,8 +184,7 @@ impl<'a> Rewriter<'a, '_> {
                 Err(message) => self.error(offset, message),
             }
         }
-        let position = Position::at(self.module.source, offset);
-        self.imports.push((offset, Import { specifier: specifier.to_string(), kind, resolved, position }));
+        self.imports.push((offset, Import { specifier: specifier.to_string(), kind, resolved, position: Position::START }));
         keep
     }
 
@@ -210,8 +219,8 @@ impl<'a> Rewriter<'a, '_> {
                 Form::Nothing => Ok(Load::Elsewhere),
                 Form::Default(binding) => {
                     let url = browser_specifier(self.module.path, specifier, target);
-                    // Rust writes a string as JavaScript does.
-                    self.prelude += &format!("const {binding} = new URL({url:?}, import.meta.url).href;\n");
+                    // The module may have a `URL` of its own. Rust writes a string as JavaScript does.
+                    self.prelude += &format!("const {binding} = new globalThis.URL({url:?}, import.meta.url).href;\n");
                     Ok(Load::Elsewhere)
                 }
                 Form::Names | Form::Dynamic => Err(format!(
@@ -228,7 +237,7 @@ impl<'a> Rewriter<'a, '_> {
     }
 
     fn error(&mut self, offset: usize, message: String) {
-        self.errors.push((offset, SiteError { position: Position::at(self.module.source, offset), message }));
+        self.errors.push((offset, message));
     }
 }
 

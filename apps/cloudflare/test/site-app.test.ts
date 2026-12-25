@@ -147,6 +147,14 @@ describe("pushing an app", () => {
     expect(isApp(await site.page(""))).toBe(true);
   });
 
+  it("refuses one the compiler cannot get through, and compiles the next site's", async () => {
+    const [deep, other] = await Promise.all([openSite("app-deep"), openSite("app-after-deep")]);
+    const { refused } = await deep.tryPush({ ...PROJECT, "site/deep.js": `export default ${"[".repeat(5_000)}${"]".repeat(5_000)};`, "site/app.jsx": `import "./deep";\n${APP}` });
+    expect(refused).toMatch(/site\/deep\.js:1:1: .*nested too deeply/);
+    await other.push(PROJECT);
+    expect(isApp(await other.page(""))).toBe(true);
+  });
+
   it("refuses one there is no storage left for, and keeps what is live", async () => {
     const site = await openSite("app-full");
     await site.push(PROJECT);
@@ -245,6 +253,48 @@ describe("the next push", () => {
     expect(await site.page("a.txt")).toEqual([200, "live"]);
     await site.push(PROJECT);
     expect(isApp(await site.page(""))).toBe(true);
+  });
+
+  it("is that of main, however many branches come along, and so are the rules", async () => {
+    const site = await openSite("app-branches");
+    const others = Object.fromEntries(
+      Array.from({ length: 12 }, (_, i) => [`refs/heads/z${i}`, { ...PROJECT, "flamingo.rules": "", "site/app.jsx": APP.replace("Tasks", `Branch ${i}`) }]),
+    );
+    const { refused } = await site.tryPushNewBranches({ ...others, "refs/heads/main": PROJECT, "refs/heads/broken": BROKEN });
+    expect(Object.values(refused)).toEqual(Array(14).fill(null));
+    expect((await site.page("app.jsx"))[1]).toContain("Tasks");
+    expect(await storedBuilds(site)).toBe(1);
+    const [rules] = await site.sql<{ rules: string }>("SELECT json_extract(bundle_json, '$.rules') AS rules FROM _rules");
+    expect(rules!.rules).toContain("allow read");
+  });
+
+  it("is that of another branch when main is refused, or deleted", async () => {
+    const site = await openSite("app-takes-over");
+    const trunk = { ...PROJECT, "site/app.jsx": APP.replace("Tasks", "Trunk") };
+    const { refused } = await site.tryPushNewBranches({ "refs/heads/trunk": trunk, "refs/heads/main": BROKEN });
+    expect(refused).toMatchObject({ "refs/heads/trunk": null, "refs/heads/main": expect.any(String) });
+    expect((await site.page("app.jsx"))[1]).toContain("Trunk");
+
+    await site.push(PROJECT);
+    expect((await site.page("app.jsx"))[1]).toContain("Tasks");
+    expect((await site.tryPushBranches({ "refs/heads/main": null })).refused).toEqual({ "refs/heads/main": null });
+    expect((await site.page("app.jsx"))[1]).toContain("Trunk");
+    expect(isApp(await site.page(""))).toBe(true);
+    expect(await site.gitStatus()).toMatchObject({ deploy: { ref: "refs/heads/trunk" } });
+  });
+
+  it("stays when main cannot be deleted, because the branch that would take over does not compile", async () => {
+    const site = await openSite("app-cannot-take-over");
+    await site.push(PROJECT, "refs/heads/trunk");
+    await site.push(PROJECT);
+    await site.push(BROKEN, "refs/heads/trunk");
+    const { refused } = await site.tryPushBranches({ "refs/heads/main": null });
+    expect(refused["refs/heads/main"]).toContain("Without 'refs/heads/main' the site would be served from 'refs/heads/trunk', which does not work");
+    expect(isApp(await site.page(""))).toBe(true);
+
+    const all = { "refs/heads/main": null, "refs/heads/trunk": null };
+    expect((await site.tryPushBranches(all)).refused).toEqual(all);
+    expect(await site.page("")).toEqual([404, ""]);
   });
 
   it("ignores an app that flamingo.jsonc makes up", async () => {

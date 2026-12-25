@@ -27,7 +27,7 @@ export function entryConflicts(paths: ReadonlySet<string>, entry: string, dir: s
     errors.push({
       path: html,
       message: `This site has both ${html} and ${here}, and only one of them can answer '/'.`,
-      hint: `Delete ${html}: an app needs no HTML of its own. To keep the page beside the app, rename it: ${projectPath(dir, "about.html")} answers '/about'.`,
+      hint: `Delete ${html}: an app needs no HTML of its own. To keep the page beside the app, rename it, for example to ${projectPath(dir, "about.html")}, and link to it as '/about.html'.`,
     });
   }
   return errors;

@@ -83,7 +83,7 @@ function parseRefOid(infoRefsBody: string, refName: string): string {
   return match?.[1] ?? ZERO_OID;
 }
 
-function packTestCommit(files: TestSiteFiles, parentOid: string, options?: PushTestFilesOptions) {
+function commitTestFiles(files: TestSiteFiles, parentOid: string, options?: PushTestFilesOptions) {
   const { rootTreeOid, objects } = buildGitTreeFromFiles(normalizeFileMap(files));
   const commit = createGitCommit({
     tree: rootTreeOid,
@@ -91,7 +91,12 @@ function packTestCommit(files: TestSiteFiles, parentOid: string, options?: PushT
     message: options?.message ?? "Push test files",
     timestampSec: Math.floor(Date.now() / 1000),
   });
-  return { commit, rootTreeOid, pack: buildPackfile([...objects, commit]) };
+  return { commit, rootTreeOid, objects: [...objects, commit] };
+}
+
+function packTestCommit(files: TestSiteFiles, parentOid: string, options?: PushTestFilesOptions) {
+  const { objects, ...commit } = commitTestFiles(files, parentOid, options);
+  return { ...commit, pack: buildPackfile(objects) };
 }
 
 function buildReceivePackPayload(
@@ -299,25 +304,47 @@ export async function moveBranchHttp(
   fetchFn: FetchFn,
   params: TestSiteAddress & { ref?: string; commitOid: string; pack?: Uint8Array },
 ): Promise<PushReply> {
-  const ref = params.ref ?? MAIN_REF;
-  const command = `${await refOidHttp(fetchFn, params, ref)} ${params.commitOid} ${ref}`;
+  const { refused, remote } = await moveBranchesHttp(fetchFn, { ...params, branches: { [params.ref ?? MAIN_REF]: params.commitOid } });
+  return { refused: Object.values(refused)[0]!, remote };
+}
+
+/** Start branches of a site, each with files of its own, in one push, as `git push --all` does. */
+export async function pushNewBranchesHttp(fetchFn: FetchFn, params: TestSiteAddress & { branches: Record<string, TestSiteFiles> }) {
+  const commits = Object.entries(params.branches).map(([ref, files]) => ({ ref, ...commitTestFiles(files, ZERO_OID) }));
+  const objects = new Map(commits.flatMap((commit) => commit.objects.map((object) => [object.oid, object])));
+  const branches = Object.fromEntries(commits.map(({ ref, commit }) => [ref, commit.oid]));
+  return moveBranchesHttp(fetchFn, { ...params, branches, pack: buildPackfile([...objects.values()]) });
+}
+
+/** Move several branches in one push. Those `null` are deleted. `refused` says of each what {@link PushReply} does. */
+export async function moveBranchesHttp(
+  fetchFn: FetchFn,
+  params: TestSiteAddress & { branches: Record<string, string | null>; pack?: Uint8Array },
+): Promise<{ refused: Record<string, string | null>; remote: string[] }> {
+  const refs = Object.keys(params.branches);
+  const olds = await Promise.all(refs.map((ref) => refOidHttp(fetchFn, params, ref)));
+  const commands = refs.map((ref, i) => `${olds[i]} ${params.branches[ref] ?? ZERO_OID} ${ref}`);
   const res = await fetchFn(`${siteApiUrl(params)}/git/git-receive-pack`, {
     method: "POST",
     headers: { ...params.headers, "Content-Type": "application/x-git-receive-pack-request" },
     body: new Uint8Array(
-      concatBytes([encodePktLine(`${command}\0report-status side-band-64k\n`), FLUSH_PKT, params.pack ?? new Uint8Array(0)]),
+      concatBytes([
+        ...commands.map((command, i) => encodePktLine(i === 0 ? `${command}\0report-status delete-refs side-band-64k\n` : `${command}\n`)),
+        FLUSH_PKT,
+        params.pack ?? new Uint8Array(0),
+      ]),
     ),
   });
   if (!res.ok) throw new Error(`git-receive-pack failed (${res.status}): ${await res.text()}`);
   const bands = decodePktLines(new Uint8Array(await res.arrayBuffer())).lines.flatMap((line) => (line.kind === "data" ? [line.bytes] : []));
   const band = (channel: number) => concatBytes(bands.filter((bytes) => bytes[0] === channel).map((bytes) => bytes.subarray(1)));
   const report = decodePktLines(band(1)).lines.flatMap((line) => (line.kind === "data" ? [line.text.trimEnd()] : []));
-  const status = report.find((line) => line === `ok ${ref}` || line.startsWith(`ng ${ref} `));
-  if (!status) throw new Error(`git-receive-pack answered no status: ${report.join(" | ")}`);
-  return {
-    refused: status.startsWith("ok ") ? null : status.slice(`ng ${ref} `.length),
-    remote: textDecoder.decode(band(2)).split("\n").filter(Boolean),
-  };
+  const refused = refs.map((ref) => {
+    const status = report.find((line) => line === `ok ${ref}` || line.startsWith(`ng ${ref} `));
+    if (!status) throw new Error(`git-receive-pack answered no status of ${ref}: ${report.join(" | ")}`);
+    return [ref, status.startsWith("ok ") ? null : status.slice(`ng ${ref} `.length)];
+  });
+  return { refused: Object.fromEntries(refused), remote: textDecoder.decode(band(2)).split("\n").filter(Boolean) };
 }
 
 /** Like {@link pushTestFilesHttp}, for a push that may be refused. */

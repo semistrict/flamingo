@@ -17,7 +17,8 @@ use oxc_transformer::{TransformOptions, Transformer};
 pub use files::SiteFiles;
 pub use imports::Import;
 
-use crate::position::Position;
+use crate::MAX_ERRORS;
+use crate::position::{Position, Positions};
 
 pub struct SiteModule {
     pub js: String,
@@ -90,6 +91,11 @@ pub fn compile(path: &str, source: &str, files: &SiteFiles) -> Result<SiteModule
         }]);
     }
     let mut program = parsed.program;
+    if let Some(comment) = program.comments.iter().find(|comment| asks_for_classic_jsx(comment.content_span().source_text(source))) {
+        let position = Positions::new(source).at(comment.span.start as usize);
+        let message = "JSX is always compiled for React's JSX runtime here. Remove this @jsxRuntime comment.".into();
+        return Err(vec![SiteError { position, message }]);
+    }
 
     let semantic = SemanticBuilder::new().with_check_syntax_error(true).build(&program);
     check(source, &semantic.diagnostics)?;
@@ -113,6 +119,11 @@ pub fn compile(path: &str, source: &str, files: &SiteFiles) -> Result<SiteModule
     })
 }
 
+/// Whether a comment sets the JSX of its file to calls of `React.createElement`, which needs an import nobody wrote.
+fn asks_for_classic_jsx(comment: &str) -> bool {
+    comment.split_once("@jsxRuntime").is_some_and(|(_, runtime)| runtime.trim_start().starts_with("classic"))
+}
+
 /// What to say of a file that does not parse only because its extension does not allow JSX.
 fn missing_jsx(path: &str, source: &str, language: Language) -> Option<String> {
     let (source_type, extension) = language.with_jsx()?;
@@ -134,7 +145,7 @@ fn has_default_export(program: &Program) -> bool {
 }
 
 fn check<'d>(source: &str, diagnostics: impl IntoIterator<Item = &'d OxcDiagnostic>) -> Result<(), Vec<SiteError>> {
-    let errors: Vec<SiteError> = diagnostics.into_iter().map(|d| describe(source, d)).collect();
+    let errors: Vec<SiteError> = diagnostics.into_iter().take(MAX_ERRORS).map(|d| describe(source, d)).collect();
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
@@ -147,7 +158,7 @@ fn describe(source: &str, diagnostic: &OxcDiagnostic) -> SiteError {
         start >= code_end || start + label.len() as usize > code_end
     });
     SiteError {
-        position: Position::of(source, diagnostic).unwrap_or(Position::START),
+        position: diagnostic.labels.first().map_or(Position::START, |label| Positions::new(source).at(label.offset() as usize)),
         message: if at_end && diagnostic.message == "Unexpected token" {
             "The file ends too early: a tag, bracket or quote before this is not closed.".into()
         } else {

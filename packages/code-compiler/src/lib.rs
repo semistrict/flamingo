@@ -12,6 +12,9 @@ use wasm_bindgen::prelude::*;
 
 use crate::js::{array, object, set, string_property, strings};
 
+/// Errors reported of one module. Finding the place of each takes time, and nobody fixes more at once.
+const MAX_ERRORS: usize = 50;
+
 /// `source` (TypeScript; JavaScript is TypeScript too) as JavaScript, or why it does not compile:
 /// `{ ok: true, js, declarations?, warnings? }` or `{ ok: false, errors }`. With `declarations`,
 /// also its declarations (`.d.ts`) and what they could not express exactly (`warnings`). Each

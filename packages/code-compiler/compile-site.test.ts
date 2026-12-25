@@ -107,7 +107,7 @@ export const load = () => import("./later");
       `import "./a.css";\nimport logo from "../logo.svg";\nimport "../logo.svg";\nexport { logo };\n`,
       ["parts/a.css", "logo.svg"],
     );
-    expect(js).toBe(`const logo = new URL("../logo.svg", import.meta.url).href;\nexport { logo };\n`);
+    expect(js).toBe(`const logo = new globalThis.URL("../logo.svg", import.meta.url).href;\nexport { logo };\n`);
     expect(listed(module?.imports)).toEqual([
       "1:8 css ./a.css -> parts/a.css",
       "2:18 asset ../logo.svg -> logo.svg",
@@ -199,6 +199,8 @@ describe("what does not compile", () => {
     ["a.jsx", `import("./logo.svg");`, /^a\.jsx:1:8: logo\.svg can only be imported as its URL/],
     ["a.jsx", "import(`./${name}.jsx`);", /^a\.jsx:1:8: import\(\) needs the file's name as a plain string/],
     ["a.jsx", `const x = require("x");`, /^a\.jsx:1:11: Browsers have no require\(\)/],
+    ["a.tsx", `@sealed export class A {}`, /^a\.tsx:1:1: Browsers do not have decorators yet/],
+    ["a.jsx", `/** @jsxRuntime classic */ export const a = <p/>;`, /^a\.jsx:1:1: JSX is always compiled for React's JSX runtime/],
     ["a.jsx", `/** @jsxImportSource other */ export const a = <p/>;`, /^a\.jsx:1:5: JSX is always React's here/],
     ["a.jsx", "export default () => <p>\n  <b>Hi</b>;\n", /^a\.jsx:2:12: The file ends too early: a tag, bracket or quote before this is not closed\.$/],
     ["a.jsx", "export default f(});\n", /^a\.jsx:1:18: Unexpected token$/],
