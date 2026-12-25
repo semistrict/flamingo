@@ -53,7 +53,7 @@ export default () => <Row total={sum()} logo={logo} later={Later} />;`,
   it("refuses a second entry, and an index.html beside one", async () => {
     expect(await errorsOf({ "app.jsx": APP, "app.tsx": APP, "index.html": "" })).toEqual([
       "site/app.jsx: This site has both site/app.jsx and site/app.tsx, and only one of them can be the app. Delete the one you do not use.",
-      "site/index.html: This site has both site/index.html and site/app.jsx, and only one of them can answer '/'. Delete site/index.html: an app needs no HTML of its own. To keep the page beside the app, rename it: site/about.html answers '/about'.",
+      "site/index.html: This site has both site/index.html and site/app.jsx, and only one of them can answer '/'. Delete site/index.html: an app needs no HTML of its own. To keep the page beside the app, rename it, for example to site/about.html, and link to it as '/about.html'.",
     ]);
   });
 
