@@ -76,7 +76,7 @@ export async function compileSiteApp({ paths, read, compiler, dir = "site", spa 
   const siteDir = normalizeSiteDir(dir);
   const entry = findSiteAppEntry(paths);
   if (!entry) {
-    return { ok: false, errors: [{ path: projectPath(siteDir, "app.jsx"), message: "This site has no app.jsx or app.tsx, so it is no app." }] };
+    return { ok: false, errors: [{ path: projectPath(siteDir, "app.jsx"), message: "This site has no app.jsx, app.tsx or app.mdx, so it is no app." }] };
   }
 
   const conflicts = entryConflicts(paths, entry, siteDir);

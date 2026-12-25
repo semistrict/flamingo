@@ -1,7 +1,7 @@
 # flamingo/react
 
 Hooks for a Flamingo site's live data, and components in its organization's theme. Beside it are packages that
-a page loads only when its code imports them: [charts](#charts) and [icons](#icons).
+a page loads only when its code imports them: [charts](#charts) and [icons](#icons). A site can also be [a document](#documents-in-mdx).
 
 ```tsx
 import { Button, Card, Empty, Page, Skeleton, Stack, useAction, useLive, useSite } from "flamingo/react";
@@ -92,6 +92,34 @@ import Rocket from "flamingo/icons/rocket";
 
 There is one for each name on [lucide.dev/icons](https://lucide.dev/icons). `size` is by default a little more than the
 text around it, and the color is the text's. An icon without words needs an `aria-label`, on it or on its button.
+
+## Documents in MDX
+
+`app.mdx` instead of `app.jsx` makes the site a document: Markdown with components in it.
+
+````mdx
+import { Chart } from "flamingo/charts";
+import { Incidents } from "./incidents";
+
+# On call
+
+See [handing over](#handing-over).
+
+<Incidents open />
+
+## Handing over
+
+- [x] Read the log
+
+```sh
+npx @semistrict/flamingo logs
+```
+````
+
+Any module can import a document as a component too: `import Rules from "./rules.mdx"`. Tables, task lists and
+footnotes work, headings can be linked to, and fences show as `Code`, or as `Diagram` for `mermaid`.
+`<Rules components={{ h1: Title }} />` puts something else in place of an element. The compiler turns documents into
+modules, so a page loads no Markdown parser for them; text that comes from the database is for `Markdown`.
 
 ## In an app with a build of its own
 

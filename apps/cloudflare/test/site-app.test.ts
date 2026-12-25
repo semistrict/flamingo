@@ -332,6 +332,17 @@ it("loads on a page only those of Flamingo's packages that its app imports", asy
   expect(preloaded.filter((file) => file.includes("chart"))).toEqual([]);
 });
 
+it("serves a document in MDX as the whole page", async () => {
+  const site = await openSite("app-document");
+  await site.push({ "flamingo.jsonc": manifest(), "flamingo.rules": RULES, "site/app.mdx": "# Hello\n" });
+  const [status, html] = await site.page("");
+  expect(status).toBe(200);
+  expect(html).toContain("mount(documentPage(App));");
+  expect(html).toMatch(/"flamingo\/mdx":"\/__flamingo\/react\/flamingo-mdx-\w+\.js"/);
+  const [, js] = await site.page("app.mdx");
+  expect(js).toContain("export default MDXContent;");
+});
+
 it("tells a page that asks for a file of an earlier React to reload", async () => {
   const res = await SELF.fetch(`${ORIGIN}/__flamingo/react/react-gone.js`);
   expect([res.status, res.headers.get("Cache-Control"), res.headers.get("Access-Control-Allow-Origin")]).toEqual([404, "no-store", "*"]);

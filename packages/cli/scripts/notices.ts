@@ -22,13 +22,19 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `;
 const OXC = mit("Copyright (c) 2024-present VoidZero Inc. & Contributors", "Copyright (c) 2023 Boshen");
+/** `github.com/bruits/satteri`. */
+const SATTERI = mit("Copyright (c) 2026 Bruits");
+/** `github.com/Nugine/simd`. */
+const NUGINE_SIMD = mit("Copyright (c) 2021 Nugine");
 
 /** Packages and crates that name their license without including its text. */
 function unshippedLicense(name: string): string | undefined {
   if (name === "@cloudflare/puppeteer") {
     return "Copyright 2017 Google Inc.\n\nLicensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0\n";
   }
-  return /^oxc[_-]/.test(name) ? OXC : undefined;
+  if (/^oxc[_-]/.test(name)) return OXC;
+  if (/^satteri-/.test(name)) return SATTERI;
+  return ["base64-simd", "vsimd"].includes(name) ? NUGINE_SIMD : undefined;
 }
 
 function npmNotice(root: string): Notice {

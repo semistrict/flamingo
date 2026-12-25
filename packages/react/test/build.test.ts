@@ -43,7 +43,7 @@ describe.each(["production", "development"] as const)("the %s build", (mode) => 
   });
 
   it("keeps out of every page what is only in one of the packages", () => {
-    const marks = { "flamingo/charts": "ts-chart" };
+    const marks = { "flamingo/charts": "ts-chart", "flamingo/mdx": "fl-prose-table" };
     expect(Object.keys(marks).sort()).toEqual(Object.keys(packages).sort());
     for (const [specifier, mark] of Object.entries(marks)) {
       expect(preload.filter((file) => read(file).includes(mark)), specifier).toEqual([]);
@@ -110,7 +110,7 @@ it("stays small", () => {
 });
 
 describe("the types", () => {
-  it.each(["flamingo-react", "flamingo-charts", "flamingo-icon"])("of %s need nothing but React's", (name) => {
+  it.each(["flamingo-react", "flamingo-charts", "flamingo-mdx", "flamingo-icon"])("of %s need nothing but React's", (name) => {
     const types = read(`types/${name}.d.ts`);
     const from = [...types.matchAll(/(?:^(?:import|export) .* from |import\()"([^"]+)"/gm)].map((match) => match[1]);
     expect([...new Set(from)]).toEqual(["react"]);
@@ -134,7 +134,7 @@ describe("the npm package", () => {
   });
 
   it("has every file it leads to", () => {
-    expect(Object.keys(pkg.exports).sort()).toEqual(["./charts", "./icons/*", "./package.json", "./react"]);
+    expect(Object.keys(pkg.exports).sort()).toEqual(["./charts", "./icons/*", "./mdx", "./package.json", "./react"]);
     const visited = new Set<string>();
     const visit = (file: string) => {
       if (visited.has(file)) return;

@@ -2,7 +2,7 @@ import type { SiteError } from "@flamingo/protocol";
 import { projectPath } from "./paths.ts";
 
 /** The files that make a site an app, by being there. */
-const APP_ENTRIES = ["app.jsx", "app.tsx"];
+const APP_ENTRIES = ["app.jsx", "app.tsx", "app.mdx"];
 
 /** The entry of the app among a site's files (paths within the site), or null: the site is no app. */
 export function findSiteAppEntry(paths: Iterable<string>): string | null {

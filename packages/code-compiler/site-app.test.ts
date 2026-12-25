@@ -101,6 +101,18 @@ const Report = () => import("./report"); const Undo = () => import("flamingo/ico
     expect(plain.ok && "packages" in plain.app).toBe(false);
   });
 
+  it("can be a document, or have some", async () => {
+    const page = await build({ "app.mdx": `import Notes from "./notes.mdx"\n\n# Hi\n\n<Notes />\n`, "notes.mdx": "Text" });
+    expect(page.ok && page.app).toEqual({ entry: "app.mdx", modules: ["app.mdx", "notes.mdx"], styles: [], packages: { page: ["flamingo/mdx"], later: [] } });
+
+    const later = await build({ "app.jsx": `const Notes = () => import("./notes.mdx"); ${APP} Notes;`, "notes.mdx": "Text" });
+    expect(later.ok && later.app.packages).toEqual({ page: [], later: ["flamingo/mdx"] });
+
+    expect(await errorsOf({ "app.jsx": `import text from "./notes.md"; ${APP} text;`, "notes.md": "Text" })).toEqual([
+      "site/app.jsx:1:18: './notes.md' is plain Markdown, which cannot be imported. Rename it to notes.mdx and import that: its default export is a component that shows the text.",
+    ]);
+  });
+
   it("names files from the site's directory", async () => {
     const files = { "app.jsx": `import "../lib/x"; import "./y"; ${APP}` };
     expect(await errorsOf(files, "./web/site/")).toEqual([
@@ -112,7 +124,7 @@ const Report = () => import("./report"); const Undo = () => import("flamingo/ico
 });
 
 describe("imports an app cannot have", () => {
-  const NPM = "Built in are 'react', 'react-dom', 'flamingo/react', 'flamingo/charts' and 'flamingo/icons/<name>'. Run 'npx @semistrict/flamingo eject' to use npm packages.";
+  const NPM = "Built in are 'react', 'react-dom', 'flamingo/react', 'flamingo/charts', 'flamingo/mdx' and 'flamingo/icons/<name>'. Run 'npx @semistrict/flamingo eject' to use npm packages.";
   it.each([
     ["left-pad", `This site cannot import 'left-pad'. ${NPM}`],
     ["bootstrap/dist/bootstrap.css", `This site cannot import 'bootstrap/dist/bootstrap.css'. ${NPM}`],

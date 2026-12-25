@@ -215,6 +215,44 @@ describe("what does not compile", () => {
   });
 });
 
-it("stays small enough to load for a push: under 1.4 MB", () => {
-  expect(statSync(new URL("./wasm/compiler.wasm", import.meta.url)).size).toBeLessThan(1_400_000);
+// 0.8 MB of it is for MDX, whose compiler has a parser of its own inside.
+it("stays small enough to load for a push: under 2.3 MB", () => {
+  expect(statSync(new URL("./wasm/compiler.wasm", import.meta.url)).size).toBeLessThan(2_300_000);
+});
+
+describe("compiling documents in MDX", () => {
+  it("exports the text as a component, with what the document imports and exports", () => {
+    const { js, module, errors } = compile(
+      "notes.mdx",
+      `---\ntitle: Notes\n---\n\nimport { Chart } from 'flamingo/charts'\nimport Row from "./parts/row"\n\nexport const max = 3\n\n# At most {max}\n\n<Row>\n  **bold**\n</Row>\n\n<Chart />\n`,
+      ["parts/row.jsx"],
+    );
+    expect(errors).toEqual([]);
+    expect(module?.hasDefaultExport).toBe(true);
+    expect(listed(module?.imports)).toEqual([
+      "5:23 static flamingo/charts -> null",
+      "6:17 static ./parts/row -> parts/row.jsx",
+      // What its headings, tables and code are shown as. Nobody wrote it.
+      "1:1 static flamingo/mdx -> null",
+    ]);
+    expect(js).toContain(`import Row from "./parts/row.jsx";`);
+    expect(js).toContain("export const max = 3;");
+    expect(js).toContain(`_jsxs(_components.h1, { children: ["At most ", max] })`);
+    expect(js).not.toContain("title: Notes");
+  });
+
+  it("knows GitHub's Markdown", () => {
+    const { js } = compile("a.mdx", "| a |\n|--|\n| 1 |\n\n- [x] done\n\n~~old~~ https://example.com and[^1]\n\n[^1]: Why\n");
+    for (const element of ["table", "input", "del", "a", "section"]) expect(js).toContain(`_components.${element}, {`);
+  });
+
+  it.each([
+    ["# Hi\n\n<Card>\n\nText\n", /^a\.mdx:3:1: Expected a closing tag for `<Card>`/],
+    ["# Hi\n\né {a b}\n", /^a\.mdx:3:\d: Expected `,` or `\)` but found/],
+    ["<!-- no -->\n", /^a\.mdx:1:\d: .*to create a comment in MDX, use/],
+    ["Text\n\nimport x from './c.scss'\n", /^a\.mdx:3:15: c\.scss needs a build step/],
+    ["import { a } from 'b'\nimport { a } from 'c'\n", /^a\.mdx:1:1: Identifier `a` has already been declared/],
+  ])("says where %j is wrong", (source, message) => {
+    expect(compile("a.mdx", source, ["c.scss"]).errors).toEqual([expect.stringMatching(message)]);
+  });
 });

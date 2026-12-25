@@ -36,6 +36,12 @@ function refuseFile({ specifier, kind }: ModuleImport, resolved: string): Refusa
     return { message: `'${specifier}' holds only types.`, hint: "Write 'import type' or 'export type'." };
   }
   if (isModule(resolved)) return null;
+  if (resolved.endsWith(".md")) {
+    return {
+      message: `'${specifier}' is plain Markdown, which cannot be imported.`,
+      hint: `Rename it to ${resolved.slice(resolved.lastIndexOf("/") + 1)}x and import that: its default export is a component that shows the text.`,
+    };
+  }
   return {
     message: `'${specifier}' is not a kind of file that can be imported.`,
     hint: "Modules, stylesheets, images, fonts, audio and video can. Put other data in a .js file that exports it.",

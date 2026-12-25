@@ -45,7 +45,7 @@ export function stemOf(path: string): string {
 
 /** Files the compiler turns into JavaScript. Declarations (`.d.ts`) hold none. */
 export function isCompiled(path: string): boolean {
-  return /\.(?:jsx|tsx|ts)$/.test(path) && !path.endsWith(".d.ts");
+  return /\.(?:jsx|tsx|ts|mdx)$/.test(path) && !path.endsWith(".d.ts");
 }
 
 /** Files a browser loads as modules: compiled ones, and JavaScript served as it is written. */

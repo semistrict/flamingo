@@ -6,6 +6,7 @@
 export const KIT_ENTRIES = {
   "flamingo/react": "src/index.ts",
   "flamingo/charts": "src/charts/index.ts",
+  "flamingo/mdx": "src/mdx/index.ts",
 } as const satisfies Record<string, string>;
 
 export type KitSpecifier = keyof typeof KIT_ENTRIES;

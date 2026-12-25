@@ -38,12 +38,20 @@ ${styles.map((url) => `<link rel="stylesheet" href="${escapeHtml(url)}">`).join(
 <script type="module">
 import { mount } from "flamingo/react";
 import App from ${jsonForScript(siteFile(descriptor.entry))};
-mount(App);
+${START[isDocument(descriptor.entry) ? "document" : "app"]}
 </script>
 </body>
 </html>
 `;
 }
+
+/** An app is the whole page; a document (`app.mdx`) is text that the page is put around. */
+const START = {
+  app: "mount(App);",
+  document: 'import { documentPage } from "flamingo/mdx";\nmount(documentPage(App));',
+};
+
+const isDocument = (entry: string) => entry.endsWith(".mdx");
 
 /**
  * The file at `path` as a URL's path, written exactly as a browser writes the URL of a module that

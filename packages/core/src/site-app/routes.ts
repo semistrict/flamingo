@@ -9,7 +9,7 @@ import { isCompiled } from "./paths.ts";
 /** Files that are missing when nothing answers their route, rather than a page of the site's own router. */
 const STATIC_FILE_EXTENSIONS = new Set(
   (
-    "js mjs cjs ts tsx jsx css map json xml txt csv svg png jpg jpeg gif webp avif ico bmp " +
+    "js mjs cjs ts tsx jsx mdx css map json xml txt csv svg png jpg jpeg gif webp avif ico bmp " +
     "woff woff2 ttf otf eot wasm pdf zip gz mp3 mp4 webm ogg wav"
   ).split(" "),
 );
@@ -87,7 +87,7 @@ export function normalizeSiteRoute(path: string): string | null {
   return `/${segments.join("/")}`;
 }
 
-/** The content type of the file at `route`. In a compiled app, JSX and TypeScript are JavaScript by now. */
+/** The content type of the file at `route`. In a compiled app, JSX, TypeScript and MDX are JavaScript by now. */
 export function siteContentType(route: string, { app }: Pick<ServedSite, "app">): string {
   if (app && isCompiled(route)) return JAVASCRIPT;
   return CONTENT_TYPES[extensionOf(route)] ?? "application/octet-stream";

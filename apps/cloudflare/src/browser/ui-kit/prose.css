@@ -1,4 +1,7 @@
-/* Text with the elements of Markdown, in the size of what is around it. */
+/*
+ * Text with the elements of Markdown, in the size of what is around it. Among them may be components,
+ * whose own elements (`fl-…`) keep their looks.
+ */
 
 .fl-prose {
   min-width: 0;
@@ -11,12 +14,12 @@
 }
 
 .fl-prose > *,
-.fl-prose :is(div, details) > * {
+.fl-prose :is(div, details):not([class^="fl-"]) > * {
   margin-block: 0;
 }
 
 .fl-prose > * + *,
-.fl-prose :is(div, details) > * + * {
+.fl-prose :is(div, details):not([class^="fl-"]) > * + * {
   margin-top: 0.75em;
 }
 
@@ -28,22 +31,22 @@
   margin-top: 1.4em;
 }
 
-.fl-prose :is(h1, h2, h3, h4, h5, h6) {
+.fl-prose :is(h1, h2, h3, h4, h5, h6):not([class^="fl-"]) {
   font-weight: 600;
   line-height: 1.3;
 }
 
-.fl-prose h1 { font-size: 1.5em; }
-.fl-prose h2 { font-size: 1.25em; }
-.fl-prose h3 { font-size: 1.1em; }
-.fl-prose :is(h4, h5, h6) { font-size: 1em; }
+.fl-prose h1:not([class^="fl-"]) { font-size: 1.5em; }
+.fl-prose h2:not([class^="fl-"]) { font-size: 1.25em; }
+.fl-prose h3:not([class^="fl-"]) { font-size: 1.1em; }
+.fl-prose :is(h4, h5, h6):not([class^="fl-"]) { font-size: 1em; }
 
-.fl-prose a {
+.fl-prose a:not([class^="fl-"]) {
   text-decoration: underline;
   text-decoration-color: color-mix(in oklab, var(--primary) 40%, transparent);
 }
 
-.fl-prose a:hover {
+.fl-prose a:not([class^="fl-"]):hover {
   text-decoration-color: var(--primary);
 }
 
@@ -116,19 +119,25 @@
   overflow-x: auto;
 }
 
-.fl-prose table {
+.fl-prose table:not(.fl-table) {
   border-collapse: collapse;
   font-size: 0.93em;
 }
 
-.fl-prose :is(th, td) {
+.fl-prose :is(th, td):not(.fl-table *) {
   padding: 6px 12px;
   border: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
 }
 
-.fl-prose th {
+.fl-prose th:not(.fl-table *) {
   background: color-mix(in oklab, var(--muted) 55%, var(--card));
   font-weight: 600;
+}
+
+/* A page that is a document (`app.mdx`): lines that the eye finds the start of again. */
+.fl-document {
+  --fl-page-max: 50rem;
+  font-size: 15px;
 }

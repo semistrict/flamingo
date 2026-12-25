@@ -18,6 +18,7 @@ export const ASSET_EXTENSIONS = (
 const PACKAGE_TYPES = {
   "flamingo/react": "flamingo-react.d.ts",
   "flamingo/charts": "flamingo-charts.d.ts",
+  "flamingo/mdx": "flamingo-mdx.d.ts",
   "flamingo/icons/*": "flamingo-icon.d.ts",
   react: "react/index.d.ts",
   "react/jsx-runtime": "react/jsx-runtime.d.ts",
@@ -79,6 +80,7 @@ function tsconfig(site: string) {
 
 const FILE_TYPES = [
   'declare module "*.css" {}',
+  'declare module "*.mdx" { const Document: import("react").ComponentType<{ components?: import("flamingo/mdx").MdxComponents }>; export default Document; }',
   ...ASSET_EXTENSIONS.map((extension) => `declare module "*.${extension}" { const url: string; export default url; }`),
   "",
 ].join("\n");

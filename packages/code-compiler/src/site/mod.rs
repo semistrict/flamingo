@@ -1,9 +1,10 @@
-//! The modules of a site's app: JSX and TypeScript to the JavaScript a browser loads from the same
+//! The modules of a site's app: JSX, TypeScript and MDX to the JavaScript a browser loads from the same
 //! path. Nothing is bundled, so what a browser cannot import as it is written is rewritten here:
 //! files named without their extension, stylesheets, and images.
 
 mod files;
 mod imports;
+mod mdx;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Program, Statement};
@@ -76,10 +77,23 @@ impl Language {
     }
 }
 
-/// The module at `path`, one of the site's `files`, compiled.
+/// The module or document at `path`, one of the site's `files`, compiled.
 pub fn compile(path: &str, source: &str, files: &SiteFiles) -> Result<SiteModule, Vec<SiteError>> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let language = Language::of(path);
+    if files::extension(path) != "mdx" {
+        return compile_module(path, source, Language::of(path), files);
+    }
+    let document = mdx::Document::parse(source).map_err(|error| vec![error])?;
+    match compile_module(path, &document.jsx, Language::Jsx, files) {
+        Ok(module) => {
+            let imports = module.imports.into_iter().map(|import| Import { position: document.origin(import.position), ..import }).collect();
+            Ok(SiteModule { imports, ..module })
+        }
+        Err(errors) => Err(errors.into_iter().map(|error| SiteError { position: document.origin(error.position), ..error }).collect()),
+    }
+}
+
+fn compile_module(path: &str, source: &str, language: Language, files: &SiteFiles) -> Result<SiteModule, Vec<SiteError>> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, language.source_type()).parse();
     // Only the first: what follows a syntax error is mostly its doing.
