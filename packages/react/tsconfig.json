@@ -10,5 +10,5 @@
     "paths": { "flamingo/icons/*": ["./src/icons/icon.ts"] },
     "rootDir": "../.."
   },
-  "include": ["src", "scripts", "test", "gallery"]
+  "include": ["versions.ts", "src", "scripts", "test", "gallery"]
 }

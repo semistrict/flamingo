@@ -1,0 +1,234 @@
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import type { Page } from "@playwright/test";
+import { CLI, runCli } from "./support/cli.ts";
+import { expect, test } from "./support/fixtures.ts";
+import { bootstrapOrg, type Org } from "./support/flamingo.ts";
+import { signInToSite, siteUrl } from "./support/site.ts";
+import { REPO_DIR } from "./support/worker-process.ts";
+
+/**
+ * From a site in built-in React to one with npm packages and a Vite build, as a user does it:
+ * `flamingo init`, `eject`, `npm install`, `dev`, `deploy`. Its packages come from the npm registry,
+ * but for `flamingo/react`, which is this checkout's (`packages/react/dist-package`). What eject
+ * writes and refuses in every case: `packages/cli/src/eject.test.ts`.
+ */
+
+const run = promisify(execFile);
+
+/** Uses what a site can have: a file imported, one named by address, a stylesheet, a module for later. */
+const APP = `import { lazy, Suspense } from "react";
+import { Card, Page, useLive, useLocation } from "flamingo/react";
+import logo from "./images/logo.svg";
+import { unit } from "./items";
+import "./app.css";
+
+const Later = lazy(() => import("./later.jsx"));
+
+export default function App() {
+  const { path } = useLocation();
+  const { records, loading } = useLive("items");
+  return (
+    <Page>
+      <title>Our items</title>
+      <Card title="Version one">
+        <img alt="Logo" src={logo} />
+        <p id="route">{path}</p>
+        <p id="items">{loading ? "…" : records.length + " " + unit}</p>
+        <Suspense>
+          <Later />
+        </Suspense>
+      </Card>
+    </Page>
+  );
+}
+`;
+// Too large to be put into the module that imports it.
+const LOGO = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">${'<rect width="20" height="20"/>'.repeat(300)}</svg>`;
+const SITE = {
+  "site/app.jsx": APP,
+  // Beside the route /items, whose page must not be taken for it.
+  "site/items.jsx": `export const unit = "items";\n`,
+  "site/later.jsx": `export default () => <p id="later">Loaded later</p>;\n`,
+  "site/app.css": `#route { color: rgb(1, 2, 3); background: url("./images/logo.svg") }\n`,
+  "site/images/logo.svg": LOGO,
+  "site/report.html": `<!doctype html><title>Report</title><h1>Report</h1><script type="module" src="./report.js"></script>`,
+  "site/report.js": `import { createSiteClient } from "/__flamingo/client.js";
+const { db } = await createSiteClient();
+const { records } = await db.collection("items").query();
+document.querySelector("h1").textContent = "Report on " + records.length;`,
+};
+
+/** What goes wrong in the page, or on the way to it. */
+function problems(page: Page): string[] {
+  const found: string[] = [];
+  page.on("pageerror", (error) => found.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") found.push(message.text());
+  });
+  return found;
+}
+
+async function write(dir: string, files: Record<string, string>): Promise<void> {
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, path)), { recursive: true });
+    await writeFile(join(dir, path), text);
+  }
+}
+
+async function edit(file: string, change: (text: string) => string): Promise<void> {
+  await writeFile(file, change(await readFile(file, "utf8")));
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+/** Run `flamingo dev` until `stop`. */
+async function startDev(dir: string, env: NodeJS.ProcessEnv): Promise<{ siteUrl: string; stop(): Promise<number | null> }> {
+  const dev = spawn(process.execPath, [CLI, "dev", dir, "--port", "0"], { env, stdio: ["ignore", "pipe", "inherit"] });
+  const exited = new Promise<number | null>((resolve) => dev.once("exit", resolve));
+  let printed = "";
+  for await (const chunk of dev.stdout) {
+    printed += String(chunk);
+    if (printed.trimEnd().endsWith("\n}")) break;
+  }
+  const { siteUrl } = JSON.parse(printed) as { siteUrl: string };
+  return {
+    siteUrl,
+    stop() {
+      dev.kill("SIGINT");
+      return exited;
+    },
+  };
+}
+
+function cliEnv(org: Org, home: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    FLAMINGO_CONFIG_DIR: join(home, "flamingo"),
+    FLAMINGO_URL: org.baseUrl,
+    FLAMINGO_TOKEN: org.token,
+    FLAMINGO_ORG_ID: org.orgId,
+  };
+}
+
+/** The app at a nested route, with everything it is made of. */
+async function expectApp(page: Page, url: string, version: string): Promise<void> {
+  const app = page.frameLocator("#flamingo-site");
+  await expect(page).toHaveURL(url);
+  await expect(app.getByRole("heading", { name: version })).toBeVisible();
+  await expect(app.locator("#route")).toHaveText("/items/42");
+  await expect(app.locator("#route")).toHaveCSS("color", "rgb(1, 2, 3)");
+  await expect(app.locator("#items")).toHaveText("0 items");
+  await expect(app.locator("#later")).toHaveText("Loaded later");
+  await expect(app.getByRole("img", { name: "Logo" })).toHaveJSProperty("naturalWidth", 20);
+  await expect(page).toHaveTitle(/Our items/);
+}
+
+/** Not in Playwright's `test-results/`, where Vite watches nothing. */
+const inTempDir = test.extend<{ root: string }>({
+  root: async ({}, use) => {
+    const root = await mkdtemp(join(tmpdir(), "flamingo-e2e-eject-"));
+    await use(root);
+    await rm(root, { recursive: true, force: true });
+  },
+});
+
+inTempDir("an ejected site uses npm packages, in flamingo dev and once deployed", async ({ page, flamingo, root }) => {
+  // `npm install` from the registry takes longer than the rest together, how much depends on the network.
+  test.setTimeout(120_000);
+  const org = await bootstrapOrg(flamingo.url, "Eject");
+  const dir = join(root, "items");
+  const env = cliEnv(org, root);
+  const git = async (...args: string[]) => (await run("git", args, { cwd: dir })).stdout;
+  const commit = async (message: string) => {
+    await git("add", "-A");
+    await git("-c", "user.name=E2E", "-c", "user.email=e2e@flamingo.test", "commit", "-m", message);
+  };
+
+  await test.step("init, then eject", async () => {
+    await runCli(["init", dir], env);
+    await write(dir, SITE);
+    await commit("In built-in React");
+    expect(JSON.parse(await runCli(["eject", dir], env))).toMatchObject({ ejected: true });
+    expect((await git("diff", "--name-only")).trim()).toBe("flamingo.jsonc");
+  });
+
+  await test.step("install its packages, and another one", async () => {
+    const packed = await run("npm", ["pack", "--json", "--pack-destination", root], { cwd: join(REPO_DIR, "packages/react/dist-package") });
+    const [{ filename }] = JSON.parse(packed.stdout) as [{ filename: string }];
+    // Not on npm before the release that this checkout becomes.
+    await edit(join(dir, "package.json"), (text) => text.replace(/npm:@semistrict\/flamingo-react@[^"]+/, `file:../${filename}`));
+    await run("npm", ["install", "--no-audit", "--no-fund", "zustand@^5.0.0"], { cwd: dir });
+    await edit(join(dir, "site/app.jsx"), (text) =>
+      text
+        .replace(`import logo`, `import { create } from "zustand";\nimport logo`)
+        .replace("export default", "const useClicks = create((set) => ({ clicks: 0, click: () => set((s) => ({ clicks: s.clicks + 1 })) }));\n\nexport default")
+        .replace("  const { path }", "  const { clicks, click } = useClicks();\n  const { path }")
+        .replace("        <Suspense>", "        <button onClick={click}>{clicks} clicks</button>\n        <Suspense>"),
+    );
+    // Whoever runs the tests may have a server of their own at Vite's usual port.
+    const port = String(await freePort());
+    await edit(join(dir, "flamingo.jsonc"), (text) => text.replaceAll("5173", port));
+  });
+
+  const app = page.frameLocator("#flamingo-site");
+  const wrong = problems(page);
+  const useStore = async () => {
+    await app.getByRole("button", { name: "0 clicks" }).click();
+    await expect(app.getByRole("button", { name: "1 clicks" })).toBeVisible();
+  };
+
+  await test.step("flamingo dev starts Vite, and shows a saved change", async () => {
+    const dev = await startDev(dir, env);
+    try {
+      const url = `${dev.siteUrl}items/42`;
+      await page.goto(url);
+      await expectApp(page, url, "Version one");
+      await useStore();
+      // Not reloaded, but changed in place.
+      await app.locator("body").evaluate((body) => body.setAttribute("data-same-page", ""));
+      await edit(join(dir, "site/app.jsx"), (text) => text.replace("Version one", "Version two"));
+      await expectApp(page, url, "Version two");
+      await expect(app.locator("body")).toHaveAttribute("data-same-page", "");
+      await page.reload();
+      await expectApp(page, url, "Version two");
+
+      await page.goto(`${dev.siteUrl}items`);
+      await expect(app.locator("#route")).toHaveText("/items");
+      await page.goto(`${dev.siteUrl}report`);
+      await expect(app.getByRole("heading")).toHaveText("Report on 0");
+      expect(wrong).toEqual([]);
+      await page.goto("about:blank");
+    } finally {
+      expect(await dev.stop()).toBe(0);
+    }
+  });
+
+  await test.step("flamingo deploy builds it, and a nested route survives a reload", async () => {
+    await commit("Ejected");
+    const { siteId } = JSON.parse(await runCli(["deploy", dir, "--create"], env)) as { siteId: string };
+    await signInToSite(page, org, siteId);
+    const url = siteUrl(org, siteId, "/items/42");
+    await page.goto(url);
+    await expectApp(page, url, "Version two");
+    await useStore();
+    await page.reload();
+    await expectApp(page, url, "Version two");
+
+    await page.goto(siteUrl(org, siteId, "/report"));
+    await expect(app.getByRole("heading")).toHaveText("Report on 0");
+    expect(wrong).toEqual([]);
+  });
+});

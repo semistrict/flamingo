@@ -23,7 +23,7 @@ const devCommand: CliCommand = {
   category: CATEGORY,
   summary: "Run a local SQLite Flamingo emulator serving your project directory directly with multi-user testing and optional HMR proxy",
   description:
-    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves site.dir straight from disk, compiling an app.jsx or app.tsx in memory (or proxies --upstream http://localhost:5173 for HMR), and loads flamingo.rules / flamingo.jsonc / apis/* in-process. Saving a file of the site reloads the pages that are open, and saving rules or APIs loads them again. What does not compile is listed here and on the page, with its file and line. `flamingo dev preview` takes a screenshot of a page with the Chrome on this machine. The emulator cannot run code: stored bindings, schedules and code_execute need a deployed site. When the page looks right, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
+    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves site.dir straight from disk, compiling an app.jsx or app.tsx in memory (or proxies --upstream http://localhost:5173 for HMR, a server that dev.command in flamingo.jsonc can start), and loads flamingo.rules / flamingo.jsonc / apis/* in-process. Saving a file of the site reloads the pages that are open, and saving rules or APIs loads them again. What does not compile is listed here and on the page, with its file and line. `flamingo dev preview` takes a screenshot of a page with the Chrome on this machine. The emulator cannot run code: stored bindings, schedules and code_execute need a deployed site. When the page looks right, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     port: { type: "string", valueName: "port", description: "Port to listen on (default: 8787; use 0 for any free port)" },
@@ -63,7 +63,7 @@ const devCommand: CliCommand = {
     const made = await writeEditorTypes(targetDir, (await readProjectManifestOnly(targetDir))?.manifest);
     for (const path of made) ctx.io.stderr(`Made ${path}, for your editor to know React's types. Commit it.`);
 
-    const { emulator, siteDir: localSiteDir } = await startProjectEmulator({
+    const { emulator, siteDir: localSiteDir, failed, close } = await startProjectEmulator({
       io: ctx.io,
       projectDir: targetDir,
       siteDir: siteDirOverride,
@@ -138,13 +138,14 @@ const devCommand: CliCommand = {
       ctx.io.stderr("  Screenshot: npx @semistrict/flamingo dev preview --out page.png (from the project directory)");
       ctx.io.stderr("Press Ctrl+C to stop.\n");
 
-      await new Promise<void>((resolveWait) => {
+      const stopped = new Promise<void>((resolveWait) => {
         if (signal.aborted) resolveWait();
         else signal.addEventListener("abort", () => resolveWait(), { once: true });
       });
+      await Promise.race([stopped, failed]);
     } finally {
       dispose();
-      await emulator.close();
+      await close();
     }
   },
 };

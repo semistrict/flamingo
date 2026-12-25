@@ -106,12 +106,14 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 - **`project.ts` & `project/`:** Git-backed `flamingo.jsonc` site project engine behind the thin `project.ts` barrel:
   - `project/types.ts`, `project/load.ts`, `project/build.ts`, `project/validate.ts`, `project/init.ts`, `project/seed.ts`
   - `project/templates.ts`: what `init --template` starts from: `packages/cli/starters/*` and each `templates/*` with a `flamingo.jsonc`, shipped in the npm package
-  - `project/local-emulator.ts`: the project served locally, for `dev` and `dev preview`
+  - `project/local-emulator.ts`: the project served locally, for `dev` and `dev preview`; `project/dev-server.ts` runs its `dev.command`
+  - `project/edit-jsonc.ts`: changes to `flamingo.jsonc` that keep its comments
+- **`eject/`:** What `eject` checks (`checks.ts`), decides (`plan.ts`) and writes (`files.ts`, `tsconfig.ts`)
 - **`commands/server-commands.ts` & `commands/discovery.ts`:** Auto-generates CLI subcommands from `FLAMINGO_COMMANDS` and live `/v1/commands` discovery schemas.
 - **`auth/`:** Serialized credential storage (`credential-store.ts`), token refresh (`credentials.ts`), OAuth 2.1 + temporary workspace login (`login.ts`, `oauth-provider.ts`), device login (`device-login.ts`).
 - **`commands/workflows/`:** Rich local & composite CLI workflows that extend or override raw server tools:
   - `login.ts` (`login`) & `setup.ts` (`logout`, `auth scopes`, `use`, `status`)
-  - `git.ts` (`git-credential`, `clone`), `deploy.ts` (`deploy`; its steps are in `src/deploy/`: pushing the source, whether a build is needed, uploading it), `project.ts` (`init`, `seed`), `dev.ts` (`dev` local SQLite emulator), & `dev-preview.ts` (`dev preview` screenshots with the machine's own Chrome)
+  - `git.ts` (`git-credential`, `clone`), `deploy.ts` (`deploy`; its steps are in `src/deploy/`: pushing the source, whether a build is needed, uploading it), `project.ts` (`init`, `seed`), `eject.ts` (`eject`), `dev.ts` (`dev` local SQLite emulator), & `dev-preview.ts` (`dev preview` screenshots with the machine's own Chrome)
   - `site.ts` (`site create/rename/set-slug/checkpoint/rollback/audit/delete/check`) & `open.ts` (`open`), `doctor.ts` (`doctor`)
   - `cli-meta.ts` & `complete.ts` (`search`, `schema`, and shell completion generation)
   - `docs.ts` (`docs`, `docs search`, `skill` — offline embedded guides from `src/docs/embedded.json`)

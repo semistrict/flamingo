@@ -59,11 +59,11 @@ async function startTemporary(ctx: CliContext, options: ProjectOptions): Promise
     if (existsSync(options.dataDir)) {
       await cp(options.dataDir, dataDir, { recursive: true, mode: constants.COPYFILE_FICLONE });
     }
-    const { emulator } = await startProjectEmulator({
+    const { emulator, close: closeEmulator } = await startProjectEmulator({
       io: ctx.io, projectDir, siteDir, upstream, build, dataDir, port: 0, watch: false,
     });
     const close = async () => {
-      await emulator.close();
+      await closeEmulator();
       await removeData();
     };
     try {

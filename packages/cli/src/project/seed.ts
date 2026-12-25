@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import {
   FlamingoError,
   MAX_BATCH_OPS,
@@ -5,7 +6,7 @@ import {
   type ProjectSeedDocument,
 } from "@flamingo/protocol";
 import type { FlamingoConnection } from "../connection.ts";
-import { loadProject, loadSeedDocuments } from "./load.ts";
+import { findSeedFile, loadSeedDocuments } from "./load.ts";
 
 export interface SeedProjectOptions {
   dryRun?: boolean;
@@ -29,12 +30,12 @@ export async function seedProject(
   dir: string,
   options: SeedProjectOptions = {},
 ): Promise<SeedProjectResult> {
-  const project = await loadProject(dir);
-  const seedPath = options.seedPath ?? project.seedPath;
+  const projectDir = resolve(dir);
+  const seedPath = options.seedPath ?? (await findSeedFile(projectDir));
   if (!seedPath) {
     throw new FlamingoError(
       "NOT_FOUND",
-      `No seed file (seed.jsonc / seed.json) was found in '${project.dir}'.`,
+      `No seed file (seed.jsonc / seed.json) was found in '${projectDir}'.`,
       { hint: "Create seed.jsonc (or set \"seed\" in flamingo.jsonc) before running `flamingo seed` or `flamingo deploy --seed`." },
     );
   }
@@ -80,7 +81,7 @@ export async function seedProject(
   }
 
   return {
-    projectDir: project.dir,
+    projectDir,
     siteId,
     seedPath,
     dryRun,

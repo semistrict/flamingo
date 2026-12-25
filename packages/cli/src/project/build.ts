@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import {
@@ -7,6 +6,7 @@ import {
   SiteProjectManifestSchema,
   type SiteProjectManifest,
 } from "@flamingo/protocol";
+import { lastLines, missingPackagesHint, spawnProjectCommand } from "./command.ts";
 import { findManifestPath } from "./load.ts";
 
 /** Read and parse `flamingo.jsonc` without requiring `site.dir` to exist on disk yet. */
@@ -40,26 +40,15 @@ export async function runProjectSiteBuild(
     onOutput?: (line: string) => void;
   } = {},
 ): Promise<void> {
-  const cwd = resolve(projectDir);
   await new Promise<void>((resolvePromise, rejectPromise) => {
-    const child = spawn(command, {
-      cwd,
-      shell: true,
-      env: { ...process.env, ...options.env },
-      stdio: ["ignore", "pipe", "pipe"],
+    const output: string[] = [];
+    const child = spawnProjectCommand(projectDir, command, {
+      env: options.env,
+      onLine(line) {
+        output.push(line);
+        options.onOutput?.(line);
+      },
     });
-    let combined = "";
-    const handleChunk = (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
-      combined += text;
-      if (options.onOutput) {
-        for (const line of text.split(/\r?\n/)) {
-          if (line) options.onOutput(line);
-        }
-      }
-    };
-    child.stdout?.on("data", handleChunk);
-    child.stderr?.on("data", handleChunk);
     child.once("error", (err) => {
       rejectPromise(
         new FlamingoError("INTERNAL_ERROR", `Failed to run site.build command '${command}': ${err.message}`),
@@ -68,19 +57,18 @@ export async function runProjectSiteBuild(
     child.once("close", (code) => {
       if (code === 0) {
         resolvePromise();
-      } else {
-        const tail = combined.trim().split(/\r?\n/).slice(-20).join("\n");
-        rejectPromise(
-          new FlamingoError(
-            "INTERNAL_ERROR",
-            `site.build command '${command}' exited with code ${code ?? "unknown"}.${tail ? `\n${tail}` : ""}`,
-            {
-              details: { command, exitCode: code },
-              hint: "Fix the frontend build error or pass --no-build to skip running site.build.",
-            },
-          ),
-        );
+        return;
       }
+      rejectPromise(
+        new FlamingoError(
+          "INTERNAL_ERROR",
+          `site.build command '${command}' exited with code ${code ?? "unknown"}.${lastLines(output)}`,
+          {
+            details: { command, exitCode: code },
+            hint: missingPackagesHint(projectDir) ?? "Fix the frontend build error or pass --no-build to skip running site.build.",
+          },
+        ),
+      );
     });
   });
 }

@@ -17,6 +17,24 @@ to install and no build. Save the file, and `dev` reloads the page.
 `npx @semistrict/flamingo init --list-templates` lists what else a project can start from.
 `npx @semistrict/flamingo status` says when a newer version of the CLI is out.
 
+## Using npm packages: eject
+
+A site in built-in React can import `react`, `react-dom`, `flamingo/react` and its own files.
+When you need an npm package, run this once in the project:
+
+```sh
+npx @semistrict/flamingo eject
+npm install
+npx @semistrict/flamingo dev
+```
+
+`eject` gives the project a `package.json`, a Vite build and an `index.html` of its own.
+Your code stays as it is, and `dev` and `deploy` stay the commands.
+There is no command to go back, so commit first: `eject` refuses to run with uncommitted changes.
+`eject --dry-run` lists the files it would write.
+
+## Signing in
+
 `login` always requires an explicit server base URL (`--server <url>`, positional `<url>`, or `FLAMINGO_URL`) and saves it to your user config so subsequent commands use it automatically.
 
 The CLI discovers commands, flags, and help from the selected Flamingo server on each invocation.

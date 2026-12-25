@@ -218,6 +218,8 @@ modules, so a page loads no Markdown parser for them; text that comes from the d
 
 ## In an app with a build of its own
 
+`npx @semistrict/flamingo eject` sets this up for a site served by Flamingo. By hand:
+
 ```sh
 npm install flamingo@npm:@semistrict/flamingo-react react react-dom
 ```

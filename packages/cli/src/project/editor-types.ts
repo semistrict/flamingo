@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { reactRuntimeDir } from "@flamingo/emulator";
 import { findSiteAppEntry } from "@flamingo/core";
@@ -7,6 +7,9 @@ import { fileExists } from "./load.ts";
 
 /** Where a project has the types of built-in React: beside its files, and never in Git. */
 export const EDITOR_DIR = ".flamingo";
+
+/** What a TypeScript project's own `tsconfig.json` extends. */
+export const EDITOR_TSCONFIG = `./${EDITOR_DIR}/tsconfig.json`;
 
 /** Files a module imports as their URL (`ASSETS` in the compiler's `imports.rs`). */
 export const ASSET_EXTENSIONS = (
@@ -58,25 +61,39 @@ export async function writeEditorTypes(projectDir: string, manifest: SiteProject
 
   const own = join(root, "tsconfig.json");
   if ((await fileExists(own)) || !(await hasTypeScript(root, siteDir, manifest?.site?.ignore))) return [];
-  await writeFile(own, `{ "extends": "./${EDITOR_DIR}/tsconfig.json" }\n`);
+  await writeFile(own, `{ "extends": "${EDITOR_TSCONFIG}" }\n`);
   return ["tsconfig.json"];
 }
 
+/**
+ * Take back `.flamingo/` from a project that has the types in its own packages. Whatever else is in
+ * the directory stays.
+ */
+export async function removeEditorTypes(projectDir: string): Promise<void> {
+  const editorDir = join(resolve(projectDir), EDITOR_DIR);
+  for (const name of [".gitignore", "tsconfig.json", "types"]) await rm(join(editorDir, name), { recursive: true, force: true });
+  await rmdir(editorDir).catch(() => {});
+}
+
 /** Compiles as the server does: each module by itself, imports named by their files. */
+export const COMPILER_OPTIONS = {
+  target: "es2023",
+  lib: ["es2023", "dom", "dom.iterable"],
+  module: "esnext",
+  moduleResolution: "bundler",
+  jsx: "react-jsx",
+  strict: true,
+  noEmit: true,
+  allowJs: true,
+  allowImportingTsExtensions: true,
+  isolatedModules: true,
+  skipLibCheck: true,
+};
+
 function tsconfig(site: string) {
   return {
     compilerOptions: {
-      target: "es2023",
-      lib: ["es2023", "dom", "dom.iterable"],
-      module: "esnext",
-      moduleResolution: "bundler",
-      jsx: "react-jsx",
-      strict: true,
-      noEmit: true,
-      allowJs: true,
-      allowImportingTsExtensions: true,
-      isolatedModules: true,
-      skipLibCheck: true,
+      ...COMPILER_OPTIONS,
       types: [],
       paths: Object.fromEntries(Object.entries(PACKAGE_TYPES).map(([name, file]) => [name, [`./types/${file}`]])),
     },

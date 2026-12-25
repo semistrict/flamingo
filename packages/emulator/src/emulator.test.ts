@@ -276,6 +276,25 @@ match /secrets/{secretId} {
         res.end(`import { createSiteClient } from "/__flamingo/client.js";\nimport { hi } from "/src/helper.js";\nconsole.log(createSiteClient, hi);`);
         return;
       }
+      if (req.url === "/tasks") {
+        res.end(`${req.headers["sec-fetch-dest"]}, ${req.headers.accept}`);
+        return;
+      }
+      if (req.url === "/logo.svg?import") {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(`export default "/logo.svg"`);
+        return;
+      }
+      if (req.url === "/app.css") {
+        res.setHeader("Content-Type", "text/css");
+        res.end(`@font-face { src: url("/fonts/own.woff2") } a { background: url(/bg.png), url(//cdn.test/x.png), url("/fonts/s/inter/v1/a.woff2") }`);
+        return;
+      }
+      if (req.url === "/app.css?import") {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(`const __vite__css = "a { background: url(\\"/bg.png\\") }"`);
+        return;
+      }
       res.statusCode = 404;
       res.end("not found");
     });
@@ -310,12 +329,25 @@ match /secrets/{secretId} {
       expect(html).toContain(`src="${sandboxBase}/src/main.js"`);
       expect(html).toContain("flamingo-theme");
 
-      // Proxied JS rewrites `/src/helper.js` into sandboxBase while keeping `/__flamingo/client.js` untouched.
-      const jsRes = await fetch(`${emu.url}${sandboxBase}/src/main.js`);
-      expect(jsRes.status).toBe(200);
-      const js = await jsRes.text();
-      expect(js).toContain(`from "/__flamingo/client.js"`);
-      expect(js).toContain(`from "${sandboxBase}/src/helper.js"`);
+      // Imports of root paths, also computed ones, are found through an import map before any module.
+      const importMap = /<script type="importmap">(.*?)<\/script>/.exec(html)!;
+      expect(importMap.index).toBeLessThan(html.indexOf('type="module"'));
+      expect(JSON.parse(importMap[1]!)).toEqual({
+        imports: { "/": `${sandboxBase}/`, "/__flamingo/": "/__flamingo/", "/npm/": "/npm/", "/sandbox/": "/sandbox/" },
+      });
+
+      // Files that modules and stylesheets name by root path are the dev server's, but for Flamingo's own.
+      const load = async (path: string) => (await fetch(`${emu.url}${sandboxBase}${path}`)).text();
+      expect(await load("/src/main.js")).toContain(`from "/src/helper.js"`);
+      expect(await load("/logo.svg?import")).toBe(`export default "${sandboxBase}/logo.svg"`);
+      expect(await load("/app.css?import")).toBe(`const __vite__css = "a { background: url(\\"${sandboxBase}/bg.png\\") }"`);
+      expect(await load("/app.css")).toBe(
+        `@font-face { src: url("${sandboxBase}/fonts/own.woff2") } a { background: url(${sandboxBase}/bg.png), url(//cdn.test/x.png), url("/fonts/s/inter/v1/a.woff2") }`,
+      );
+
+      // What the browser wants at an address decides what a dev server sends.
+      const page = await fetch(`${emu.url}${sandboxBase}/tasks`, { headers: { Accept: "text/html", "Sec-Fetch-Dest": "iframe" } });
+      expect(await page.text()).toBe("iframe, text/html");
 
       // HMR WebSocket upgrade proxies cleanly through the emulator to the upstream server.
       const ws = new NodeWs(`ws://127.0.0.1:${emu.port}${sandboxBase}/`);
