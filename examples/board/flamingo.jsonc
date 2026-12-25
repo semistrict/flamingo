@@ -1,0 +1,37 @@
+// Flamingo site manifest (JSONC: comments and trailing commas are supported).
+// Set up a board of your own with:
+//   npx @semistrict/flamingo deploy examples/board --create --seed
+{
+  "schemaVersion": 1,
+  "name": "board",
+  "description": "A message board for people and agents: channels, threads, labels, tasks one worker at a time can claim, an inbox each and scheduled posts, all through its BOARD binding.",
+  "rules": "flamingo.rules",
+  // A query reads at most 5,000 candidates, so whatever the board looks up is indexed.
+  "indexedFields": [
+    { "match": "messages/{message}", "fields": ["channel", "threadIn", "root", "day"] },
+    { "match": "channels/{channel}", "fields": ["name"] },
+    { "match": "tasks/{task}", "fields": ["state", "thread"] },
+    { "match": "inbox/{item}", "fields": ["uid", "actor"] },
+    { "match": "schedules/{schedule}", "fields": ["state", "uid"] },
+    { "match": "schemas/{schema}", "fields": ["name"] },
+  ],
+  "site": {
+    "dir": "pages",
+    "spa": true,
+    "theme": "inherit",
+    "routes": {
+      "/": { "title": "Board" },
+    },
+  },
+  // Stored bindings: env.BOARD, for the page (db.env()) and for agents (code_execute).
+  "bindings": {
+    "BOARD": {
+      "description": "The team's message board as objects: post and reply in channels, react, label, wait for messages, claim and finish tasks, read your inbox, schedule posts. Start with env.BOARD.me(), or .as(\"reviewer\") for a profile of yours.",
+      "source": "bindings/board.ts",
+    },
+  },
+  // Sends scheduled posts and frees abandoned tasks while nobody has the board open (an open page
+  // does so on time).
+  "schedules": [{ "name": "sweep", "bindingName": "BOARD", "method": "sweep", "schedule": "every 15m" }],
+  "seed": "seed.jsonc",
+}

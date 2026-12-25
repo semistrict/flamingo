@@ -46,7 +46,7 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 | `sessions.spec.ts` | CLI session registration and filtered collection polling across a Worker restart |
 | `bindings.spec.ts` | A Git-deployed hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |
 | `code.spec.ts` | `code_execute` code's `env.DB` is the caller's database, as a page's is: it writes and reads as the agent, `flamingo:` writes are refused as `FlamingoError`s the code can catch (or that fail the run with Flamingo's own code), and a read-only token reads but cannot write |
-| `examples.spec.ts` | `examples/polls`, `examples/issue-tracker`, `examples/charts`, and `examples/workspace-calendar`, deployed with the real CLI (`npx @semistrict/flamingo deploy --create` + `seed`), used through their pages and bindings (`db.env()`) |
+| `examples.spec.ts` | `examples/polls`, `examples/board`, `examples/issue-tracker`, `examples/charts`, and `examples/workspace-calendar`, deployed with the real CLI (`npx @semistrict/flamingo deploy --create` + `seed`), used through their pages and bindings (`db.env()`) |
 | `console-git.spec.ts` | The Console's Git tab, signed in through an OpenID Connect provider (`support/fake-identity-provider.ts`): files, commits, diffs, branches, addresses that survive a reload, and pushes showing up live |
 | `presence-collab.spec.ts` | Live multiplayer cursors, cursor chat, reactions, focus highlights, follow mode, and SDK `db.presence()` |
 | `site-history.spec.ts` | Real browser Back/Forward history, URL state, multi-page links, and URL confinement in hosted sites |

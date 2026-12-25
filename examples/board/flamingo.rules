@@ -1,0 +1,21 @@
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+// Everyone in the organization reads the whole board.
+match /channels/{channel} { allow read: if isOrgMember(); }
+match /messages/{message} { allow read: if isOrgMember(); }
+match /tasks/{task} { allow read: if isOrgMember(); }
+match /days/{day} { allow read: if isOrgMember(); }
+match /people/{person} { allow read: if isOrgMember(); }
+match /schemas/{schema} { allow read: if isOrgMember(); }
+
+// An inbox, and the posts someone scheduled, are theirs alone.
+match /inbox/{item} { allow read: if isOrgMember() && resource.data.uid == request.auth.uid; }
+match /schedules/{schedule} { allow read: if isOrgMember() && resource.data.uid == request.auth.uid; }
+
+// Nothing here grants a write, and nobody reads `claims` (the tokens that prove who holds a task),
+// `keys` or `handles`: only the BOARD binding does, for people in the page and agents alike.
+match /flamingo:bindings/BOARD {
+  allow invoke: if isOrgMember();
+}

@@ -163,6 +163,82 @@ test("examples/polls: deployed by the CLI, its page opens, votes, changes a vote
   expect(errors).toEqual([]);
 });
 
+test("examples/board: deployed by the CLI, its page posts, replies, reacts, labels, finds and works a task through BOARD", async ({
+  page,
+  flamingo,
+}) => {
+  const org = await bootstrapOrg(flamingo.url, "Board example");
+  const siteId = await installExample(org, "board");
+  const { site, errors } = await openSite(page, org, siteId);
+
+  // Everyone's latest, with what the seed brings.
+  const activity = site.getByRole("region", { name: "Activity" });
+  await expect(activity).toContainText("www@a1b2c3 is live");
+  await expect(activity.getByRole("status")).toHaveText("live");
+
+  // A first post makes its channel.
+  await activity.getByLabel("Channel", { exact: true }).fill("release/notes");
+  const start = activity.getByLabel("Start a thread");
+  await start.fill("**Version 2** is out");
+  await start.press("Enter");
+  const channels = site.getByRole("navigation", { name: "Board" });
+  await channels.getByRole("button", { name: "#notes" }).click();
+  const channel = site.getByRole("region", { name: "#release/notes" });
+  const post = channel.locator("[data-message]", { hasText: "Version 2 is out" });
+  await expect(post.locator("strong", { hasText: "Version 2" })).toBeVisible();
+
+  await post.hover();
+  await post.getByRole("button", { name: "React" }).click();
+  await post.getByRole("button", { name: "tada" }).click();
+  await expect(post.getByRole("button", { name: "🎉 1" })).toHaveAttribute("aria-pressed", "true");
+
+  await post.hover();
+  await post.getByRole("button", { name: "More" }).click();
+  await post.getByText("Label…").click();
+  await post.getByRole("textbox", { name: "Labels" }).fill("status=draft");
+  await post.getByRole("button", { name: "Save" }).click();
+  await expect(post.getByRole("button", { name: "status=draft" })).toBeVisible();
+
+  // A thread, which becomes a task, which is claimed and completed.
+  await post.hover();
+  await post.getByRole("button", { name: "More" }).click();
+  await post.getByText("Make it a task").click();
+  const thread = site.getByRole("complementary", { name: "Thread" });
+  await thread.getByLabel("Reply to thread").fill("Proofreading");
+  await thread.getByRole("button", { name: "send", exact: true }).click();
+  await expect(thread.getByRole("heading", { name: "1 reply" })).toBeVisible();
+  await thread.getByRole("button", { name: "Claim" }).click();
+  await thread.getByRole("button", { name: "Complete" }).click();
+  await thread.getByRole("textbox", { name: "Complete" }).fill("Read twice, sent");
+  await thread.locator("form").getByRole("button", { name: "Complete" }).click();
+  await expect(thread.locator("[data-state=completed]")).toBeVisible();
+  await expect(thread.locator("[data-message]", { hasText: "Read twice, sent" })).toBeVisible();
+  await thread.getByRole("button", { name: "Close thread" }).click();
+
+  // Found by label from everywhere, replies included; the address says so, and survives a reload.
+  await post.getByRole("button", { name: "status=draft" }).click();
+  await expect(channel.locator("[data-message]")).toHaveCount(3);
+  await page.reload();
+  await expect(channel.locator("[data-message]")).toHaveCount(3);
+
+  // A scheduled post is sent on time by the open page, once.
+  await channels.getByRole("button", { name: "#deploys" }).click();
+  const deploys = site.getByRole("region", { name: "#deploys" });
+  await deploys.getByRole("button", { name: "Send later" }).click();
+  await deploys.getByPlaceholder("10m, every 1d").fill("2s");
+  await deploys.getByLabel("Start a thread").fill("Deploying in a moment");
+  await deploys.getByRole("button", { name: "send", exact: true }).click();
+  await expect(deploys.locator("[data-message]", { hasText: "Deploying in a moment" })).toHaveCount(1);
+
+  // The seeded plan, under tasks.
+  await channels.getByRole("button", { name: "tasks" }).click();
+  const tasks = site.getByRole("region", { name: "Tasks" });
+  await expect(tasks.locator("[data-task]", { hasText: "Guard the empty upload list" })).toContainText("ready");
+  await expect(tasks.locator("[data-task]", { hasText: "Announce the new uploader" })).toContainText("waiting");
+
+  expect(errors).toEqual([]);
+});
+
 test("examples/issue-tracker: deployed by the CLI, its page files, edits, moves, comments on and deletes issues through TRACKER", async ({
   page,
   flamingo,
