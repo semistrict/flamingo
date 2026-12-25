@@ -1,7 +1,8 @@
 import { useSortable } from "@dnd-kit/react/sortable";
 import { GripVertical } from "lucide-react";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { classNames } from "../class-names.ts";
+import { overItemOf } from "./collision.ts";
 
 export interface SortableItemProps {
   id: string;
@@ -30,7 +31,8 @@ function FixedItem({ className, children }: ItemProps) {
 }
 
 function MovableItem({ id, index, column, className, children }: ItemProps) {
-  const { ref, handleRef, isDragSource } = useSortable({ id, index, group: column, type: "item", accept: "item" });
+  const collisionDetector = useMemo(() => overItemOf(column), [column]);
+  const { ref, handleRef, isDragSource } = useSortable({ id, index, group: column, type: "item", accept: "item", collisionDetector });
   return (
     <li ref={ref} className={classNames("fl-sortable-item", className)} data-dragging={isDragSource || undefined}>
       <button ref={handleRef} type="button" className="fl-sortable-handle" aria-label="Move">

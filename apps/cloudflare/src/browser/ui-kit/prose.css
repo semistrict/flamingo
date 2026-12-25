@@ -14,12 +14,12 @@
 }
 
 .fl-prose > *,
-.fl-prose :is(div, details):not([class^="fl-"]) > * {
+.fl-prose :is(div:not([class]), details) > * {
   margin-block: 0;
 }
 
 .fl-prose > * + *,
-.fl-prose :is(div, details):not([class^="fl-"]) > * + * {
+.fl-prose :is(div:not([class]), details) > * + * {
   margin-top: 0.75em;
 }
 

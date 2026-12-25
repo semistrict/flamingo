@@ -327,6 +327,9 @@ importers:
       '@dnd-kit/abstract':
         specifier: 0.5.4
         version: 0.5.4
+      '@dnd-kit/collision':
+        specifier: 0.5.4
+        version: 0.5.4
       '@dnd-kit/dom':
         specifier: 0.5.4
         version: 0.5.4

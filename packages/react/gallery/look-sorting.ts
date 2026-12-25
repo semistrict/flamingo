@@ -45,7 +45,9 @@ export async function sortByMouseAndKeyboard({ page, frame }: Opened, report: Re
   const below = await middleOf(card(frame, "Measure"));
   await drag(card(frame, "Sand").getByText("Sand the boards"), { x: below.x, y: below.y + 60 });
   await expectText(page, moved, "Sand Measure - done", "dragging to the end of another column", report);
-  await drag(card(frame, "Buy").getByRole("button", { name: "Open" }), await middleOf(column(frame, "Doing")));
+  // The pointer decides: the card itself is still half over the column that it comes from.
+  const [open, doing] = [card(frame, "Buy").getByRole("button", { name: "Open" }), (await column(frame, "Doing").boundingBox())!];
+  await drag(open, { x: doing.x + 30, y: (await middleOf(open)).y });
   await expectText(page, moved, "Buy - - doing", "dragging by a button into an empty column", report);
   await expectText(page, frame.getByTestId("opened"), "0", "a drag by a button", report);
   await card(frame, "Buy").getByRole("button", { name: "Open" }).click();
