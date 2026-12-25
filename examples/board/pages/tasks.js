@@ -51,7 +51,7 @@ export function TaskCard({ id }) {
   const { db, board, me, claims } = useBoard();
   const now = useNow();
   const [asking, setAsking] = useState(null);
-  const { records } = useLive(() => [db.collection("tasks").live({ where: { thread: { $eq: id } }, limit: 1 })], [db, id]);
+  const { records } = useLive(() => [db.collection("tasks").live({ where: { id }, limit: 1 })], [db, id]);
   const task = records[0];
   if (!task) return null;
   const { state, claimedBy, assignee, blocked, createdBy, leaseUntil, needs } = task.data;

@@ -93,6 +93,43 @@ describe("watch: bindings push changes to their callers instead of being polled"
     other.close();
   });
 
+  it("lets the objects a binding returns keep callbacks too, however they are reached", async () => {
+    const t = await setup("watch-objects");
+    await deployTestConfigDo(t.dbStub, t.owner, {
+      bindings: {
+        ROOMS: {
+          description: "Rooms that tell whoever listens.",
+          source: `import { RpcTarget } from "cloudflare:workers";
+          class Listeners extends RpcTarget {
+            #calls = [];
+            add(call) { this.#calls.push(call); return () => { this.#calls = this.#calls.filter((other) => other !== call); }; }
+            async tell(text) { await Promise.all(this.#calls.map((call) => call(text))); return this.#calls.length; }
+          }
+          class Room extends RpcTarget {
+            #listeners = new Listeners();
+            get listeners() { return this.#listeners; }
+            async nested() { return { listeners: [this.#listeners] }; }
+          }
+          export default class Rooms {
+            #room = new Room();
+            room() { return this.#room; }
+          }`,
+        },
+      },
+    });
+    const page = await pageEnv<{ ROOMS: any }>(t.owner, t.databaseId);
+    const heard: string[] = [];
+    const room = await page.ROOMS.room();
+    const stop = await room.listeners.add((text: string) => void heard.push(`a: ${text}`));
+    const { listeners } = await room.nested();
+    await listeners[0].add((text: string) => void heard.push(`b: ${text}`));
+    expect(await room.listeners.tell("hi")).toBe(2);
+    await stop();
+    expect(await room.listeners.tell("bye")).toBe(1);
+    expect(heard.sort()).toEqual(["a: hi", "b: bye", "b: hi"]);
+    page.close();
+  });
+
   it("trusts a socket as a binding's only when the code runner opens it as one", async () => {
     const t = await tallyDatabase("watch-trust");
     await t.dbStub.createRecord(t.owner, "votes", { n: 1 }, { id: "a" });

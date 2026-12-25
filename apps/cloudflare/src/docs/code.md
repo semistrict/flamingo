@@ -165,7 +165,7 @@ await env.TALLY.follow((total) => render(total));   // now, and after every chan
 ```
 
 - `onChange` gets a `snapshot` (the records matching now), then each change in order (`create`, `update` with its `previous`, `delete`, `enter`, `leave`), one at a time: the next waits until the previous `onChange` settled. When the engine can't catch up, or the connection to it drops for good, the watch starts over with a fresh `snapshot`, or ends with an `error` event.
-- A watch lasts until its `close()`, or until the binding instance stops: when the page goes away or the client's `env.close()` (a connection's instance), or when the run ends (`code_execute`). Callbacks a caller passes to a binding's own methods stay usable for as long as the instance does: there is nothing to dispose. A method of an object the binding returned (an `RpcTarget`) gets a callback for that one call only: keep `callback.dup()` to call it later, as `examples/board` does in `Channel.tail`.
+- A watch lasts until its `close()`, or until the binding instance stops: when the page goes away or the client's `env.close()` (a connection's instance), or when the run ends (`code_execute`). Callbacks a caller passes stay usable for as long as the instance does, whether a method of the binding or of an object it returned (an `RpcTarget`) got them: there is nothing to dispose.
 - Pass on what the caller may see, not the raw records: the binding decides, as for everything else. `examples/polls` pushes each viewer their own poll list, never a ballot.
 
 ## Triggers: Calls Because of Documents

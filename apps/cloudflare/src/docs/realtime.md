@@ -35,6 +35,14 @@ openTasks.close();
 - When more matching records exist than `limit`, the initial `snapshot` returns the first `limit` records and sets **`truncated: true`** (`state.truncated` on `.live()` / `liveTree()`, `meta?.truncated` in `onSnapshot(records, seq, meta)`, and `truncated` on the WebSocket `snapshot` frame).
 - When `truncated` is `true`, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })` or `records_query` until `nextCursor === null`. Paginated queries accept `1..100` records per page (default `25`).
 
+### Following One Document
+
+Filter by `id`: the document is found by its key, however large the collection is, and the query is empty while it does not exist.
+
+```ts
+const task = db.collection("tasks").live({ where: { id: taskId }, limit: 1 });
+```
+
 ### Low-Level Event Stream (`subscribe`)
 
 If you want raw 5-event callbacks without a materialized store:

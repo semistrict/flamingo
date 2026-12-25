@@ -16,7 +16,7 @@
   // Whatever else is looked up by its value.
   "indexedFields": [
     { "match": "channels/{channel}", "fields": ["name"] },
-    { "match": "tasks/{task}", "fields": ["state", "thread"] },
+    { "match": "tasks/{task}", "fields": ["state"] },
     { "match": "inbox/{item}", "fields": ["uid", "actor"] },
     { "match": "schedules/{schedule}", "fields": ["state", "uid"] },
     { "match": "schemas/{schema}", "fields": ["name"] },

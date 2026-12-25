@@ -76,6 +76,7 @@ globalThis.fetch = (input, init) => {
  *   then, rather than holding every call made all day (`ownCall`).
  * - Stubs a binding's method receives (a caller's callback, objects passed back) would be
  *   released when the call returns: the run takes copies, so the binding may keep them (`adopt`).
+ *   So it is for the methods of the objects a binding returns, which callers get lent (`lend`).
  */
 
 /** Each face's stub, to pass the stub itself back over RPC (a proxy does not serialize). */
@@ -180,6 +181,77 @@ function stubs(value, copies = new Map()) {
   return copyTree(value, copies, stubs);
 }
 
+/** What stands in for each object a binding returned, and the class of the stand-ins of each class. */
+const lentTargets = new WeakMap();
+const lentClasses = new WeakMap();
+
+/**
+ * A result of a binding's method, for its caller: faces back to their stubs, and each object with
+ * methods (`RpcTarget`) or function of the binding's own behind a stand-in, whose calls keep what
+ * they receive as the binding's own methods do.
+ */
+function lend(value, copies = new Map()) {
+  const stub = stubOfFace.get(value);
+  if (stub) return stub;
+  if (isRpc(value)) return value;
+  const isFunction = typeof value === "function";
+  if (!isFunction && !(value instanceof RpcTarget)) return copyTree(value, copies, lend);
+  let lent = lentTargets.get(value);
+  if (!lent) {
+    lent = isFunction ? async (...args) => lend(await value(...adopt(args))) : new (lentClass(Object.getPrototypeOf(value)))(value);
+    lentTargets.set(value, lent);
+    // Handed back by a caller, or returned again, it is itself.
+    lentTargets.set(lent, lent);
+  }
+  return lent;
+}
+
+/** A class of stand-ins with the members RPC reaches of an object: its prototypes' methods and getters. */
+function lentClass(proto) {
+  let Lent = lentClasses.get(proto);
+  if (Lent) return Lent;
+  Lent = class extends RpcTarget {
+    #target;
+    constructor(target) {
+      super();
+      this.#target = target;
+    }
+    static targetOf(lent) {
+      return lent.#target;
+    }
+  };
+  const { targetOf } = Lent;
+  delete Lent.targetOf;
+  for (let from = proto; from && from !== RpcTarget.prototype && from !== Object.prototype; from = Object.getPrototypeOf(from)) {
+    for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(from))) {
+      if (name === "constructor" || Object.hasOwn(Lent.prototype, name)) continue;
+      if (typeof descriptor.value === "function") {
+        Object.defineProperty(Lent.prototype, name, {
+          async value(...args) {
+            return lend(await targetOf(this)[name](...adopt(args)));
+          },
+        });
+      } else if (descriptor.get) {
+        Object.defineProperty(Lent.prototype, name, {
+          get() {
+            const value = targetOf(this)[name];
+            return typeof value?.then === "function" && !isRpc(value) ? value.then((settled) => lend(settled)) : lend(value);
+          },
+        });
+      }
+    }
+  }
+  if (typeof proto[Symbol.dispose] === "function") {
+    Object.defineProperty(Lent.prototype, Symbol.dispose, {
+      value() {
+        targetOf(this)[Symbol.dispose]();
+      },
+    });
+  }
+  lentClasses.set(proto, Lent);
+  return Lent;
+}
+
 /** `value` with `map` applied inside its arrays and plain objects (copies; anything else as is). */
 function copyTree(value, copies, map) {
   if (!Array.isArray(value) && !isPlainObject(value)) return value;
@@ -276,7 +348,7 @@ function publicFace(instance, methods) {
     Object.defineProperty(Binding.prototype, method, {
       async value(...args) {
         if (!run.open) throw new Error("This run already finished: its env no longer works.");
-        return stubs(await instance[method](...adopt(args)));
+        return lend(await instance[method](...adopt(args)));
       },
     });
   }

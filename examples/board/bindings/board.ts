@@ -253,8 +253,6 @@ interface ChannelDoc {
 
 /** `tasks/{id of the thread's first message}`. */
 interface TaskDoc {
-  /** Its own ID, for live queries. */
-  thread: string;
   channel: string;
   title: string;
   state: TaskState;
@@ -665,7 +663,7 @@ class Store {
 
       const mentioned = [];
       for (const key of content.mentions) if (await this.uidOf(key)) mentioned.push(key);
-      const task = draft.task ? await this.#newTask(id, channelId, content.text, draft.task, at) : null;
+      const task = draft.task ? await this.#newTask(channelId, content.text, draft.task, at) : null;
       const message: MessageDoc = {
         channel: channelId,
         root: root?.id ?? id,
@@ -724,11 +722,11 @@ class Store {
     });
   }
 
-  async #newTask(id: string, channel: string, text: string, options: TaskOptions & { by: StoredActor }, at: string): Promise<TaskDoc> {
+  async #newTask(channel: string, text: string, options: TaskOptions & { by: StoredActor }, at: string): Promise<TaskDoc> {
     if (options.assignee && !(await this.uidOf(options.assignee))) refuse("actor_not_found", `nobody here is '${options.assignee}'`);
     const needs = [...new Set(options.needs ?? [])];
     const waiting = (await Promise.all(needs.map((id) => this.task(id)))).some(({ data }) => data.state !== "completed");
-    return newTask({ id, channel, text, by: options.by, assignee: options.assignee ?? null, needs, waiting, at });
+    return newTask({ channel, text, by: options.by, assignee: options.assignee ?? null, needs, waiting, at });
   }
 
   /** Make an existing thread a task. */
@@ -736,7 +734,7 @@ class Store {
     await settle(async () => {
       if (await this.get(`tasks/${root.id}`)) refuse("already_a_task", "this thread is a task already");
       const at = new Date().toISOString();
-      const task = await this.#newTask(root.id, root.data.channel, root.data.text, options, at);
+      const task = await this.#newTask(root.data.channel, root.data.text, options, at);
       await this.commit(
         [
           { op: "create", collection: "tasks", id: root.id, data: { ...task } },
@@ -854,7 +852,6 @@ class Store {
 }
 
 function newTask(input: {
-  id: string;
   channel: string;
   text: string;
   by: StoredActor;
@@ -864,7 +861,6 @@ function newTask(input: {
   at: string;
 }): TaskDoc {
   return {
-    thread: input.id,
     channel: input.channel,
     title: titleOf(input.text),
     state: input.waiting ? "waiting" : "ready",
@@ -961,26 +957,18 @@ class Self {
   }
 }
 
-/** A function a caller passed in, kept beyond the call that brought it. */
-interface Callback<T> extends Disposable {
-  (value: T): void | Promise<void>;
-}
-
 /** Something you follow (`Channel.tail`): stop with `close()`, or just go away. */
 class Following extends RpcTarget {
   #watch: Pick<FlamingoWatch, "close">;
-  #callback: Disposable;
 
-  constructor(watch: Pick<FlamingoWatch, "close">, callback: Disposable) {
+  constructor(watch: Pick<FlamingoWatch, "close">) {
     super();
     this.#watch = watch;
-    this.#callback = callback;
   }
 
   /** Stop following. */
   close(): void {
     this.#watch.close();
-    this.#callback[Symbol.dispose]();
   }
 }
 
@@ -1260,10 +1248,7 @@ class Channel extends RpcTarget {
   async tail(onMessage: (message: MessageView) => void | Promise<void>): Promise<Following> {
     const channel = await this.#ensure();
     const names = new Map([[channel.id, channel.data.name]]);
-    // What an object's method receives is let go of when the call returns: keep a copy.
-    const callback = (onMessage as unknown as { dup(): Callback<MessageView> }).dup();
-    const watch = await onNewMessages(this.#self.store, { channel: channel.id }, (message) => callback(messageView(message, names)));
-    return new Following(watch, callback);
+    return new Following(await onNewMessages(this.#self.store, { channel: channel.id }, (message) => onMessage(messageView(message, names))));
   }
 
   async #record(): Promise<Stored<ChannelDoc>> {
@@ -1943,7 +1928,7 @@ async function planTasks(self: Self, tasks: PlannedTask[]): Promise<Record<strin
       const id = ids.get(task.key)!;
       const channel = channels.get(name)!;
       const needs = [...new Set((task.needs ?? []).map((need) => ids.get(need) ?? need))];
-      const doc = newTask({ id, channel, text: contents[i]!.text, by, assignee: task.assignee ?? null, needs, waiting, at });
+      const doc = newTask({ channel, text: contents[i]!.text, by, assignee: task.assignee ?? null, needs, waiting, at });
       const message: MessageDoc = {
         channel, root: id, threadIn: channel, replyTo: null, sort: id, at, author: by, by: by.key, ...contents[i]!,
         reactions: {}, attachments: [], revision: 1, editedAt: null, deletedAt: null, schedule: null,
