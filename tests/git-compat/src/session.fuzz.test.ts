@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { expectSameClone, expectSameContents, expectSameLsRemote, expectSamePush } from "./compare.ts";
 import { fuzzParameters, fuzzTimeout } from "@flamingo/core/git/testing";
 import { git, runGit } from "./git.ts";
-import { commit, lines, noise } from "./history.ts";
+import { commit, lines, noise, START_TIME } from "./history.ts";
 import { onBoth, PROTOCOLS, runRemoteGit, ServerPair, type RepoPair } from "./servers.ts";
 
 /**
@@ -70,11 +70,19 @@ const stepArb = fc.oneof(
         ["--prune", "+refs/heads/*:refs/remotes/origin/*"],
         ["--no-tags", "+refs/heads/main:refs/remotes/origin/main"],
         ["--prune", "--force", "--tags", "+refs/heads/*:refs/remotes/origin/*"],
+        ["--depth=1", "+refs/heads/main:refs/remotes/origin/main"],
+        ["--depth=2", "+refs/heads/*:refs/remotes/origin/*"],
+        ["--depth=4", "--tags", "--force", "+refs/heads/*:refs/remotes/origin/*"],
+        [`--shallow-since=${START_TIME + 5}`, "+refs/heads/*:refs/remotes/origin/*"],
+        ["--shallow-exclude=x", "+refs/heads/*:refs/remotes/origin/*"],
+        // Refused by a complete clone.
+        ["--unshallow", "+refs/heads/*:refs/remotes/origin/*"],
       ),
       protocol,
     }),
   },
 );
+const cloneArgsArb = fc.constantFrom([], ["--depth=1"]);
 type Step = typeof stepArb extends fc.Arbitrary<infer T> ? T : never;
 
 function contentOf(content: Extract<Step, { do: "commit" }>["content"]): string | Uint8Array | null {
@@ -86,7 +94,7 @@ async function commitsOf(repo: string): Promise<string[]> {
   return (await git(repo, ["rev-list", "--all"])).split("\n").filter(Boolean);
 }
 
-async function take(step: Step, work: string, pair: RepoPair, clones: { reference: string; flamingo: string }): Promise<void> {
+async function take(step: Step, work: string, pair: RepoPair, clones: { reference: string; flamingo: string }, time: number): Promise<void> {
   switch (step.do) {
     case "commit": {
       const tip = (await runGit(work, ["rev-parse", "--verify", "--quiet", `${step.branch}^0`])).stdout.toString().trim();
@@ -94,7 +102,7 @@ async function take(step: Step, work: string, pair: RepoPair, clones: { referenc
       const merged = others.length > 0 ? others[step.merge! % others.length]! : null;
       const parents = [...new Set([tip || MAIN, merged].filter((p): p is string => Boolean(p)))];
       // A ref in the way (`x` for `x/y`) makes fast-import fail: then nothing was committed.
-      await commit(work, { ref: step.branch, parents, message: "step\n", files: [{ path: step.file, content: contentOf(step.content) }] }).catch(() => {});
+      await commit(work, { ref: step.branch, parents, message: "step\n", time, files: [{ path: step.file, content: contentOf(step.content) }] }).catch(() => {});
       return;
     }
     case "point": {
@@ -127,14 +135,14 @@ async function take(step: Step, work: string, pair: RepoPair, clones: { referenc
 
 it("serves random histories, pushes and fetches as Git's own server does", { timeout: fuzzTimeout(180_000) }, async () => {
   await fc.assert(
-    fc.asyncProperty(fc.array(stepArb, { minLength: 4, maxLength: 25 }), protocol, async (steps, version) => {
+    fc.asyncProperty(fc.array(stepArb, { minLength: 4, maxLength: 25 }), protocol, cloneArgsArb, async (steps, version, cloneArgs) => {
       const pair = await servers.createRepos();
       const work = await servers.workspace.initRepo("work.git", ["--bare"]);
       await commit(work, { ref: MAIN, message: "root\n", files: [{ path: "f", content: lines(400) }] });
       await expectSamePush(pair, work, [MAIN], version);
-      const clones = await expectSameClone(servers, pair, ["--bare"], version);
+      const clones = await expectSameClone(servers, pair, ["--bare", ...cloneArgs], version);
 
-      for (const step of steps) await take(step, work, pair, clones);
+      for (const [i, step] of steps.entries()) await take(step, work, pair, clones, START_TIME + 1 + i);
 
       await expectSameLsRemote(pair, ["--symref", ""], version);
       await expectSameClone(servers, pair, ["--mirror"], version);

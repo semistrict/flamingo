@@ -40,6 +40,8 @@ describe.each(PROTOCOLS)("reading over protocol v%s", (protocol) => {
     ["an annotated tag", ["--branch", "nested"]],
     ["one tag", ["--single-branch", "--branch", "annotated"]],
     ["no tags", ["--no-tags"]],
+    ["the last commit", ["--depth", "1"]],
+    ["the last commits of every branch", ["--depth", "2", "--no-single-branch"]],
     ["blobs on demand", ["--no-checkout", "--filter=blob:none", "--config", "remote.origin.promisor=false"]],
   ])("clones %s", async (_, args) => {
     const dirs = await expectSameClone(servers, pair, args, protocol);
@@ -105,13 +107,6 @@ describe.each(PROTOCOLS)("reading over protocol v%s", (protocol) => {
     await expectSamePush(own, work, ["--mirror"], protocol);
     await onBoth(own, (repo, name) => remoteGit(repo, dirs[name], ["fetch", "--quiet", repo.url, "+main:main"], { protocol }));
     await expectSameContents(dirs);
-  });
-
-  it("refuses a shallow clone, which it does not support, with Git's own words", async () => {
-    const dir = servers.workspace.path("shallow");
-    const result = await runRemoteGit(pair.flamingo, "/", ["clone", "--depth", "1", pair.flamingo.url, dir], { protocol });
-    expect(result.code).not.toBe(0);
-    expect(result.stderr).toMatch(/does not support shallow/);
   });
 
   it("agrees on which commits may be asked for by ID", async () => {

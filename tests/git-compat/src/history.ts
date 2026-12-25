@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { git, runGit } from "./git.ts";
 
 /** A file in a commit: its mode (`100644`, `100755`, `120000`, `160000`), path and content (or gitlink commit). */
@@ -14,7 +16,11 @@ export interface CommitInput {
   parents?: readonly string[];
   message: string;
   files?: readonly FileChange[];
+  /** When it was committed, in seconds since 1970. */
+  time?: number;
 }
+
+export const START_TIME = 1_700_000_000;
 
 /** Write one commit straight into `repo`'s object store, without a work tree, and return its ID. */
 export async function commit(repo: string, input: CommitInput): Promise<string> {
@@ -29,7 +35,7 @@ export async function commit(repo: string, input: CommitInput): Promise<string> 
 
   const [first, ...merged] = input.parents ?? [];
   if (!first) text(`reset ${input.ref}\n\n`);
-  text(`commit ${input.ref}\ncommitter Compat Test <compat@example.test> 1700000000 +0000\n`);
+  text(`commit ${input.ref}\ncommitter Compat Test <compat@example.test> ${input.time ?? START_TIME} +0000\n`);
   data(input.message);
   if (first) text(`from ${first}^0\n`);
   for (const parent of merged) text(`merge ${parent}^0\n`);
@@ -139,19 +145,32 @@ export async function createKitchenSink(repo: string): Promise<void> {
 export interface RepoContents {
   refs: string[];
   objects: string[];
+  /** The commits a shallow clone has without their parents. */
+  shallow: string[];
   problems: string;
+}
+
+async function readShallow(repo: string): Promise<string[]> {
+  const path = resolve(repo, await git(repo, ["rev-parse", "--git-path", "shallow"]));
+  const content = await readFile(path, "utf8").catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return "";
+    throw err;
+  });
+  return content.split("\n").filter(Boolean).sort();
 }
 
 /** Everything a repository's refs hold, and what `git fsck` has to say about it. */
 export async function readContents(repo: string): Promise<RepoContents> {
-  const [refs, objects, fsck] = await Promise.all([
+  const [refs, objects, shallow, fsck] = await Promise.all([
     git(repo, ["for-each-ref", "--format=%(refname) %(objectname) %(objecttype) %(symref)"]),
     git(repo, ["rev-list", "--objects", "--no-object-names", "--all"]),
+    readShallow(repo),
     runGit(repo, ["fsck", "--full", "--no-dangling", "--no-progress"]),
   ]);
   return {
     refs: refs.split("\n").filter(Boolean),
     objects: [...new Set(objects.split("\n"))].filter(Boolean).sort(),
+    shallow,
     problems: fsck.code === 0 ? "" : `${fsck.stdout.toString("utf8")}${fsck.stderr}`,
   };
 }

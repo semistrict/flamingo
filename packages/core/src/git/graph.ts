@@ -1,4 +1,4 @@
-import { objectLinks, type GitObject, type GitObjectReader } from "./objects.ts";
+import { objectLinks, type GitObject, type GitObjectLink, type GitObjectReader } from "./objects.ts";
 
 /** Walks over the graph of commits, trees, blobs and tags. */
 
@@ -10,6 +10,8 @@ export interface CollectReachableOptions {
   maxObjects?: number;
   /** Maximum total bytes across collected objects (default: 128 MiB). */
   maxBytes?: number;
+  /** Commits to stop at: their trees are collected, but not their parents. */
+  boundary?: ReadonlySet<string>;
 }
 
 export interface CollectReachableOidsOptions {
@@ -17,6 +19,14 @@ export interface CollectReachableOidsOptions {
   maxObjects?: number;
   /** Optional target OIDs; traversal stops early as soon as all targets are found. */
   stopWhenFound?: ReadonlySet<string>;
+  /** Commits to stop at: their trees are visited, but not their parents. */
+  boundary?: ReadonlySet<string>;
+}
+
+/** What an object leads to, except for the parents of a commit in `boundary`. */
+function linksWithin(object: GitObject, boundary: ReadonlySet<string> | undefined): GitObjectLink[] {
+  const links = objectLinks(object);
+  return object.type === "commit" && boundary?.has(object.oid) ? links.filter((link) => link.type !== "commit") : links;
 }
 
 /**
@@ -58,7 +68,7 @@ export async function collectReachableObjects(
     }
     collected.push(obj);
 
-    for (const link of objectLinks(obj)) {
+    for (const link of linksWithin(obj, options.boundary)) {
       if (!visited.has(link.oid)) {
         visited.add(link.oid);
         queue.push(link.oid);
@@ -108,7 +118,7 @@ export async function collectReachableOids(
     const obj = await store.readObject(oid);
     if (!obj) continue;
 
-    for (const link of objectLinks(obj)) {
+    for (const link of linksWithin(obj, options.boundary)) {
       if (markVisited(link.oid, link.type !== "blob")) return visited;
     }
   }

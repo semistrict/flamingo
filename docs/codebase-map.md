@@ -123,7 +123,7 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 | Change keyless AWS OIDC federation or SigV4 signing | `packages/core/src/aws-sigv4.ts`, `apps/cloudflare/src/workload-identity.ts`, `apps/cloudflare/src/api/workload-identity-api.ts`, & `apps/cloudflare/src/sites/oidc-discovery.ts` |
 | Change self-host startup secret validation | `apps/cloudflare/src/lib/startup-secrets.ts` & `deploy/workerd/entrypoint.sh` |
 | Change query execution, scan caps, or indexes | `apps/cloudflare/src/dos/database-query.ts`, `database-indexes.ts`, & `apps/cloudflare/src/server/inspector-query.ts` |
-| Change how sites speak Git (packs, clones, fetches, pushes) | `packages/core/src/git/` (`upload-pack.ts`, `receive-pack.ts`, `ref-updates.ts`, `pack.ts`), `apps/cloudflare/src/dos/database-git.ts`, & `tests/git-compat/` |
+| Change how sites speak Git (packs, clones, fetches, pushes) | `packages/core/src/git/` (`upload-pack.ts`, `shallow.ts`, `receive-pack.ts`, `ref-updates.ts`, `pack.ts`), `apps/cloudflare/src/dos/database-git.ts`, & `tests/git-compat/` |
 | Change what the Console shows of a site's Git repository | `packages/core/src/git/history.ts` & `trees.ts`, `apps/cloudflare/src/dos/git-browse.ts`, `apps/cloudflare/src/server/inspector-git.ts`, & `apps/cloudflare/src/components/inspector/git/` |
 | Change Security Rules syntax or evaluation | `packages/core/src/rules/` |
 | Change `flamingo.jsonc` load, build, validate, init, or seed | `packages/cli/src/project/` (`project.ts` thin barrel) & `packages/cli/src/commands/workflows/git.ts` |

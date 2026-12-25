@@ -3,12 +3,13 @@ import { GitProtocolError } from "./errors.ts";
 import { collectReachableObjects, collectReachableOids } from "./graph.ts";
 import { isValidOid, type GitObject } from "./objects.ts";
 import { buildPackfile } from "./pack.ts";
-import { concatBytes, decodePktLines, encodePktLine, encodeSideband, FLUSH_PKT } from "./pkt-line.ts";
+import { concatBytes, decodePktLines, DELIM_PKT, encodePktLine, encodeSideband, FLUSH_PKT } from "./pkt-line.ts";
 import type { GitRepoStore } from "./repo-store.ts";
+import { emptyShallowRequest, planShallow, readShallowLine, type ShallowPlan, type ShallowRequest } from "./shallow.ts";
 
 /**
  * `git-upload-pack` (`git clone`, `fetch`, `pull`): wire protocol v2 (`ls-refs=unborn`,
- * `fetch=wait-for-done`), and v0 for clients that do not ask for it.
+ * `fetch=shallow wait-for-done`), and v0 for clients that do not ask for it.
  */
 
 /** Handle `POST /git-upload-pack`. */
@@ -25,12 +26,18 @@ export async function handleGitUploadPack(
 interface FetchRequest {
   wants: string[];
   haves: string[];
+  shallow: ShallowRequest;
   includeTag: boolean;
   /** The client has said all it has, and expects the pack. */
   done: boolean;
 }
 
+function emptyFetchRequest(): FetchRequest {
+  return { wants: [], haves: [], shallow: emptyShallowRequest(), includeTag: false, done: false };
+}
+
 function readFetchLine(request: FetchRequest, line: string): void {
+  if (readShallowLine(request.shallow, line)) return;
   if (line.startsWith("want ")) request.wants.push(readOid(line.slice(5)));
   else if (line.startsWith("have ")) request.haves.push(readOid(line.slice(5)));
   else if (line === "include-tag") request.includeTag = true;
@@ -87,7 +94,7 @@ async function listRefs(store: GitRepoStore, args: readonly string[]): Promise<U
 }
 
 async function fetchV2(store: GitRepoStore, args: readonly string[]): Promise<Uint8Array> {
-  const request: FetchRequest = { wants: [], haves: [], includeTag: false, done: false };
+  const request = emptyFetchRequest();
   for (const arg of args) readFetchLine(request, arg);
   if (request.wants.length === 0) return FLUSH_PKT;
   await assertWantsReachableFromRefs(store, request.wants);
@@ -98,14 +105,18 @@ async function fetchV2(store: GitRepoStore, args: readonly string[]): Promise<Ui
     return concatBytes([encodePktLine("acknowledgments\n"), ...acks.map(encodePktLine), FLUSH_PKT]);
   }
   // Per gitprotocol-v2: when the client sends `done`, omit `acknowledgments` and emit `packfile`.
-  const pack = await buildFetchPack(store, request, common);
-  return concatBytes([encodePktLine("packfile\n"), encodeSideband(1, pack), FLUSH_PKT]);
+  const plan = await planShallow(store, request.shallow, request.wants);
+  const pack = await buildFetchPack(store, request, common, plan);
+  const shallowInfo =
+    plan.moves || plan.before.size > 0 ? [encodePktLine("shallow-info\n"), ...encodeShallowLines(plan), DELIM_PKT] : [];
+  return concatBytes([...shallowInfo, encodePktLine("packfile\n"), encodeSideband(1, pack), FLUSH_PKT]);
 }
 
 async function answerV0(store: GitRepoStore, requestBody: Uint8Array): Promise<Uint8Array> {
-  const request: FetchRequest = { wants: [], haves: [], includeTag: false, done: false };
+  const request = emptyFetchRequest();
   const capabilities = new Set<string>();
-  for (const line of decodePktLines(requestBody).lines) {
+  const { lines } = decodePktLines(requestBody);
+  for (const line of lines) {
     if (line.kind !== "data") continue;
     const text = line.text.replace(/\n$/, "");
     // The first `want` also names the capabilities the client chose.
@@ -114,17 +125,29 @@ async function answerV0(store: GitRepoStore, requestBody: Uint8Array): Promise<U
     readFetchLine(request, want ?? text);
   }
   request.includeTag = capabilities.has("include-tag");
+  request.shallow.relative = capabilities.has("deepen-relative");
   if (request.wants.length === 0) return FLUSH_PKT;
   await assertWantsReachableFromRefs(store, request.wants);
 
-  const common = await commonObjects(store, request.haves);
-  const ack = encodePktLine(common.length > 0 ? `ACK ${common[0]}\n` : "NAK\n");
-  if (!request.done) return ack;
+  const [common, plan] = await Promise.all([
+    commonObjects(store, request.haves),
+    planShallow(store, request.shallow, request.wants),
+  ]);
+  // A client that moves its boundary is told where to in every round, and at first asks only that.
+  const boundary = plan.moves ? concatBytes([...encodeShallowLines(plan), FLUSH_PKT]) : new Uint8Array(0);
+  const isNegotiating = lines.slice(lines.findIndex((line) => line.kind === "flush") + 1).some((line) => line.kind === "data");
+  if (!isNegotiating) return boundary;
+  const head = concatBytes([boundary, encodePktLine(common.length > 0 ? `ACK ${common[0]}\n` : "NAK\n")]);
+  if (!request.done) return head;
 
-  const pack = await buildFetchPack(store, request, common);
-  if (capabilities.has("side-band-64k")) return concatBytes([ack, encodeSideband(1, pack), FLUSH_PKT]);
-  if (capabilities.has("side-band")) return concatBytes([ack, encodeSideband(1, pack, 999), FLUSH_PKT]);
-  return concatBytes([ack, pack]);
+  const pack = await buildFetchPack(store, request, common, plan);
+  if (capabilities.has("side-band-64k")) return concatBytes([head, encodeSideband(1, pack), FLUSH_PKT]);
+  if (capabilities.has("side-band")) return concatBytes([head, encodeSideband(1, pack, 999), FLUSH_PKT]);
+  return concatBytes([head, pack]);
+}
+
+function encodeShallowLines({ shallow, unshallow }: ShallowPlan): Uint8Array[] {
+  return [...shallow.map((oid) => `shallow ${oid}\n`), ...unshallow.map((oid) => `unshallow ${oid}\n`)].map(encodePktLine);
 }
 
 /**
@@ -151,10 +174,15 @@ async function commonObjects(store: GitRepoStore, haves: readonly string[]): Pro
   return haves.filter((_, i) => types[i] !== null);
 }
 
-/** A pack of everything the wanted objects lead to that the common ones do not. */
-async function buildFetchPack(store: GitRepoStore, request: FetchRequest, common: readonly string[]): Promise<Uint8Array> {
-  const known = common.length > 0 ? await collectReachableOids(store, common) : new Set<string>();
-  const objects = await collectReachableObjects(store, request.wants, known);
+/** A pack of everything the wanted objects lead to that the common ones do not, up to the client's boundary. */
+async function buildFetchPack(
+  store: GitRepoStore,
+  request: FetchRequest,
+  common: readonly string[],
+  { before, after, uncovered }: ShallowPlan,
+): Promise<Uint8Array> {
+  const known = common.length > 0 ? await collectReachableOids(store, common, { boundary: before }) : new Set<string>();
+  const objects = await collectReachableObjects(store, [...request.wants, ...uncovered], known, { boundary: after });
   const tags = request.includeTag ? await collectTagsOf(store, objects, known) : [];
   return buildPackfile([...objects, ...tags]);
 }

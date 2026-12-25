@@ -7,6 +7,7 @@ export * from "./pack.ts";
 export * from "./repo-store.ts";
 export * from "./ref-updates.ts";
 export * from "./advertisement.ts";
+export * from "./shallow.ts";
 export * from "./upload-pack.ts";
 export * from "./receive-pack.ts";
 export * from "./history.ts";

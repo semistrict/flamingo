@@ -1,8 +1,9 @@
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { GitProtocolError } from "./errors.ts";
+import { closure, historyArb, pick, readPack, storeOf } from "./fuzz-histories.ts";
 import { collectReachableOids } from "./graph.ts";
-import { createGitBlob, createGitCommit, createGitTree, hashGitObject, isValidRefName, objectLinks, type GitObject } from "./objects.ts";
+import { createGitCommit, createGitTree, isValidRefName, objectLinks, type GitObject } from "./objects.ts";
 import { buildPackfile, parsePackfile } from "./pack.ts";
 import { concatBytes, decodePktLines, DELIM_PKT, encodePktLine, FLUSH_PKT, ZERO_OID } from "./pkt-line.ts";
 import { handleGitReceivePack } from "./receive-pack.ts";
@@ -10,55 +11,6 @@ import { fuzzParameters, fuzzTimeout, MemoryGitStore } from "./testing.ts";
 import { handleGitUploadPack } from "./upload-pack.ts";
 
 /** Clients that send anything at all, against what must be true of a repository whatever they send. */
-
-function createTag(target: GitObject, name: string): GitObject {
-  const content = new TextEncoder().encode(`object ${target.oid}\ntype ${target.type}\ntag ${name}\ntagger T <t@example.test> 1700000000 +0000\n\n${name}\n`);
-  return { oid: hashGitObject("tag", content), type: "tag", content };
-}
-
-interface History {
-  commits: GitObject[];
-  /** Every object, each after all it leads to. */
-  objects: GitObject[];
-}
-
-/** A random graph of commits sharing trees and blobs, with tags on some, and tags on tags. */
-const historyArb: fc.Arbitrary<History> = fc
-  .array(fc.record({ parents: fc.array(fc.nat(), { maxLength: 3 }), files: fc.array(fc.nat(5), { maxLength: 4 }), nested: fc.boolean(), tagged: fc.nat(3) }), { minLength: 1, maxLength: 10 })
-  .map((plans) => {
-    const objects = new Map<string, GitObject>();
-    const add = (object: GitObject) => (objects.set(object.oid, object), object);
-    const commits: GitObject[] = [];
-    for (const [i, { parents, files, nested, tagged }] of plans.entries()) {
-      let tree = add(createGitTree([...new Set(files)].map((n) => ({ mode: "100644", name: `f${n}`, oid: add(createGitBlob(`file ${n}\n`)).oid }))));
-      if (nested) {
-        const module = { mode: "160000", name: "module", oid: "1".repeat(40) };
-        tree = add(createGitTree([{ mode: "40000", name: "dir", oid: tree.oid }, module]));
-      }
-      const chosen = i === 0 ? [] : [...new Set(parents.map((p) => commits[p % i]!.oid))];
-      const commit = add(createGitCommit({ tree: tree.oid, parents: chosen, message: `commit ${i}`, timestampSec: 1_700_000_000 + i }));
-      commits.push(commit);
-      let target = commit;
-      for (let n = 0; n < tagged - 1; n++) target = add(createTag(target, `t${i}-${n}`));
-    }
-    return { commits, objects: [...objects.values()] };
-  });
-
-const pick = <T>(items: readonly T[], n: number): T => items[n % items.length]!;
-
-/** Everything `roots` lead to, by definition rather than by the code under test. */
-function closure(objects: ReadonlyMap<string, GitObject>, roots: Iterable<string>): Set<string> {
-  const seen = new Set<string>();
-  const visit = (oid: string): void => {
-    if (seen.has(oid)) return;
-    const object = objects.get(oid);
-    if (!object) throw new Error(`Object ${oid} is missing.`);
-    seen.add(oid);
-    for (const link of objectLinks(object)) visit(link.oid);
-  };
-  for (const root of roots) visit(root);
-  return seen;
-}
 
 const refNameArb = fc.constantFrom(
   "refs/heads/main", "refs/heads/a", "refs/heads/a/b", "refs/heads/a/b/c", "refs/heads/a.b", "refs/tags/v1", "refs/tags/v1/x",
@@ -152,11 +104,7 @@ describe("fuzzing a repository", { timeout: fuzzTimeout(60_000) }, () => {
     });
     await fc.assert(
       fc.asyncProperty(historyArb, requestArb, async (history, { wants, haves, unknown, includeTag, v2, band }) => {
-        const store = new MemoryGitStore();
-        await store.putObjects(history.objects);
-        for (const [i, object] of history.objects.entries()) {
-          if (object.type === "commit" || object.type === "tag") store.refs.set(`refs/tags/${i}`, object.oid);
-        }
+        const store = await storeOf(history);
         const wanted = wants.map((n) => pick(history.objects, n).oid);
         const had = haves.map((n) => pick(history.commits, n).oid);
         const lines = [
@@ -196,7 +144,7 @@ describe("fuzzing a repository", { timeout: fuzzTimeout(60_000) }, () => {
   });
 
   it("answers garbage as the client's mistake and leaves the repository alone", async () => {
-    const wordArb = fc.constantFrom("want", "have", "done", "command=fetch", "command=ls-refs", "command=x", "ref-prefix", "peel", "shallow", "deepen 1", " ", "\n", "\0", "refs/heads/main", ZERO_OID, "3".repeat(40), "é", "report-status", "atomic");
+    const wordArb = fc.constantFrom("want", "have", "done", "command=fetch", "command=ls-refs", "command=x", "ref-prefix", "peel", "shallow", "deepen 1", "deepen", "deepen-since", "deepen-not", " ", "\n", "\0", "refs/heads/main", ZERO_OID, "3".repeat(40), "é", "report-status", "atomic");
     const lineArb = fc.oneof(
       { weight: 6, arbitrary: fc.array(wordArb, { maxLength: 6 }).map((words) => encodePktLine(words.join(" "))) },
       { weight: 1, arbitrary: fc.constantFrom(FLUSH_PKT, DELIM_PKT) },
@@ -241,11 +189,4 @@ function isComplete(objects: ReadonlyMap<string, GitObject>, oid: string): boole
   } catch {
     return false;
   }
-}
-
-/** The pack in an answer: after its first line, in sideband lines or bare. */
-function readPack(body: Uint8Array, sideband: boolean): Uint8Array {
-  if (!sideband) return body.subarray(Number.parseInt(new TextDecoder().decode(body.subarray(0, 4)), 16));
-  const { lines } = decodePktLines(body);
-  return concatBytes(lines.slice(1).map((line) => (line.kind === "data" ? line.bytes.subarray(1) : new Uint8Array())));
 }
