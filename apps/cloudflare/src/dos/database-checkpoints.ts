@@ -17,6 +17,7 @@ import type { DatabaseIndexes } from "./database-indexes.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
 import { INHERITED_ACCESS_GEN_META_KEY } from "./database-roles.ts";
 import { bumpAccessResyncSeqSync } from "./live-query/types.ts";
+import type { DatabaseTriggersStore } from "./database-triggers.ts";
 import type { IndexRebuild } from "./index-rebuild.ts";
 import type { PlainRecordRow, RecordStore } from "./record-store.ts";
 
@@ -83,6 +84,7 @@ export interface DatabaseCheckpointsDependencies {
   records: Pick<RecordStore, "plainRowsSync" | "deleteAllSync" | "restoreSync">;
   indexes: Pick<DatabaseIndexes, "snapshotRefsSync" | "clearRefsSync" | "restoreRefsSync">;
   indexRebuild: Pick<IndexRebuild, "resetSync">;
+  triggersStore: Pick<DatabaseTriggersStore, "restartSync">;
   assetsStore: Pick<DatabaseAssetsStore, "recountAssetReferencesSync">;
   liveQuery: Pick<DatabaseLiveQuery, "closeAllSocketsForRollback" | "broadcastInvalidation">;
   audit: Pick<AuditLogStore, "recordSync">;
@@ -361,6 +363,7 @@ export class DatabaseCheckpointsStore {
       this.deps.indexes.restoreRefsSync(snap.refs);
       // Indexes are rebuilt for the restored documents under the active Git-deployed index settings.
       this.deps.indexRebuild.resetSync();
+      this.deps.triggersStore.restartSync();
       for (const rl of snap.dbRoles) {
         this.deps.sql.exec(
           `INSERT INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)`,

@@ -223,6 +223,23 @@ interface FlamingoWatch {
   close(): void;
 }
 
+/** What a method named in flamingo.jsonc's triggers is called with. Each event comes at least once: it comes again if the method throws. */
+interface FlamingoTriggerEvent {
+  /** The trigger's name. */
+  trigger: string;
+  /** What happened to the document since the last call for it, or "due": the time in it came. */
+  type: "create" | "update" | "delete" | "due";
+  path: string;
+  /** What the wildcards of the trigger's match stand for. */
+  params: Record<string, string>;
+  /** Rises with every write to the site; the same when the event comes again. */
+  seq: number;
+  /** 1 for the first call about this event, more when earlier ones failed. */
+  attempt: number;
+  /** The document as it is now; null once deleted. */
+  record: FlamingoRecord | null;
+}
+
 interface FlamingoRecord {
   id: string;
   path: string;

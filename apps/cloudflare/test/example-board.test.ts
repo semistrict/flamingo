@@ -14,6 +14,7 @@ import RULES from "../../../examples/board/flamingo.rules?raw";
 import SEED from "../../../examples/board/seed.jsonc?raw";
 import BOARD_SOURCE from "../../../examples/board/bindings/board.ts?raw";
 import { failure, setup } from "./code-setup.ts";
+import { drainAlarms, holdAlarms } from "./encryption-helpers.ts";
 import { deployTestConfigDo } from "./git-site-helper.ts";
 
 /** examples/board deployed via Git, owned by Ana, with Ben a member. */
@@ -22,8 +23,10 @@ async function board({ seed = false } = {}) {
   const manifest = parseJsonc<SiteProjectManifest>(MANIFEST);
   await deployTestConfigDo(t.dbStub, t.owner, {
     rules: RULES,
+    indexes: manifest.indexes ?? [],
     indexedFields: manifest.indexedFields ?? [],
     bindings: { BOARD: { description: manifest.bindings!.BOARD!.description, source: BOARD_SOURCE } },
+    triggers: manifest.triggers ?? [],
   });
   if (seed) {
     const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(SEED);
@@ -283,8 +286,9 @@ describe("examples/board: inboxes and scheduled posts", () => {
     }
   });
 
-  it("posts what is due exactly once, whoever sweeps", async () => {
+  it("posts what is due exactly once, whoever says it is", async () => {
     const t = await board();
+    await holdAlarms(t.dbStub);
     const id = await t.run(t.member, `
       const every = await me.channel("standup").schedule("Standup!", { every: "1d", times: 2 });
       const gone = await me.channel("standup").schedule("Never", { in: "1h" });
@@ -296,13 +300,32 @@ describe("examples/board: inboxes and scheduled posts", () => {
     const due = () => t.dbStub.updateRecord(t.owner, `schedules/${id}`, { nextAt: new Date(Date.now() - 1_000).toISOString() });
     const posted = () => t.run(t.member, `return (await me.find({ channel: "standup" })).map((m) => [m.text, m.author.key]);`);
     await due();
-    await Promise.all([t.run(t.owner, `await me.sweep();`), t.run(t.member, `await env.BOARD.sweep();`)]);
+    const sayDue = (id: string) => t.run(t.member, `await env.BOARD.onPostDue({ params: { schedule: "${id}" } });`);
+    await Promise.all([drainAlarms(t.dbStub), sayDue(id)]);
     expect(await posted()).toEqual([["Standup!", "ben"]]);
     expect(await t.run(t.member, `return (await me.scheduled()).map((s) => [s.sent, s.nextAt > new Date().toISOString()]);`)).toEqual([[1, true]]);
     await due();
-    await t.run(t.owner, `await me.sweep();`);
+    await drainAlarms(t.dbStub);
     expect(await posted()).toHaveLength(2);
     expect(await t.run(t.member, `return me.scheduled();`)).toEqual([]);
+    await sayDue(id);
+    expect(await posted()).toHaveLength(2);
+  });
+
+  it("frees a task when its holder's time is up", async () => {
+    const t = await board();
+    await holdAlarms(t.dbStub);
+    const id = await t.run(t.member, `
+      const task = await me.channel("dev").addTask("Left behind");
+      await task.claim();
+      return task.id;
+    `);
+    const state = () => t.run(t.member, `const { state, claimedBy } = await me.task(${JSON.stringify(id)}).read(); return [state, claimedBy];`);
+    await t.run(t.member, `await env.BOARD.onLeaseOver({ params: { task: ${JSON.stringify(id)} } });`);
+    expect(await state()).toMatchObject(["claimed", { name: "ben" }]);
+    await t.dbStub.updateRecord(t.owner, `tasks/${id}`, { leaseUntil: new Date(Date.now() - 1_000).toISOString() });
+    await drainAlarms(t.dbStub);
+    expect(await state()).toEqual(["ready", null]);
   });
 });
 

@@ -221,7 +221,7 @@ test("examples/board: deployed by the CLI, its page posts, replies, reacts, labe
   await page.reload();
   await expect(channel.locator("[data-message]")).toHaveCount(3);
 
-  // A scheduled post is sent on time by the open page, once.
+  // A scheduled post is sent on time, once.
   await channels.getByRole("button", { name: "#deploys" }).click();
   const deploys = site.getByRole("region", { name: "#deploys" });
   await deploys.getByRole("button", { name: "Send later" }).click();

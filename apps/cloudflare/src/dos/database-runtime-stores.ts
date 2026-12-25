@@ -17,6 +17,7 @@ import { DatabaseQueryRunner } from "./database-query-runner.ts";
 import { DatabaseRolesStore } from "./database-roles.ts";
 import { DatabaseRulesStore } from "./database-rules.ts";
 import { DatabaseSchedulesStore } from "./database-schedules.ts";
+import { DatabaseTriggersStore } from "./database-triggers.ts";
 import { DatabaseSessionsStore } from "./database-sessions.ts";
 import { DatabaseWritesStore } from "./database-writes.ts";
 
@@ -47,6 +48,7 @@ export interface DatabaseRuntimeStoreHooks {
   scheduleAssetGcSync(runAt: number): void;
   scheduleRoleSync(runAt: number): void;
   scheduleBindingAlarmSync(runAt: number): void;
+  scheduleTriggersSync(runAt: number): void;
   startIndexRebuildSync(): void;
   verifyStagingAssetsInR2(ids: string[]): Promise<void>;
   emitActivity(
@@ -66,6 +68,7 @@ export interface DatabaseRuntimeStores {
   apisRuntime: DatabaseApisRuntimeStore;
   bindingsStore: DatabaseBindingsStore;
   schedulesStore: DatabaseSchedulesStore;
+  triggersStore: DatabaseTriggersStore;
   queryRunner: DatabaseQueryRunner;
   writes: DatabaseWritesStore;
 }
@@ -222,6 +225,20 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     broadcastInvalidation: (areas) => liveQuery.broadcastInvalidation(areas),
   });
 
+  const triggersStore = new DatabaseTriggersStore({
+    ...storage,
+    env,
+    records: core.records,
+    getRecordSync,
+    expandRecordAssets: (record, auth) => assetsStore.expandRecordAssets(record, auth),
+    currentSeqSync: () => Number(meta.get("seq") ?? "0"),
+    getMetaSync: hooks.getMetaSync,
+    assertOwner: (auth, action) => rolesStore.assertOwner(auth, action),
+    scheduleRunSync: hooks.scheduleTriggersSync,
+    emitActivity: hooks.emitActivity,
+    broadcastInvalidation: (areas) => liveQuery.broadcastInvalidation(areas),
+  });
+
   queryRunner = new DatabaseQueryRunner({
     query: core.query,
     assetsStore,
@@ -242,6 +259,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     assetsStore,
     indexes: core.indexes,
     changeLog: core.changeLog,
+    triggersStore,
     liveQuery,
     rulesStore,
     rolesStore,
@@ -272,6 +290,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     apisRuntime,
     bindingsStore,
     schedulesStore,
+    triggersStore,
     queryRunner,
     writes,
   };

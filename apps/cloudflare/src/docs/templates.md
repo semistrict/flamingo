@@ -36,7 +36,7 @@ npx @semistrict/flamingo deploy --create --name "billing-staging" --seed
 
 What gets copied when you deploy a new site from Git:
 
-- `flamingo.rules` (Security Rules) and `flamingo.jsonc` (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`, `schedules`)
+- `flamingo.rules` (Security Rules) and `flamingo.jsonc` (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`, `schedules`, `triggers`)
 - Static site code (`site/` and `site.build` output)
 - Outside API manifests (`apis/*.jsonc`, with secrets kept out of Git — enter them on the new site via `npx @semistrict/flamingo apis request-secret` or approve shared org connections)
 - Stored bindings (`bindings/*.ts`)

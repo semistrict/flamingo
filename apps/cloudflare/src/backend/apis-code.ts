@@ -34,6 +34,7 @@ type ApisCodeMethods = Pick<
   | "codeDescribe"
   | "bindingsList"
   | "bindingsGet"
+  | "triggersList"
   | "secretsRequest"
 >;
 
@@ -127,6 +128,7 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
         },
       };
     },
+    triggersList: async (auth, input) => ({ triggers: await dbStub(auth, input.siteId).listTriggers(auth) }),
     secretsRequest: async (auth, input) => {
       requireFlamingoSignIn(env, auth, "Entering a secret");
       const request = await dbStub(auth, input.siteId).createSecretRequest(auth, {

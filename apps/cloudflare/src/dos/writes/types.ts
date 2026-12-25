@@ -20,6 +20,7 @@ import type { DatabaseLiveQuery } from "../database-live-query.ts";
 import type { DatabaseRolesStore } from "../database-roles.ts";
 import type { DatabaseRulesStore } from "../database-rules.ts";
 import type { DatabaseSessionsStore } from "../database-sessions.ts";
+import type { DatabaseTriggersStore } from "../database-triggers.ts";
 import type { RecordStore } from "../record-store.ts";
 
 export interface DatabaseWritesMeta {
@@ -153,6 +154,7 @@ export interface DatabaseWritesDependencies {
   assetsStore: Pick<DatabaseAssetsStore, "adjustAssetRefCountsSync" | "expandRecordAssets">;
   indexes: Pick<DatabaseIndexes, "writeRecordSync" | "deleteRecordSync" | "incomingDeleteActionsSync">;
   changeLog: Pick<ChangeLog, "appendSync">;
+  triggersStore: Pick<DatabaseTriggersStore, "recordWritesSync">;
   liveQuery: Pick<DatabaseLiveQuery, "dispatchChanges">;
   rulesStore: Pick<DatabaseRulesStore, "rulesForPath" | "assertIdempotentRecordReplayAllowedSync">;
   rolesStore: Pick<DatabaseRolesStore, "assertOwner" | "getPrincipalRolesSync" | "listStakeholderUserIdsSync">;

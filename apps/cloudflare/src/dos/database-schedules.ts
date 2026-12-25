@@ -102,7 +102,7 @@ export class DatabaseSchedulesStore {
   }
 
   reconcileFromGitSync(
-    specs: readonly BindingScheduleCreate[],
+    specs: readonly BindingScheduleCreate[] | null,
     actor: AuditActor,
     isOrgAdmin: boolean,
     nowIso: string,

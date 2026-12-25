@@ -98,7 +98,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | :--- | :--- |
 | `code_execute` | Run TypeScript/JavaScript (`export default async function (env) { ... }`) against the site as yourself, in a fresh sandbox. Its `env` is a page's: `CALLER`, `DB` (the site's database as you, Security Rules enforced), and the site's Git-deployed [stored bindings](/docs/code) as `env.NAME`: many reads, writes, and binding calls in one step |
 | `code_describe` | What `env` holds for you, or one entry's TypeScript declarations (and a binding's source when you may read it). Call it before writing code |
-| `bindings_manage` | Read-only inspection of Git-deployed stored bindings (`bindings/*.ts`): `list` / `get` (`data:read`) |
+| `bindings_manage` | Read-only inspection of Git-deployed stored bindings (`bindings/*.ts`): `list` / `get` (`data:read`), `triggers` (site owners) |
 
 ### 6. Coordinate Sessions, Shared Page Views & Self-Serve Docs
 

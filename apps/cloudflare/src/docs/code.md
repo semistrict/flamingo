@@ -114,6 +114,11 @@ Declare each binding in `flamingo.jsonc`:
   "schedules": [
     { "name": "close-overdue", "bindingName": "TASKS", "method": "sweep", "schedule": "0 3 * * *" },
   ],
+  // Optional calls because of documents (see Triggers below)
+  "triggers": [
+    { "name": "task-done", "match": "tasks/{task}", "on": ["update"], "bindingName": "TASKS", "method": "onTaskChange" },
+    { "name": "reminders", "match": "tasks/{task}", "at": "remindAt", "bindingName": "TASKS", "method": "onReminder" },
+  ],
 }
 ```
 
@@ -163,6 +168,36 @@ await env.TALLY.follow((total) => render(total));   // now, and after every chan
 - A watch lasts until its `close()`, or until the binding instance stops: when the page goes away or the client's `env.close()` (a connection's instance), or when the run ends (`code_execute`). Callbacks a caller passes to a binding's own methods stay usable for as long as the instance does: there is nothing to dispose. A method of an object the binding returned (an `RpcTarget`) gets a callback for that one call only: keep `callback.dup()` to call it later, as `examples/board` does in `Channel.tail`.
 - Pass on what the caller may see, not the raw records: the binding decides, as for everything else. `examples/polls` pushes each viewer their own poll list, never a ballot.
 
+## Triggers: Calls Because of Documents
+
+A trigger, declared in `flamingo.jsonc`, calls a binding's method with nobody connected and nothing kept open:
+
+```jsonc
+"triggers": [
+  // After documents are written: any of create, update, delete
+  { "name": "notify", "match": "tasks/{task}", "on": ["create", "update"], "bindingName": "TASKS", "method": "onTaskChange" },
+  // When the time in a field comes
+  { "name": "reminders", "match": "tasks/{task}", "at": "remindAt", "bindingName": "TASKS", "method": "onReminder" },
+]
+```
+
+```ts
+// In the binding
+async onReminder({ params, record }: FlamingoTriggerEvent): Promise<void> {
+  if (this.env.CALLER.principalType !== "service") throw new Error("not yours to call");
+  await this.env.DB.create("notices", { task: params.task, text: record!.data.title });
+}
+```
+
+- **One-off wake-ups are data.** `at` names a field (dots reach into maps) holding an ISO 8601 date and time or a server timestamp. Write the field to be called then, change it to be called at another time instead, clear it (or delete the document) to call it off. The method may set the next time itself. For something that recurs whatever the documents say, use `schedules`.
+- **The method gets** `{ trigger, type, path, params, seq, attempt, record }`, with the document as it is when the call is made (`null` once deleted). `type` is `create`, `update`, `delete` or `due`. Writes to one document in quick succession become one call that tells what came of them.
+- **At least once.** A call is owed from the very transaction of the write, and made within moments. If the method throws, it is called again after 15 seconds, then after ever longer waits, 8 times in all, before Flamingo gives up and tells the site's owners. So make a repeat harmless: check the state you are about to change, or keep `seq` with what you write.
+- **No loops.** What a write trigger's own call writes sets off no write triggers. It does set times, and what a time trigger's call writes sets off write triggers.
+- **On deploy,** a new `at` trigger also minds the times documents already hold, those past included; a new `on` trigger starts with the next write. Rolling back to a checkpoint does the same.
+- **Methods are public.** Whoever may invoke the binding can call them too, with any event: check `this.env.CALLER.principalType === "service"` as above, or do only what the database says is due, as `examples/board` does.
+
+A site has at most 20 triggers. `bindings_manage({ siteId, action: "triggers" })` and the Console's Bindings tab show what each still owes and its last error; the failures are in the site log.
+
 ## Trust: Bindings Are Server Code
 
 Security Rules govern **direct access from outside**: clients, pages, agents calling `records_*`, and `env.DB` in code and pages. A binding is server code the site's owners deployed via Git, so, like a service key, its `this.env.DB` reads and writes with no rules at all, whatever its caller's credential allows. The binding is where access is enforced, from `this.env.CALLER`.
@@ -194,6 +229,7 @@ With these rules, members can't read or edit `polls` at all, but they can vote t
 | `code_describe` | `flamingo code types [NAME]` | What `env` holds for you, or one entry in full (`name`): TypeScript declarations (a binding's, extracted from its source), and a binding's source when Security Rules let you read it. |
 | `bindings_manage` (`action: "list"`) | `flamingo bindings list` | Read-only list of every Git-deployed binding's definition. |
 | `bindings_manage` (`action: "get"`) | `flamingo bindings list` / MCP | One deployed binding's definition and source. |
+| `bindings_manage` (`action: "triggers"`) | `flamingo bindings triggers` | The site's triggers, and how they are doing (owners). |
 
 ## Logs, Limits and Accounting
 

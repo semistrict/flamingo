@@ -16,6 +16,7 @@ import {
   type FullTextFieldsSpec,
   type IndexedFieldsSpec,
   type SiteThemeMode,
+  type TriggerSpec,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import type { DatabaseDO } from "../src/dos/database-do.ts";
@@ -48,6 +49,7 @@ export interface DeployTestConfigInput {
   /** Map of binding name -> `{ description, source }` (or `null` to delete when merging). */
   bindings?: Record<string, { description: string; source: string } | null>;
   schedules?: BindingScheduleCreateInput[];
+  triggers?: TriggerSpec[];
   /** Extra raw files to add to the commit tree. */
   files?: TestSiteFiles;
   ref?: string;
@@ -220,6 +222,7 @@ function buildConfigTree(
   if (config.schedules !== undefined) {
     manifest.schedules = config.schedules;
   }
+  if (config.triggers !== undefined) manifest.triggers = config.triggers;
 
   if (Object.keys(manifest).length > 0) {
     files.delete("flamingo.json");

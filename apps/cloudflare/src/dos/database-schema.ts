@@ -18,6 +18,7 @@ import { ROLES_TABLE_SQL } from "./database-roles.ts";
 import { RULES_TABLES_SQL } from "./database-rules.ts";
 import { SCHEDULE_TABLES_SQL } from "./database-schedules.ts";
 import { SESSIONS_TABLES_SQL } from "./database-sessions.ts";
+import { TRIGGER_TABLES_SQL } from "./database-triggers.ts";
 import { PAGE_API_COLUMN_MIGRATIONS, PAGE_API_TABLES_SQL } from "./page-apis.ts";
 import { VIEW_SQL } from "./page-views.ts";
 import { RECORD_TABLES_SQL } from "./record-store.ts";
@@ -78,6 +79,8 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
     ${DATABASE_AUDIT_SQL}
 
     ${SCHEDULE_TABLES_SQL}
+
+    ${TRIGGER_TABLES_SQL}
 
   `);
   sql.exec(SCHEDULED_TASKS_SQL);

@@ -799,25 +799,30 @@ class Store {
     });
   }
 
-  /** Post what is due by now, and give back tasks whose holder stopped renewing. */
-  async sweep(): Promise<void> {
+  /** Send a scheduled post, if it is due. */
+  async sendDue(id: string): Promise<void> {
     const now = new Date().toISOString();
-    const due = await this.all<ScheduleDoc>({ collection: "schedules", where: { state: "active" } });
-    for (const schedule of due.filter(({ data }) => data.nextAt !== null && data.nextAt <= now)) {
-      await this.#send(schedule, now).catch(async (err: unknown) => {
-        // Someone else sent it, or called it off, meanwhile.
-        if (String((err as Error).message).startsWith("already_sent")) return;
-        console.warn(`scheduled post ${schedule.id} failed:`, err);
-        await this.db.update(schedule.path, { state: "failed", nextAt: null, error: String((err as Error).message) });
-      });
+    const schedule = await this.get<ScheduleDoc>(`schedules/${id}`);
+    if (schedule?.data.state !== "active" || schedule.data.nextAt === null || schedule.data.nextAt > now) return;
+    try {
+      await this.#send(schedule, now);
+    } catch (err) {
+      const { code, message } = err as Partial<FlamingoError> & Error;
+      // Someone else sent it, or called it off, meanwhile.
+      if (message.startsWith("already_sent")) return;
+      // The database's trouble, not the post's: the trigger calls again.
+      if (code !== undefined) throw err;
+      await this.db.update(schedule.path, { state: "failed", nextAt: null, error: message });
     }
-    const held = await this.all<TaskDoc>({ collection: "tasks", where: { state: "claimed" } });
-    for (const { id, data } of held.filter(({ data: task }) => isOpen(task, now))) {
-      await this.changeTask(id, data.claimedBy ?? data.createdBy, (task, at) => {
-        if (!isOpen(task, at)) return {};
-        return { state: "ready", claimedBy: null, leaseUntil: null, epoch: task.epoch + 1, readyAt: at };
-      });
-    }
+  }
+
+  /** Give back a task whose holder stopped renewing its lease. */
+  async freeLapsed(id: string): Promise<void> {
+    const { data } = await this.task(id);
+    await this.changeTask(id, data.claimedBy ?? data.createdBy, (task, at) => {
+      if (task.state !== "claimed" || !isOpen(task, at)) return {};
+      return { state: "ready", claimedBy: null, leaseUntil: null, epoch: task.epoch + 1, readyAt: at };
+    });
   }
 
   async #send(schedule: Stored<ScheduleDoc>, now: string): Promise<void> {
@@ -1710,11 +1715,6 @@ class Board extends RpcTarget {
       return `${name}@${version}`;
     });
   }
-
-  /** Post now what was scheduled for by now. The board does so by itself every few minutes. */
-  async sweep(): Promise<void> {
-    await this.#self.store.sweep();
-  }
 }
 
 /* ----------------------------- Reading and claiming ----------------------------- */
@@ -2005,8 +2005,16 @@ export default class BoardBinding {
     return new Board(new Self(this.env, name));
   }
 
-  /** Send due posts and free abandoned tasks: runs every few minutes (`schedules` in flamingo.jsonc). */
-  async sweep(): Promise<void> {
-    await new Store(this.env.DB).sweep();
+  // Called by the triggers in flamingo.jsonc, at the time a document names. Anyone who may use the
+  // board can call them too, so each does only what is due.
+
+  /** A scheduled post's time came. */
+  async onPostDue({ params }: FlamingoTriggerEvent): Promise<void> {
+    await new Store(this.env.DB).sendDue(params.schedule!);
+  }
+
+  /** The time until which a task was held passed. */
+  async onLeaseOver({ params }: FlamingoTriggerEvent): Promise<void> {
+    await new Store(this.env.DB).freeLapsed(params.task!);
   }
 }

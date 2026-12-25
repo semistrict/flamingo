@@ -254,11 +254,12 @@ export async function deleteSchedule(
 /**
  * Reconcile declarative cron schedules from `flamingo.jsonc` inside a Git push's `transactionSync()`.
  * Matches existing schedules by `name` and preserves runtime state (`enabled`/paused, `next_run_at`,
- * `consecutive_failures`, `last_*`, and `_binding_schedule_runs`).
+ * `consecutive_failures`, `last_*`, and `_binding_schedule_runs`). With no `schedules` declared at
+ * all (`null`), those made in the Console stay, and those Git declared before go.
  */
 export function reconcileSchedulesFromGitSync(
   ctx: ScheduleStoreContext,
-  specs: readonly BindingScheduleCreate[],
+  declared: readonly BindingScheduleCreate[] | null,
   actor: AuditActor,
   isOrgAdmin: boolean,
   nowIso: string,
@@ -269,17 +270,21 @@ export function reconcileSchedulesFromGitSync(
     .exec<ScheduleRow>("SELECT * FROM _binding_schedules")
     .toArray();
   const existingByName = new Map(existingRows.map((r) => [r.name, r]));
+  const specs = declared ?? [];
   const nextNames = new Set(specs.map((s) => s.name));
   let changed = false;
+  // Nobody signed in made it: an import did, from Git, before `from_git` was kept.
+  const fromGit = (row: ScheduleRow) => row.from_git === 1 || row.created_by === null;
 
   for (const prev of existingRows) {
-    if (!nextNames.has(prev.name)) {
+    if (declared ? !nextNames.has(prev.name) : fromGit(prev)) {
       ctx.deps.sql.exec("DELETE FROM _binding_schedule_runs WHERE schedule_id = ?", prev.id);
       ctx.deps.sql.exec("DELETE FROM _binding_schedules WHERE id = ?", prev.id);
       changed = true;
     }
   }
 
+  if (declared) ctx.deps.sql.exec("UPDATE _binding_schedules SET from_git = 1");
   for (const spec of specs) {
     const argsJson = JSON.stringify(spec.args);
     const prev = existingByName.get(spec.name);
@@ -316,8 +321,8 @@ export function reconcileSchedulesFromGitSync(
       const nextRunAt = spec.enabled ? computeNextRunAt(spec.schedule, nowMs) : null;
       ctx.deps.sql.exec(
         `INSERT INTO _binding_schedules
-          (id, name, binding_name, method, args_json, schedule_expr, enabled, next_run_at, last_run_at, last_status, last_duration_ms, last_error, created_by, created_by_org_admin, consecutive_failures, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 0, ?, ?)`,
+          (id, name, binding_name, method, args_json, schedule_expr, enabled, next_run_at, last_run_at, last_status, last_duration_ms, last_error, created_by, created_by_org_admin, consecutive_failures, from_git, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, 0, 1, ?, ?)`,
         id,
         spec.name,
         spec.bindingName,

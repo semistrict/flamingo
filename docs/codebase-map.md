@@ -40,6 +40,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `database-objects.ts`, `asset-uploads.ts` | R2 `$asset` lifecycle, ref-counting, per-object SSE-C key derivation, and single/multipart upload coordination |
 | `database-logs.ts`, `change-log.ts`, `checkpoint-parts.ts` | Unified site log (`page`, `request`, `api`, `code`), LiveQuery sequence log, and PITR checkpoint snapshots |
 | `database-git.ts`, `git-objects.ts`, `git-browse.ts`, `git-site-serving.ts`, `git-config-activation.ts` | The site's Git repository: refs, pushes and garbage collection; stored objects (SQLite or R2); reading files, the log and a commit's changes for the Console; serving the live site; activating pushed configuration |
+| `database-schedules.ts`, `schedules/`, `database-triggers.ts`, `triggers/`, `binding-call.ts` | Calls Flamingo makes to stored bindings: on a schedule, when documents are written, or when a time they hold comes |
 | `page-apis.ts`, `page-views.ts`, `scheduled-tasks.ts` | Git-activated outside API declarations, shared live page views, and DO alarm/scheduled tasks |
 
 ### Ordered Worker HTTP Domain Handlers (`apps/cloudflare/src/api/`)

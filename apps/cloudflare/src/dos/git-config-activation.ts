@@ -1,6 +1,7 @@
 import {
   DEFAULT_RULES_SOURCE,
   prepareRulesBundle,
+  triggerProblem,
   type PreparedRulesBundle,
 } from "@flamingo/core";
 import {
@@ -18,22 +19,25 @@ import {
   DEFAULT_BINDINGS_DIR,
   DEFAULT_RULES_FILENAME,
   FlamingoError,
-  FORBIDDEN_SCHEDULE_METHODS,
   isSecretEnvRef,
   isSecretRef,
   isSecretWrite,
   isValidApiId,
   MAX_SCHEDULES_PER_DATABASE,
+  MAX_TRIGGERS_PER_DATABASE,
   parseJsonc,
   PROJECT_MANIFEST_FILENAMES,
   RESERVED_ENV_NAMES,
+  TriggerSpecSchema,
   type BindingScheduleCreate,
   type SiteApi,
+  type TriggerSpec,
 } from "@flamingo/protocol";
+import type { z } from "zod";
+import { isCallableMethod } from "./binding-call.ts";
 import type { ValidatedBinding } from "./database-bindings.ts";
 import { DEPLOY_REF, MAIN_REF } from "./git-site-serving.ts";
 import { API_VIRTUAL_COLLECTION, parsePageApi } from "./page-apis.ts";
-import { DISALLOWED_SCHEDULE_METHODS } from "./schedules/types.ts";
 
 const textDecoder = new TextDecoder("utf-8", { fatal: false });
 
@@ -44,6 +48,8 @@ export interface PreparedGitConfig {
   bindings: ValidatedBinding[];
   /** Non-null only when `flamingo.jsonc` explicitly declares a `schedules` array. */
   schedules: BindingScheduleCreate[] | null;
+  /** Triggers live in Git only: none declared means none. */
+  triggers: TriggerSpec[];
 }
 
 export interface PrepareGitConfigDeps {
@@ -205,6 +211,51 @@ function isBindingSourceFilename(name: string): boolean {
 function bindingNameFromFilename(name: string): string {
   const stem = name.replace(/\.(?:ts|js)$/i, "");
   return stem.toUpperCase().replace(/[^A-Z0-9_]/g, "_");
+}
+
+/** What calls a binding's method: the schedules or the triggers a manifest declares, checked against its bindings. */
+function parseBindingCallers<T extends { name: string; bindingName: string; method: string }>(
+  file: string,
+  kind: "schedule" | "trigger",
+  declared: unknown,
+  schema: z.ZodType<T>,
+  most: number,
+  bindings: readonly ValidatedBinding[],
+): T[] {
+  if (!Array.isArray(declared)) throw new FlamingoError("INVALID_QUERY", `${file}: '${kind}s' must be an array.`);
+  if (declared.length > most) {
+    throw new FlamingoError("QUOTA_EXCEEDED", `A database can declare at most ${most} ${kind}s (found ${declared.length}).`);
+  }
+  const names = new Set<string>();
+  return declared.map((input: unknown, i) => {
+    const parsed = schema.safeParse(input);
+    if (!parsed.success) {
+      const { issues } = parsed.error;
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Invalid ${kind} at ${kind}s[${i}]: ${issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ")}`,
+        { details: { issues } },
+      );
+    }
+    const spec = parsed.data;
+    const label = `${kind === "schedule" ? "Schedule" : "Trigger"} '${spec.name}'`;
+    if (names.has(spec.name)) throw new FlamingoError("INVALID_QUERY", `Duplicate ${kind} name '${spec.name}' in ${file}.`);
+    names.add(spec.name);
+    const binding = bindings.find(({ name }) => name === spec.bindingName);
+    if (!binding) {
+      throw new FlamingoError("INVALID_QUERY", `${label} references unknown binding '${spec.bindingName}'.`, {
+        hint: `Declare binding '${spec.bindingName}' in bindings/ or ${file} before a ${kind} calls it.`,
+      });
+    }
+    if (!isCallableMethod(spec.method) || !binding.methods.includes(spec.method)) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `${label} references unknown or disallowed method '${spec.method}' on binding '${spec.bindingName}'.`,
+        { details: { bindingName: spec.bindingName, method: spec.method, availableMethods: binding.methods } },
+      );
+    }
+    return spec;
+  });
 }
 
 /**
@@ -429,62 +480,16 @@ export async function prepareGitConfigFromCommit(
     bindings.push(await deps.validateBindingSource(name, input));
   }
 
-  // 5. Optional declarative cron schedules (`manifest.schedules`)
-  let schedules: BindingScheduleCreate[] | null = null;
-  if (manifest.schedules !== undefined) {
-    if (!Array.isArray(manifest.schedules)) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `${manifestFilename ?? "flamingo.jsonc"}: 'schedules' must be an array.`,
-      );
-    }
-    if (manifest.schedules.length > MAX_SCHEDULES_PER_DATABASE) {
-      throw new FlamingoError(
-        "QUOTA_EXCEEDED",
-        `A database can declare at most ${MAX_SCHEDULES_PER_DATABASE} scheduled automations (found ${manifest.schedules.length}).`,
-      );
-    }
-    const bindingsByName = new Map(bindings.map((b) => [b.name, b]));
-    const seenNames = new Set<string>();
-    const parsedSchedules: BindingScheduleCreate[] = [];
-    for (let i = 0; i < manifest.schedules.length; i++) {
-      const parsed = BindingScheduleCreateSchema.safeParse(manifest.schedules[i]);
-      if (!parsed.success) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `Invalid schedule at schedules[${i}]: ${parsed.error.issues
-            .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
-            .join("; ")}`,
-          { details: { issues: parsed.error.issues } },
-        );
-      }
-      const spec = parsed.data;
-      if (seenNames.has(spec.name)) {
-        throw new FlamingoError("INVALID_QUERY", `Duplicate schedule name '${spec.name}' in flamingo.jsonc.`);
-      }
-      seenNames.add(spec.name);
-      const binding = bindingsByName.get(spec.bindingName);
-      if (!binding) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `Schedule '${spec.name}' references unknown binding '${spec.bindingName}'.`,
-          { hint: `Declare binding '${spec.bindingName}' in bindings/ or flamingo.jsonc before scheduling it.` },
-        );
-      }
-      if (
-        FORBIDDEN_SCHEDULE_METHODS.has(spec.method) ||
-        DISALLOWED_SCHEDULE_METHODS.has(spec.method) ||
-        !binding.methods.includes(spec.method)
-      ) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `Schedule '${spec.name}' references unknown or disallowed method '${spec.method}' on binding '${spec.bindingName}'.`,
-          { details: { bindingName: spec.bindingName, method: spec.method, availableMethods: binding.methods } },
-        );
-      }
-      parsedSchedules.push(spec);
-    }
-    schedules = parsedSchedules;
+  // 5. What calls the bindings: cron schedules (`manifest.schedules`) and triggers (`manifest.triggers`)
+  const file = manifestFilename ?? "flamingo.jsonc";
+  const schedules =
+    manifest.schedules === undefined
+      ? null
+      : parseBindingCallers(file, "schedule", manifest.schedules, BindingScheduleCreateSchema, MAX_SCHEDULES_PER_DATABASE, bindings);
+  const triggers = parseBindingCallers(file, "trigger", manifest.triggers ?? [], TriggerSpecSchema, MAX_TRIGGERS_PER_DATABASE, bindings);
+  for (const trigger of triggers) {
+    const problem = triggerProblem(trigger);
+    if (problem) throw new FlamingoError("INVALID_QUERY", `Trigger '${trigger.name}': ${problem}.`);
   }
 
   return {
@@ -493,5 +498,6 @@ export async function prepareGitConfigFromCommit(
     apis,
     bindings,
     schedules,
+    triggers,
   };
 }

@@ -39,13 +39,12 @@ Work that outlasts a run keeps `await claim.token` and goes on with `board.task(
 | --- | --- |
 | `bindings/board.ts` | Everything that changes the board, and who may. A write and all it brings about (counters, inboxes, tasks it frees) is one atomic batch. |
 | `flamingo.rules` | Members read the board; an inbox is its owner's alone; nobody writes except through the binding, or reads the tokens that prove who holds a task. |
-| `flamingo.jsonc` | Indexes (messages are read a page at a time, however many there are), and the schedule that sends posts while nobody has the board open. |
+| `flamingo.jsonc` | Indexes (messages are read a page at a time, however many there are), and the triggers that send scheduled posts and free abandoned tasks on time. |
 | `pages/` | The page: live queries to read, `env.BOARD` to write. Preact and `htm`, no build step. |
 
 ## What differs from the original
 
 - **No `vb` command, watchers or connections** to Slack, GitHub or Linear. Agents call `env.BOARD` through Flamingo's own MCP server and CLI.
 - **Everyone in the organization sees every channel.** There are no private channels or access grants.
-- **Scheduled posts** go out on time while their author has the board open, and within 15 minutes otherwise.
 - **A plan has at most 30 tasks** (100 in the original), so it fits in one atomic write.
 - **A claim made in the page** lasts while the page stays open.

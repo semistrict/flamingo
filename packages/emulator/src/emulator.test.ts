@@ -317,10 +317,10 @@ match /secrets/{secretId} {
     const projectDir = makeTempDir("flamingo-emu-project-");
     mkdirSync(join(projectDir, "bindings"));
     writeFileSync(join(projectDir, "bindings", "tasks.ts"), "export class Tasks {}");
-    writeFileSync(join(projectDir, "flamingo.jsonc"), JSON.stringify({ name: "app", schedules: [] }));
+    writeFileSync(join(projectDir, "flamingo.jsonc"), JSON.stringify({ name: "app", schedules: [], triggers: [] }));
     const emu = await startEmulator({ dataDir: makeTempDir(), projectDir, loadProjectConfig: true, port: 0 });
     handles.push(emu);
-    expect(emu.skippedConfig).toEqual(["bindings/tasks.ts", "flamingo.jsonc schedules"]);
+    expect(emu.skippedConfig).toEqual(["bindings/tasks.ts", "flamingo.jsonc schedules", "flamingo.jsonc triggers"]);
 
     const { commands } = (await (await fetch(`${emu.url}/v1/commands`)).json()) as { commands: { name: string }[] };
     const names = commands.map((command) => command.name);

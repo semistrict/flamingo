@@ -36,8 +36,11 @@
       "source": "bindings/board.ts",
     },
   },
-  // Sends scheduled posts and frees abandoned tasks while nobody has the board open (an open page
-  // does so on time).
-  "schedules": [{ "name": "sweep", "bindingName": "BOARD", "method": "sweep", "schedule": "every 15m" }],
+  // Calls to the binding at the time a document names: a post's when it is due, a task's when its
+  // holder stopped renewing it.
+  "triggers": [
+    { "name": "scheduled-posts", "match": "schedules/{schedule}", "at": "nextAt", "bindingName": "BOARD", "method": "onPostDue" },
+    { "name": "lapsed-leases", "match": "tasks/{task}", "at": "leaseUntil", "bindingName": "BOARD", "method": "onLeaseOver" },
+  ],
   "seed": "seed.jsonc",
 }

@@ -30,6 +30,8 @@ export const SCHEDULE_TABLES_SQL = `
     created_by TEXT,
     created_by_org_admin INTEGER NOT NULL DEFAULT 0,
     consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    -- Whether Git declares it: then it goes when Git no longer does.
+    from_git INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -58,6 +60,7 @@ export const SCHEDULE_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string,
   ["_binding_schedules", "created_by", "TEXT"],
   ["_binding_schedules", "created_by_org_admin", "INTEGER NOT NULL DEFAULT 0"],
   ["_binding_schedules", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0"],
+  ["_binding_schedules", "from_git", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 export const MAX_DUE_SCHEDULES_PER_TICK = 5;
@@ -66,7 +69,6 @@ export const DEFAULT_RUN_HISTORY_LIMIT = 20;
 export const MAX_RESULT_PREVIEW_LENGTH = 1_000;
 export const MAX_ERROR_MESSAGE_LENGTH = 1_000;
 const CROCKFORD_BASE32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-export const DISALLOWED_SCHEDULE_METHODS: ReadonlySet<string> = new Set(["then", "fetch"]);
 export const PAUSED_REVOKED_OWNER_ERROR = "Paused: creator is no longer a database owner";
 
 export type ScheduleRow = {
@@ -85,6 +87,7 @@ export type ScheduleRow = {
   created_by: string | null;
   created_by_org_admin: number;
   consecutive_failures: number;
+  from_git: number;
   created_at: string;
   updated_at: string;
 };

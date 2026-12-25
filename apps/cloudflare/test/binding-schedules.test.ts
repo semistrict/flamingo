@@ -1094,4 +1094,24 @@ describe("Wave 29B — Scheduled Automations on Stored Bindings", () => {
       restore();
     }
   });
+
+  it("drops the schedules Git declared once it declares none, and keeps those made in the Console", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const { ownerAuth, db } = await setupConsoleDatabase("from-git");
+      const names = async () => ((await db.listSchedules(ownerAuth)) as BindingSchedule[]).map(({ name }) => name);
+      const call = { bindingName: "ROLLUPS", method: "summarize", args: ["x", 1], schedule: "every 1h" };
+      await deployTestConfigDo(db, ownerAuth, {
+        bindings: { ROLLUPS: { description: "Task rollups.", source: ROLLUP_BINDING_SOURCE } },
+        schedules: [{ name: "declared", ...call }],
+      });
+      await db.createSchedule(ownerAuth, { name: "by hand", ...call });
+      const manifest = { bindings: { ROLLUPS: { description: "Task rollups.", source: "bindings/rollups.ts" } } };
+      await deployTestConfigDo(db, ownerAuth, { files: { "flamingo.jsonc": JSON.stringify(manifest) } });
+      expect(await names()).toEqual(["by hand"]);
+    } finally {
+      restore();
+    }
+  });
 });

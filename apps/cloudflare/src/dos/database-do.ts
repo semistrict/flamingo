@@ -41,6 +41,7 @@ import type {
   StoredObjectRef,
   ViewAction,
   InstalledBinding,
+  TriggerStatus,
 } from "@flamingo/protocol";
 import type {
   CodeEnvGrant,
@@ -170,6 +171,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     quotaResetsAt: string | null;
   }> {
     this.stores.schedulesStore.purgeSync();
+    this.stores.triggersStore.purgeSync();
     return this.stores.lifecycle.purgeAllData();
   }
 
@@ -624,6 +626,11 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async runDueSchedules(nowMs = Date.now()): Promise<{ executed: number }> {
     return this.stores.schedulesStore.runDueSchedules(nowMs);
+  }
+
+  /** The triggers its Git repository declares, and how they are doing. */
+  async listTriggers(auth: AuthContext): Promise<TriggerStatus[]> {
+    return this.stores.triggersStore.list(auth);
   }
 
   /* ----------------------------- Outside APIs (`flamingo:apis`) ----------------------------- */

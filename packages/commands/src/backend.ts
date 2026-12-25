@@ -1,6 +1,7 @@
 import type {
   ActiveRulesBundle,
   Team,
+  TriggerStatus,
   TeamDetails,
   TeamInput,
   TeamMember,
@@ -335,6 +336,8 @@ export interface FlamingoBackend {
   codeDescribe(auth: AuthContext, input: { siteId: string; name?: string }): Promise<EnvEntryInfo[] | EnvEntryDescription>;
   /** Every installed binding's definition (read-only from Git). */
   bindingsList(auth: AuthContext, input: { siteId: string }): Promise<{ bindings: InstalledBinding[] }>;
+  /** What calls bindings when documents are written or a time comes, and how it is doing (owners). */
+  triggersList(auth: AuthContext, input: { siteId: string }): Promise<{ triggers: TriggerStatus[] }>;
   /** One stored binding's definition and source (read-only from Git). */
   bindingsGet(auth: AuthContext, input: { siteId: string; name: string }): Promise<unknown>;
   secretsRequest(

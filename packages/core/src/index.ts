@@ -2,6 +2,7 @@ export * from "./markers.ts";
 export * from "./query.ts";
 export * from "./indexing.ts";
 export * from "./ordered-index.ts";
+export * from "./triggers.ts";
 export * from "./rules/index.ts";
 export * from "./search.ts";
 export * from "./assets.ts";

@@ -6,6 +6,7 @@ import {
   parseInput,
   type BindingSchedule,
   type BindingScheduleRun,
+  type TriggerStatus,
 } from "@flamingo/protocol";
 import { bindingModule, type CodeRuntime, type StoredBinding } from "@flamingo/core";
 import type { Env } from "../../env.ts";
@@ -31,6 +32,10 @@ export interface ConsoleDatabaseSchedulesResponse {
   schedules: BindingSchedule[];
 }
 
+export interface ConsoleDatabaseTriggersResponse {
+  triggers: TriggerStatus[];
+}
+
 export interface ConsoleScheduleMutationResponse {
   schedule: BindingSchedule;
 }
@@ -53,6 +58,7 @@ const MAX_CONSOLE_SCHEDULE_REQUEST_BYTES = 32 * 1024;
 
 const CONSOLE_DATABASE_BINDINGS_RE = /^\/api\/console\/sites\/([^/]+)\/bindings$/;
 const CONSOLE_DATABASE_SCHEDULES_RE = /^\/api\/console\/sites\/([^/]+)\/schedules$/;
+const CONSOLE_DATABASE_TRIGGERS_RE = /^\/api\/console\/sites\/([^/]+)\/triggers$/;
 const CONSOLE_DATABASE_SCHEDULE_ITEM_RE = /^\/api\/console\/sites\/([^/]+)\/schedules\/([^/]+)$/;
 const CONSOLE_DATABASE_SCHEDULE_RUN_RE = /^\/api\/console\/sites\/([^/]+)\/schedules\/([^/]+)\/run$/;
 const CONSOLE_DATABASE_SCHEDULE_RUNS_RE = /^\/api\/console\/sites\/([^/]+)\/schedules\/([^/]+)\/runs$/;
@@ -314,6 +320,19 @@ export async function handleConsoleBindingsAndCodeRequest(
       const patch = parseInput(BindingScheduleUpdateSchema, body, "schedule update");
       const schedule = await plainRpc<BindingSchedule>(db.updateSchedule(auth, scheduleId, patch));
       const payload: ConsoleScheduleMutationResponse = { schedule };
+      return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+    } catch (err) {
+      return jsonError(err, { "Cache-Control": "no-store" });
+    }
+  }
+
+  const dbTriggersMatch = CONSOLE_DATABASE_TRIGGERS_RE.exec(url.pathname);
+  if (dbTriggersMatch) {
+    if (request.method !== "GET") return methodNotAllowed("GET", request.method);
+    try {
+      const databaseId = decodePathSegment(dbTriggersMatch[1]!, "database ID");
+      const { auth, db } = await requireConsoleDbOwner(request, env, databaseId, "list triggers");
+      const payload: ConsoleDatabaseTriggersResponse = { triggers: await plainRpc<TriggerStatus[]>(db.listTriggers(auth)) };
       return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
     } catch (err) {
       return jsonError(err, { "Cache-Control": "no-store" });

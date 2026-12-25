@@ -122,7 +122,7 @@ npx @semistrict/flamingo dev --upstream http://localhost:5173
 
 - **Direct disk serving:** Static files in `site/` (or `site.dir` in `flamingo.jsonc`) are served directly from disk on every reload — zero push step needed during local iteration.
 - **Instant config reload:** Editing `flamingo.rules`, `flamingo.jsonc`, or `apis/*.jsonc` reloads rules, indexes, and APIs into the local emulator automatically (disable with `--no-watch`).
-- **Not in the emulator:** It cannot run code or render pages, so it does not offer `code_execute`, `code_describe`, `bindings_manage` or `site_preview`, and leaves out your stored bindings (`bindings/*.ts`) and schedules (`dev` names them on startup). Open the printed URLs in a browser to check pages, and deploy to test bindings.
+- **Not in the emulator:** It cannot run code or render pages, so it does not offer `code_execute`, `code_describe`, `bindings_manage` or `site_preview`, and leaves out your stored bindings (`bindings/*.ts`), schedules and triggers (`dev` names them on startup). Open the printed URLs in a browser to check pages, and deploy to test bindings.
 - **Multi-user testing:** `dev` prints isolated browser URLs (`http://<handle>.localhost:<port>/...`) and bearer tokens for `@owner`, `@member`, `@viewer` (and any custom `dev.users` in `flamingo.jsonc`), plus `cliEnv` (`FLAMINGO_URL`, `FLAMINGO_ORG_ID`, `FLAMINGO_SITE_ID`, `FLAMINGO_TOKEN`) so you can run CLI commands against your local emulator.
 - **Persistent state:** Local SQLite and asset files persist under `~/.flamingo/emulator/<project>/` (override with `--data-dir <dir>`).
 
@@ -179,7 +179,9 @@ Example `flamingo.jsonc`:
     "TASKS": { "description": "Tasks, as objects.", "source": "bindings/tasks.ts" },
   },
   // Optional declarative cron schedules for stored bindings
-  // "schedules": [{ "id": "nightly", "binding": "TASKS", "method": "sweep", "cron": "0 3 * * *" }],
+  // "schedules": [{ "name": "nightly", "bindingName": "TASKS", "method": "sweep", "schedule": "0 3 * * *" }],
+  // Optional calls to stored bindings when documents are written, or when a time they hold comes
+  // "triggers": [{ "name": "reminders", "match": "tasks/{task}", "at": "remindAt", "bindingName": "TASKS", "method": "onReminder" }],
   "seed": "seed.jsonc",
   // Optional local dev overrides (ignored by production `deploy`)
   "dev": {

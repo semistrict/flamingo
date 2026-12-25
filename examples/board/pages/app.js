@@ -61,15 +61,6 @@ function App({ db, site, env }) {
     () => mine.records.filter(({ data }) => data.state === "active").sort((a, b) => a.data.nextAt.localeCompare(b.data.nextAt)),
     [mine.records],
   );
-  // An open page sends your posts on time; the board's own schedule sends them when none is.
-  const next = scheduled[0]?.data.nextAt;
-  useEffect(() => {
-    if (!next || !acting) return;
-    const wait = Math.min(Math.max(0, Date.parse(next) - Date.now()) + 250, 2 ** 31 - 1);
-    const timer = setTimeout(() => act(() => acting.board.sweep()), wait);
-    return () => clearTimeout(timer);
-  }, [next, acting]);
-
   useKeys((event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();

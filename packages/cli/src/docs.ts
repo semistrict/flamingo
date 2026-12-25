@@ -218,7 +218,7 @@ Every Flamingo Site has a built-in Git repository, a deployed static build, and 
 - \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`site/\`
 - \`npx @semistrict/flamingo clone <site> ./my-app\` — clone a live site's Git repository and link \`.flamingo.json\`
 - \`npx @semistrict/flamingo dev [dir]\` — run the local SQLite Flamingo emulator serving \`site/\` straight from disk with multi-user testing
-- \`npx @semistrict/flamingo deploy [dir]\` — push Git source (activating rules/indexes/APIs/bindings/schedules), run \`site.build\`, and deploy static output (\`--create\`, \`--seed\`, \`--dry-run\`)
+- \`npx @semistrict/flamingo deploy [dir]\` — push Git source (activating rules/indexes/APIs/bindings/schedules/triggers), run \`site.build\`, and deploy static output (\`--create\`, \`--seed\`, \`--dry-run\`)
 - In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live site) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at deploy time).
 
 Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.

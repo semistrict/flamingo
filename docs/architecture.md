@@ -34,7 +34,7 @@ Stateless Edge Worker (native fetch + capnweb /rpc + createMcpHandler /mcp + /si
   ├── /rpc: Cap'n Web object-capability RPC with promise pipelining (authenticate -> site -> admin/CRUD)
   ├── /mcp: OAuth 2.1-only Streamable HTTP MCP server
   ├── /console/*: Flamingo Console UI (/console, /console/sites/:siteId/:tab, /console/inbox, /console/starred, /console/settings/*)
-  ├── /v1/orgs/:org/sites/:site/git/*: Built-in per-site Git Smart HTTP repository (activates flamingo.rules, indexes, apis/*.jsonc, bindings/*.ts, schedules on push; serves static files from refs/flamingo/deploy or refs/heads/main)
+  ├── /v1/orgs/:org/sites/:site/git/*: Built-in per-site Git Smart HTTP repository (activates flamingo.rules, indexes, apis/*.jsonc, bindings/*.ts, schedules, triggers on push; serves static files from refs/flamingo/deploy or refs/heads/main)
   ├── /sites/:orgId/:siteId/*: Hosted site shell (holds the viewer's session) framing Git-deployed static files in an opaque-origin, network-less sandbox (`/sandbox/<sealed token>/*`); the page reaches its site's database via a Cap'n Web MessagePort bridge to the shell -> `root.site()`
   ├── <any site address>?flamingo_embed=1: the same page inside another app: a cookie-less shell (`src/browser/embed.ts`) whose viewer the app vouches for (`src/embed/`, `src/trusted-issuers/`, docs/auth-and-sessions.md), relaying WebMCP tools and prompts over the app's MessagePort (`packages/protocol/src/embed.ts`)
   ├── /npm/*, /fonts/*: jsDelivr npm and Google Fonts proxies for sandboxed pages; /__flamingo/{shell,client,ui}.js browser bundles
@@ -68,6 +68,7 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
    - Asset orphan & expired staging GC
    - Usage ledger flush (`DatabaseDO → OrgDO`)
    - Idempotency key expiry
+   - Scheduled binding calls, and those triggers owe
    - Index rebuilds, re-encryption of data stored in plaintext before every database encrypted its data, re-sealing legacy secrets
 
    No task is lost by failing: a due task is claimed (moved to a retry time with exponential backoff) before it runs, removed only after it succeeds (and only if it was not scheduled again meanwhile), and a failure is recorded on its row and never stops the other due tasks. Tasks continue unfinished work by scheduling themselves again. (`OrgDO` drives billing export and key rewraps from its own alarm.)
@@ -137,7 +138,9 @@ Code never runs inside `DatabaseDO` or the Worker's own isolate. The Worker runs
 5. A binding's `fetch()` reaches only `flamingo:apis` (`callInstalledApi`); one run's bindings may make 50 such calls.
 6. When the code returns or times out (60 s), the run ends: each isolate disposes every stub and promise its code got from a binding (the harness hands code each one behind a proxy and keeps the real one, since Workers RPC leaves disposing to the caller and an undisposed stub keeps the isolate behind it working), every binding instance is closed through its control (its methods stop working, its host is released) and its console output logged, and the hosts refuse further calls. Console output and failures go to the database log (`source: 'code'`); the caller's own code's output also comes back in the result.
 
-Bindings are reached only from code, pages and clients, never registered as MCP tools of their own, so the `/mcp` tool list stays constant whatever the databases hold.
+Triggers (`triggers` in `flamingo.jsonc`, `dos/database-triggers.ts`) call a binding because of a document. The write engine hands every write's changes, cascades included, to `recordWritesSync` in the write's own transaction, which keeps one `_trigger_events` row per trigger and document: due now for an `on` trigger, at the time the document names for an `at` trigger (the document is the wake-up: there is no timer to manage beside it). The `triggers` task then claims due rows (attempt counted, retry time set) before calling, so an eviction during a call repeats it, and removes a row only if its `seq` is still the one it told of. Up to 50 calls of one trigger share a run; one that failed before runs alone. The caller's `uid` (`sys_trigger:<name>`) is how writes made by a write trigger's call are kept from setting off write triggers.
+
+Bindings are reached only from code, pages, clients, schedules and triggers, never registered as MCP tools of their own, so the `/mcp` tool list stays constant whatever the databases hold.
 
 ### Watches: bindings push, callers never poll
 

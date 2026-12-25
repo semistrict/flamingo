@@ -307,6 +307,7 @@ export async function batchAttempt(
       }
     }
 
+    deps.triggersStore.recordWritesSync(hydrated, changes);
     deps.sessions.touchAgentFromAuthSync(hydrated, nowIso);
     if (opts?.clientMutationId && lastOpChangeIndex >= 0) {
       changes[lastOpChangeIndex]!.clientMutationId = opts.clientMutationId;

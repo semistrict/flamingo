@@ -1,16 +1,9 @@
-import {
-  BINDING_NAME_RE,
-  FORBIDDEN_SCHEDULE_METHODS,
-  FlamingoError,
-  RESERVED_ENV_NAMES,
-  SCHEDULE_METHOD_RE,
-  type AuthContext,
-} from "@flamingo/protocol";
+import { FlamingoError, type AuthContext } from "@flamingo/protocol";
 import { bindingModule } from "@flamingo/core";
 import { databaseCodeRunner, databaseCodeRuntime } from "../../code/service.ts";
+import { bindingCallSource, isCallableMethod } from "../binding-call.ts";
 import { serviceAuth } from "../service-auth.ts";
 import {
-  DISALLOWED_SCHEDULE_METHODS,
   MAX_RESULT_PREVIEW_LENGTH,
   safeParseArgs,
   type DatabaseSchedulesDependencies,
@@ -35,38 +28,9 @@ export function formatResultPreview(value: unknown): string | null {
   return `${text.slice(0, MAX_RESULT_PREVIEW_LENGTH - 1)}…`;
 }
 
-/**
- * Build a minimal, injection-safe ESM runner module that invokes `env[bindingName][method](...args)`
- * inside the Dynamic Worker Loader isolate.
- */
-export function buildScheduleRunnerSource(
-  bindingName: string,
-  method: string,
-  args: readonly unknown[],
-): string {
-  if (!BINDING_NAME_RE.test(bindingName) || RESERVED_ENV_NAMES.has(bindingName)) {
-    throw new FlamingoError("INVALID_QUERY", `Invalid binding name '${bindingName}'.`);
-  }
-  if (
-    !SCHEDULE_METHOD_RE.test(method) ||
-    FORBIDDEN_SCHEDULE_METHODS.has(method) ||
-    DISALLOWED_SCHEDULE_METHODS.has(method)
-  ) {
-    throw new FlamingoError("INVALID_QUERY", `Invalid binding method '${method}'.`);
-  }
-  const bindingLiteral = JSON.stringify(bindingName);
-  const methodLiteral = JSON.stringify(method);
-  const argsJson = JSON.stringify(args);
-  return [
-    "export default async function (env) {",
-    `  const binding = env[${bindingLiteral}];`,
-    "  if (!binding) {",
-    `    throw new Error(\`Stored binding \${${bindingLiteral}} is not available in env.\`);`,
-    "  }",
-    `  const args = JSON.parse(${JSON.stringify(argsJson)});`,
-    `  return await binding[${methodLiteral}](...args);`,
-    "}",
-  ].join("\n");
+/** The source of a run that calls `env[bindingName][method](...args)`. */
+export function buildScheduleRunnerSource(bindingName: string, method: string, args: readonly unknown[]): string {
+  return bindingCallSource(bindingName, method, [`return await call(...JSON.parse(${JSON.stringify(JSON.stringify(args))}));`]);
 }
 
 export function buildScheduleServiceAuth(
@@ -103,7 +67,7 @@ export async function assertBindingMethodExists(
 ): Promise<void> {
   assertBindingExistsSync(deps, bindingName);
 
-  if (DISALLOWED_SCHEDULE_METHODS.has(method)) {
+  if (!isCallableMethod(method)) {
     throw new FlamingoError(
       "INVALID_QUERY",
       `Method '${method}' cannot be scheduled on binding '${bindingName}'.`,
@@ -143,9 +107,7 @@ export async function assertBindingMethodExists(
     );
   }
 
-  const schedulableMethods = inspected.methods.filter(
-    (name) => !DISALLOWED_SCHEDULE_METHODS.has(name),
-  );
+  const schedulableMethods = inspected.methods.filter(isCallableMethod);
   if (!schedulableMethods.includes(method)) {
     throw new FlamingoError(
       "INVALID_QUERY",

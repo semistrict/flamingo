@@ -263,7 +263,7 @@ const cloneCommand: CliCommand = {
 const deployCommand: CliCommand = {
   path: ["deploy"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Push Git source (activating rules/indexes/APIs/bindings/schedules), build site, and deploy",
+  summary: "Push Git source (activating rules/indexes/APIs/bindings/schedules/triggers), build site, and deploy",
   supportsDryRun: true,
   description:
     SITE_AUTHORING_HINT +

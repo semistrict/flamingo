@@ -335,8 +335,8 @@ function safeRelativePosix(root: string, abs: string): string | null {
  * Collect declarative config files (`flamingo.jsonc`, `flamingo.rules`, `apis/*.jsonc`) from
  * `projectDir` for in-process activation via `DatabaseDO.commitSiteFiles`.
  *
- * The emulator cannot run code, so stored bindings (`bindings/*.ts`) and the schedules that call
- * them are left out, and named in `skipped`.
+ * The emulator cannot run code, so stored bindings (`bindings/*.ts`) and the schedules and triggers
+ * that call them are left out, and named in `skipped`.
  */
 export async function collectLocalConfigFiles(projectDir: string): Promise<{
   files: Map<string, string>;
@@ -359,10 +359,10 @@ export async function collectLocalConfigFiles(projectDir: string): Promise<{
     if (typeof obj.apis === "string" && obj.apis.trim()) {
       apisDirRel = obj.apis.trim().replaceAll("\\", "/").replace(/^\.\//, "");
     }
-    if ("bindings" in obj || "schedules" in obj) {
-      if ("schedules" in obj) skipped.push(`${manifestInfo.filename} schedules`);
-      delete obj.bindings;
-      delete obj.schedules;
+    const callers = ["schedules", "triggers"].filter((key) => key in obj);
+    if ("bindings" in obj || callers.length > 0) {
+      skipped.push(...callers.map((key) => `${manifestInfo.filename} ${key}`));
+      for (const key of ["bindings", ...callers]) delete obj[key];
       files.set("flamingo.jsonc", JSON.stringify(obj, null, 2));
     } else {
       files.set(manifestInfo.filename, manifestInfo.rawText);

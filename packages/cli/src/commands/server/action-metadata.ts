@@ -75,6 +75,7 @@ export const ACTION_SUMMARIES: Readonly<Record<string, string>> = {
   "connections_manage:discover": "Discover OIDC/OAuth metadata for a custom API issuer",
   "bindings_manage:list": "List deployed stored bindings",
   "bindings_manage:get": "Fetch a stored binding's definition and source",
+  "bindings_manage:triggers": "List triggers, and how they are doing",
   "view_edit:start": "Start a live text edit preview on a shared site element",
   "view_edit:set": "Replace the active shared edit draft with text",
   "view_edit:append": "Append text to the active shared edit draft",
@@ -148,6 +149,7 @@ export const ACTION_ALLOWED_FIELDS: Readonly<Record<string, ReadonlySet<string>>
 
   "bindings_manage:list": fieldsSet("siteId"),
   "bindings_manage:get": fieldsSet("siteId", "name"),
+  "bindings_manage:triggers": fieldsSet("siteId"),
 
   "view_edit:start": fieldsSet("siteId", "name", "ref", "selector"),
   "view_edit:set": fieldsSet("siteId", "name", "text", "stream"),

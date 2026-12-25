@@ -33,3 +33,4 @@ export * from "./sessions.ts";
 export * from "./views.ts";
 export * from "./workspace.ts";
 export * from "./schedules.ts";
+export * from "./triggers.ts";

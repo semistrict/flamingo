@@ -36,6 +36,7 @@ import type { DbMeta, StorageQuotaReservation } from "./database-lifecycle.ts";
 import type { DatabaseObjects } from "./database-objects.ts";
 import type { DatabaseRulesStore } from "./database-rules.ts";
 import type { DatabaseSchedulesStore } from "./database-schedules.ts";
+import type { DatabaseTriggersStore } from "./database-triggers.ts";
 import { GitRepoBrowser, type GitCommitChanges, type GitLogPage, type GitPathContent } from "./git-browse.ts";
 import {
   isConfigBranchRef,
@@ -137,6 +138,7 @@ export interface DatabaseGitDependencies {
   pageApis: Pick<PageApiStore, "syncFromGitSync">;
   bindingsStore: Pick<DatabaseBindingsStore, "validateSource" | "syncFromGitSync">;
   schedulesStore: Pick<DatabaseSchedulesStore, "reconcileFromGitSync">;
+  triggersStore: Pick<DatabaseTriggersStore, "syncFromGitSync">;
   startIndexRebuildSync(): void;
   assertOrg(auth: AuthContext): DbMeta;
   hydrateAuth(auth: AuthContext): AuthContext;
@@ -242,20 +244,20 @@ export class DatabaseGitStore {
     apisChanged: boolean;
     bindingsChanged: boolean;
     schedulesChanged: boolean;
+    triggersChanged: boolean;
   } {
     const rulesRes = this.#deps.rulesStore.activateFromGitSync(prepared.rules, actor, nowIso);
     const apisRes = this.#deps.pageApis.syncFromGitSync(prepared.apis, nowIso);
     const bindingsRes = this.#deps.bindingsStore.syncFromGitSync(prepared.bindings, nowIso);
-    const schedulesRes =
-      prepared.schedules !== null
-        ? this.#deps.schedulesStore.reconcileFromGitSync(prepared.schedules, actor, isOrgAdmin, nowIso)
-        : { changed: false };
+    const schedulesRes = this.#deps.schedulesStore.reconcileFromGitSync(prepared.schedules, actor, isOrgAdmin, nowIso);
+    const triggersRes = this.#deps.triggersStore.syncFromGitSync(prepared.triggers);
     return {
       rulesChanged: rulesRes.changed,
       indexSignatureChanged: rulesRes.indexSignatureChanged,
       apisChanged: apisRes.changed,
       bindingsChanged: bindingsRes.changed,
       schedulesChanged: schedulesRes.changed,
+      triggersChanged: triggersRes.changed,
     };
   }
 

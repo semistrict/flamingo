@@ -16,7 +16,8 @@ export type DatabaseTaskKind =
   | "idempotency_gc"
   | "asset_gc"
   | "reindex"
-  | "binding_schedules";
+  | "binding_schedules"
+  | "triggers";
 
 export interface DatabaseStores extends DatabaseCoreStores, DatabaseRuntimeStores {
   checkpoints: DatabaseCheckpointsStore;
@@ -127,6 +128,7 @@ export function createDatabaseStores(input: {
     asset_gc: { needsKeys: false, run: (now) => input.runAssetGc(now) },
     reindex: { needsKeys: true, run: () => rebuildStaleIndexesSync() },
     binding_schedules: { needsKeys: true, run: (now) => runtime.schedulesStore.runDueSchedules(now) },
+    triggers: { needsKeys: true, run: (now) => runtime.triggersStore.runDue(now) },
   };
   const taskKind = (kind: string) =>
     Object.hasOwn(taskKinds, kind) ? taskKinds[kind as DatabaseTaskKind] : null;
@@ -179,6 +181,7 @@ export function createDatabaseStores(input: {
     scheduleAssetGcSync: (at) => scheduleTaskSync("asset_gc", at),
     scheduleRoleSync: (runAt) => scheduleTaskSync("role_sync", runAt),
     scheduleBindingAlarmSync: (runAt) => scheduleTaskSync("binding_schedules", runAt),
+    scheduleTriggersSync: (runAt) => scheduleTaskSync("triggers", runAt),
     startIndexRebuildSync,
     verifyStagingAssetsInR2: input.verifyStagingAssetsInR2,
     emitActivity: (dbMeta, auth, act) => observability.emitActivity(dbMeta, auth, act),
@@ -192,6 +195,7 @@ export function createDatabaseStores(input: {
     pageApis: core.pageApis,
     bindingsStore: runtime.bindingsStore,
     schedulesStore: runtime.schedulesStore,
+    triggersStore: runtime.triggersStore,
     startIndexRebuildSync,
     ...authDeps,
     actorFromAuth,
@@ -227,6 +231,7 @@ export function createDatabaseStores(input: {
     indexes: core.indexes,
     indexRebuild: core.indexRebuild,
     assetsStore: runtime.assetsStore,
+    triggersStore: runtime.triggersStore,
     liveQuery: runtime.liveQuery,
     audit: core.audit,
     ...authDeps,

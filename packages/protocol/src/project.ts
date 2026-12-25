@@ -7,6 +7,7 @@ import {
 } from "./apis.ts";
 import { BindingNameSchema } from "./code.ts";
 import { BindingScheduleCreateSchema } from "./schedules.ts";
+import { MAX_TRIGGERS_PER_DATABASE, TriggerSpecSchema } from "./triggers.ts";
 import { SecretValueSchema } from "./secrets.ts";
 import { MAX_SLUG_LENGTH, SLUG_PATTERN } from "./slugs.ts";
 import {
@@ -397,6 +398,8 @@ export const SiteProjectManifestSchema = z
     bindings: z.record(BindingNameSchema, ProjectBindingSpecSchema).optional(),
     /** Optional declarative cron schedules for stored bindings (reconciled on Git push). */
     schedules: z.array(BindingScheduleCreateSchema).optional(),
+    /** Calls to stored bindings when documents are written, or when a time they hold comes. */
+    triggers: z.array(TriggerSpecSchema).max(MAX_TRIGGERS_PER_DATABASE).optional(),
     /** Optional template sharing metadata (set `null` to explicitly unpublish). */
     template: SiteTemplateInputSchema.nullable().optional(),
     /** Relative path to initial seed records (only applied when `--seed` is passed). */

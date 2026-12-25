@@ -186,14 +186,15 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     description: [
       "Read-only inspection of Git-deployed stored bindings (`bindings/*.ts`): trusted server objects exposed as `env.<NAME>` in `code_execute` and `db.env()`. Author and deploy bindings by committing `bindings/*.ts` to the database's Git repository.",
       "`list` (`data:read`) — every installed binding's definition (as Security Rules permit);",
-      "`get` (`data:read`) — one binding's definition and source.",
+      "`get` (`data:read`) — one binding's definition and source;",
+      "`triggers` (site owners) — the `triggers` of flamingo.jsonc, which call bindings when documents are written or a time they hold comes: documents pending, next and last call, last error.",
     ].join(" "),
     requiredScopes: ["data:read"],
     needs: "code",
     input: z
       .object({
         siteId,
-        action: z.enum(["list", "get"]).describe("Binding inspection operation."),
+        action: z.enum(["list", "get", "triggers"]).describe("Binding inspection operation."),
         name: BindingNameSchema.optional().describe("For get: the binding's name in env (e.g. TRACKER)."),
       })
       .superRefine((input, ctx) => {
@@ -208,6 +209,8 @@ export const INTEGRATIONS_CODE_COMMANDS = [
           return backend.bindingsList(auth, { siteId: input.siteId });
         case "get":
           return backend.bindingsGet(auth, { siteId: input.siteId, name: input.name! });
+        case "triggers":
+          return backend.triggersList(auth, { siteId: input.siteId });
       }
     },
   }),

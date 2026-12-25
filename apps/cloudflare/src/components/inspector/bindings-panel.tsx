@@ -11,6 +11,7 @@ import {
   BindingsLoadingSkeleton,
 } from "./bindings/binding-sidebar";
 import { SchedulesSection } from "./bindings/schedules-section";
+import { TriggersSection } from "./bindings/triggers-section";
 import { useBindings } from "./bindings/use-bindings";
 
 interface BindingsPanelProps {
@@ -137,6 +138,8 @@ export function BindingsPanel({
         bindingsLoading={loading}
         liveVersion={schedulesLiveVersion}
       />
+
+      <TriggersSection databaseId={databaseId} sessionId={sessionId} liveVersion={schedulesLiveVersion} />
     </div>
   );
 }
