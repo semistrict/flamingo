@@ -7,7 +7,6 @@
   "rules": "flamingo.rules",
   "site": {
     "dir": "pages",
-    "spa": true,
     "theme": "inherit",
     "routes": {
       "/": { "title": "GitHub Repo Pulse" },

@@ -9,7 +9,6 @@
   "indexedFields": [{ "match": "ballots/{ballot}", "fields": ["voter", "poll"] }],
   "site": {
     "dir": "pages",
-    "spa": true,
     "theme": "inherit",
     "routes": {
       "/": { "title": "Team Polls" },

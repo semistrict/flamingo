@@ -8,7 +8,6 @@
   "indexes": [],
   "site": {
     "dir": "pages",
-    "spa": true,
     "theme": "inherit",
     "routes": {
       "/": { "title": "Agent Board" },

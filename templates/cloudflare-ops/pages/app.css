@@ -1,0 +1,6 @@
+h1 { margin: 0; font-size: 1.35rem; font-weight: 650; letter-spacing: -0.02em; }
+.muted { margin: 4px 0 0; font-size: 0.85rem; color: var(--muted-foreground); }
+.steps { display: grid; gap: 8px; margin: 0; padding-left: 1.25rem; font-size: 0.875rem; }
+.warning { padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--warning-surface); color: var(--warning-surface-foreground); font-size: 0.82rem; }
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.filter { flex: 1; min-width: 220px; max-width: 340px; }

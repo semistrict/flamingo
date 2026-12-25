@@ -1,0 +1,58 @@
+// The page shows the last snapshot, which the AWS_OPS binding took: it never talks to AWS itself, and
+// there is no key to find in it. Every open page changes when anyone syncs.
+import { Badge, Button, Page, Row, Select, Stack } from "flamingo/react";
+import { Inventory } from "./inventory.jsx";
+import { Setup } from "./setup.jsx";
+import { Summary } from "./summary.jsx";
+import { useAws } from "./use-aws.js";
+import "./app.css";
+
+const REGIONS = ["us-east-1", "us-east-2", "us-west-2", "eu-west-1", "eu-central-1", "af-south-1", "ap-southeast-1", "ap-northeast-1"];
+
+export default function App() {
+  const aws = useAws();
+  const { snapshot, connected, region } = aws;
+  const regions = REGIONS.includes(region) ? REGIONS : [...REGIONS, region];
+
+  return (
+    <Page>
+      <title>AWS Ops</title>
+      <Stack gap="lg">
+        <Row between>
+          <div>
+            <Row gap="sm">
+              <h1>Keyless AWS Ops</h1>
+              <Badge variant={connected ? "success" : "warning"}>{connected ? "OIDC Connected" : "Sample Snapshot"}</Badge>
+            </Row>
+            <p className="muted">
+              {snapshot?.lastSyncedAt
+                ? `${snapshot.accountLabel} · Updated ${new Date(snapshot.lastSyncedAt).toLocaleString()} (${snapshot.lastSyncedBy})`
+                : "Connect a keyless AWS IAM Role (OIDC) to sync live snapshots."}
+            </p>
+          </div>
+          <Row gap="sm">
+            <Select
+              size="sm"
+              aria-label="AWS region"
+              value={region}
+              onChange={aws.setRegion}
+              options={regions.map((name) => ({ value: name, label: name }))}
+            />
+            <Button variant="primary" size="sm" disabled={!aws.canSync || aws.sync.pending} onClick={() => aws.sync.run()}>
+              {aws.sync.pending ? "Syncing…" : "Sync from AWS"}
+            </Button>
+          </Row>
+        </Row>
+
+        {!connected && <Setup aws={aws} />}
+        {snapshot?.lastError && (
+          <div className="warning" role="status">
+            Partial sync notes: {snapshot.lastError}
+          </div>
+        )}
+        <Summary snapshot={snapshot} />
+        <Inventory />
+      </Stack>
+    </Page>
+  );
+}

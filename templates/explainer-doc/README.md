@@ -1,16 +1,18 @@
-# Explainer Doc (Mermaid + Lightweight Live Widgets)
+# Explainer Doc (Diagrams + Live Widgets)
 
 A mostly-static technical RFC / architecture explainer with three
-Mermaid diagrams (flowchart, sequence diagram, state diagram) and minimal live interactivity
-(status badge, rollout checklist, reviewer sign-offs, open Q&A) powered by `@flamingo/client`'s
-`collection.live()` with **zero frontend framework**.
+Mermaid diagrams (flowchart, sequence diagram, state diagram) and a few live parts
+(sync status, rollout checklist, reviewer sign-offs, open Q&A). It is a React page that Flamingo
+compiles itself: no `package.json`, no build.
 
 ## Project Layout
 
 - `flamingo.jsonc` — manifest configuring rules, seed data, and `pages/`. (Built-in Flamingo Comments support text highlights and diagram pins out of the box.)
 - `flamingo.rules` — Security Rules allowing org members to read the doc, toggle checklist items, record their own sign-off, and post questions.
 - `seed.jsonc` — initial RFC metadata, checklist items, sign-offs, and sample questions.
-- `pages/index.html` & `pages/styles.css` — standard HTML + `/npm/mermaid@11.4.1/+esm` + vanilla JS using `collection.live()`.
+- `pages/app.jsx` — the page: its sections, in order, and the table of contents made from them.
+- `pages/prose.jsx` & `pages/diagrams.js` — the text, and the diagrams in the Mermaid language, drawn by `<Diagram>`.
+- `pages/checklist.jsx`, `sign-offs.jsx`, `questions.jsx`, `header.jsx` — the live parts: `useLive()` follows a collection, `useAction()` writes.
 
 ## Make your own
 

@@ -1,21 +1,33 @@
+import { useEffect, useState } from "react";
+
 const RENEW_EVERY = 5 * 60_000;
 
 /**
- * The tasks you hold in this page. Each is a Claim object of env.BOARD's, kept while the page is
- * open and renewed so its lease does not run out; once you leave, it does, and the task is free.
+ * The tasks you hold in this page, as `profile`. Each is known by the token that proves it, and renewed
+ * while the page is open so its lease does not run out. Once you leave, it does, and the task is free.
  */
-export function holdClaims(board) {
-  const held = new Map();
-  const timer = setInterval(() => {
-    // One that cannot be renewed is finished, or someone else's.
-    for (const [id, claim] of held) claim.renew().catch(() => held.delete(id));
-  }, RENEW_EVERY);
+export function useClaims(board, profile) {
+  const [tokens, setTokens] = useState({});
+  const nameOf = (id) => `${profile ?? ""} ${id}`;
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      for (const [name, token] of Object.entries(tokens)) {
+        const [holder, id] = name.split(" ");
+        // One that cannot be renewed is finished, or someone else's: the task says so.
+        if (holder === (profile ?? "")) board.task(id).resume(token).catch(() => {});
+      }
+    }, RENEW_EVERY);
+    return () => clearInterval(timer);
+  }, [board, profile, tokens]);
+
   return {
-    get: (id) => held.get(id),
-    take: async (id) => {
-      const claim = await board.task(id).claim();
-      held.set(id, claim);
+    has: (id) => nameOf(id) in tokens,
+    /** The claim, to complete, block, fail or release. */
+    get: (id) => board.task(id).resume(tokens[nameOf(id)]),
+    async take(id) {
+      const token = await board.task(id).claim().token;
+      setTokens((held) => ({ ...held, [nameOf(id)]: token }));
     },
-    stop: () => clearInterval(timer),
   };
 }

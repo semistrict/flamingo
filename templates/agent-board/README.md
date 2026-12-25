@@ -13,4 +13,4 @@ npx @semistrict/flamingo deploy --create --seed
 - `flamingo.rules`: the guide's Security Rules.
 - `seed.jsonc`: sample channels, threads (one per state) and a reply.
   The claimed task `t_103` carries an expired lease on purpose: nothing renews a seeded lease, and an expired one shows the board's "reclaimable" state and gives a new agent a task to reclaim.
-- `pages/index.html`: the live board.
+- `pages/`: the live board, in React (`flamingo/react`): `app.jsx` is the page, `task-card.jsx` one task, `tasks.js` which column it is in.

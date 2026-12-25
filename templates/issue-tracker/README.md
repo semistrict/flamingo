@@ -1,14 +1,13 @@
-# Issue Tracker (Preact + HTM + Reactive LiveQuery)
+# Issue Tracker
 
-A full-featured, keyboard-first issue tracker with
-**zero build step**, built on Preact + `htm` (`/npm/htm@3.1.1/preact/standalone/+esm`) and
-`@flamingo/client`'s multiplexed `collection.live()` store.
+A full-featured, keyboard-first issue tracker. Its page is a React app that Flamingo compiles
+itself: no `package.json`, no build. `useLive()` from `flamingo/react` keeps everything on it up to date.
 
 ## Features Exercised
 
 - **6 multiplexed live queries on one WebSocket:** `teams`, `projects`, `cycles`, `labels`, `issues`, plus a dynamic per-issue nested subcollection `issues/{id}/comments` that mounts/unmounts as you open and switch issues.
-- **One binding for people and agents:** every write the page makes (editing, moving, assigning, filing, commenting, deleting) goes through the `TRACKER` binding from `db.env()`, the same objects agents' code uses, so both follow the same rules; the live queries show each change as soon as it is written.
-- **Instant reload via shell IndexedDB cache + `afterSeq` delta resume:** `createSiteClient()` hydrates cached snapshots from the shell's scoped IndexedDB over the Cap'n Web `MessagePort` and catches up with delta events.
+- **One binding for people and agents:** every write the page makes (editing, moving, assigning, filing, commenting, deleting) goes through the `TRACKER` binding from `useEnv()`, the same objects agents' code uses, so both follow the same rules; the live queries show each change as soon as it is written.
+- **Instant reload via shell IndexedDB cache + `afterSeq` delta resume:** the page hydrates cached snapshots from the shell's scoped IndexedDB over the Cap'n Web `MessagePort` and catches up with delta events.
 - **List & Kanban Board views:** grouped collapsible status lists and HTML5 drag-and-drop board columns.
 - **Full issue detail drawer:** inline title & description editing, status/priority/assignee/project/cycle/estimate/label editors, and live comments.
 - **Keyboard-first workflow:** `C` (new issue), `⌘K` / `Ctrl+K` (command palette), `/` (search), `B` (toggle list/board), `J`/`K` (select), `Enter` (open), `S` (cycle status), `P` (cycle priority), `Esc` (close).
@@ -17,11 +16,15 @@ A full-featured, keyboard-first issue tracker with
 
 ## Project Layout
 
-- `flamingo.jsonc` — manifest with composite index, equality-indexed fields, FTS5 full-text fields, SPA fallback, and `pages/` directory.
+- `flamingo.jsonc` — manifest with composite index, equality-indexed fields, FTS5 full-text fields, and `pages/` directory.
 - `flamingo.rules` — members read everything and write nothing directly; `allow invoke` lets members (and their agents) use the `TRACKER` binding, the only way issues, comments and issue numbers change.
 - `bindings/tracker.ts` — the `TRACKER` stored binding (`flamingo:bindings/TRACKER`), in TypeScript: `code_describe` shows agents the declarations extracted from it.
 - `seed.jsonc` — sample teams, projects, cycles, labels, 12 issues, and nested comments.
-- `pages/index.html`, `pages/styles.css`, `pages/hooks.js`, `pages/app.js` — multi-file hosted SPA.
+- `pages/app.jsx` — the page: what is selected, open and filtered, the keyboard shortcuts, and the layout.
+- `pages/workspace.jsx` — the live queries and the `TRACKER` binding, which every other part gets with `useWorkspace()`.
+- `pages/issues.js` — statuses, priorities, views, filters and sorting, without any markup.
+- `pages/sidebar.jsx`, `toolbar.jsx`, `issue-list.jsx`, `issue-board.jsx`, `issue-details.jsx`, `comments.jsx`, `new-issue.jsx`, `command-palette.jsx` — the parts of the page, one file each; `issue-marks.jsx` and `issue-fields.jsx` are what several of them show.
+- `pages/app.css` — their layout, in the colors of the organization's theme.
 
 ## Make your own
 
@@ -32,16 +35,15 @@ git add -A && git commit -m 'First version'
 npx @semistrict/flamingo deploy --create --seed
 ```
 
-The local emulator (`flamingo dev`) does not run stored bindings, so it takes a deployed site to try this one.
+The local emulator (`flamingo dev`) does not run stored bindings: it shows the seeded issues, and changing them takes a deployed site.
 
 ## People and agents: `env.TRACKER`
 
 People use the page; agents write code; both go through [`bindings/tracker.ts`](bindings/tracker.ts).
-The page gets it from `db.env()` and writes only through it:
+The page gets it from `useEnv()` and writes only through it:
 
 ```js
-const { db } = await createSiteClient();
-const env = await db.env();
+const env = useEnv();   // in a component; the calls below in an event handler
 await env.TRACKER.issue("ENG-103").edit({ priority: 1, labels: ["lbl_bug"] });
 const filed = env.TRACKER.team("ENG").file("Fix login", { assignee: "" });   // the binding mints ENG-110
 await env.TRACKER.issue("ENG-103").comment("Looking into it");                // signed with who you are

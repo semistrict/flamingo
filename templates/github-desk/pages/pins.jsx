@@ -1,0 +1,16 @@
+import { Button, op, useAction, useLive, useSite } from "flamingo/react";
+import { recordId } from "./github.js";
+
+/** The pinned repositories, live from the `pins` collection. */
+export const usePins = () => useLive("pins", { limit: 100 });
+
+export function PinButton({ repo }) {
+  const { db } = useSite();
+  const pins = db.collection("pins");
+  const id = recordId(repo);
+  const pinned = usePins().byId.has(id);
+  const pin = useAction(() => pins.create({ repo, pinnedAt: op.serverTimestamp() }, { id }), { success: `Pinned ${repo}` });
+  const unpin = useAction(() => pins.delete(id), { success: `Unpinned ${repo}` });
+
+  return <Button onClick={() => (pinned ? unpin : pin).run()}>{pinned ? "📌 Pinned" : "📌 Pin"}</Button>;
+}

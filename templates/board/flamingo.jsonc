@@ -22,7 +22,6 @@
   ],
   "site": {
     "dir": "pages",
-    "spa": true,
     "theme": "inherit",
     "routes": {
       "/": { "title": "Board" },

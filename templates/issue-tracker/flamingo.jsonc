@@ -3,7 +3,7 @@
 {
   "schemaVersion": 1,
   "name": "issue-tracker",
-  "description": "A keyboard-first issue tracker in Preact whose writes all go through a stored binding.",
+  "description": "A keyboard-first issue tracker whose writes all go through a stored binding.",
   "rules": "flamingo.rules",
   // The latest issues by number, read a page at a time however many there are.
   "indexes": [{ "name": "issues_number", "collection": "issues", "fields": [{ "field": "number", "dir": "desc" }] }],
@@ -18,7 +18,6 @@
   ],
   "site": {
     "dir": "pages",
-    "spa": true,
     "theme": "inherit",
     // Optional per-route titles (non-root pages also turn `title` into a unique changeable `slug` with 308 redirects).
     "routes": {

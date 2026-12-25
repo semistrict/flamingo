@@ -1,0 +1,37 @@
+.layout { display: grid; grid-template-columns: 220px minmax(0, 780px); gap: 40px; max-width: 1080px; margin: 0 auto; padding: 36px 24px 96px; line-height: 1.65; }
+
+aside { position: sticky; top: 28px; align-self: start; font-size: 13px; }
+aside ul { display: flex; flex-direction: column; gap: 6px; margin: 0 0 20px; padding: 0; list-style: none; }
+aside a { color: var(--muted-foreground); text-decoration: none; }
+aside a:hover { color: var(--foreground); }
+.toc-title { margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted-foreground); }
+
+.sync-status { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); font-size: 12px; color: var(--muted-foreground); }
+.sync-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted-foreground); }
+.sync-status[data-status="live"]::before { background: var(--success); }
+.sync-status[data-status="reconnecting"]::before { background: var(--warning); }
+.sync-status[data-status="error"]::before { background: var(--destructive); }
+
+h1 { margin: 12px 0 10px; font-size: 30px; line-height: 1.2; }
+h2 { margin: 40px 0 12px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 20px; }
+p { margin: 0 0 14px; }
+.lead { margin-bottom: 20px; font-size: 16px; color: var(--muted-foreground); }
+.muted { font-size: 12.5px; color: var(--muted-foreground); }
+.callout { padding: 16px; border: 1px solid var(--border); border-left: 3px solid var(--primary); border-radius: var(--radius); background: var(--card); font-size: 13.5px; }
+.callout strong { display: block; margin-bottom: 4px; }
+
+figure.fl-card { margin: 22px 0; }
+figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-foreground); }
+
+/* One thing of a list in a card. */
+.inset { padding: 9px 12px; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--background); font-size: 13.5px; }
+.check { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.check.done label { color: var(--muted-foreground); text-decoration: line-through; }
+.sign-off { padding: 6px 11px; font-size: 12.5px; }
+.tick { color: var(--success); }
+.answer { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 13px; color: var(--muted-foreground); }
+
+@media (max-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 20px 16px 72px; }
+  aside { position: static; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+}

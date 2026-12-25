@@ -10,11 +10,10 @@ stored binding is the only way to it, for the page and for agents alike.
   code that Security Rules never judge, so it enforces the poll's rules itself, from
   `env.CALLER`: one ballot per person (voting again changes your vote), totals for everyone,
   individual ballots for no one, and closing for whoever opened the poll (or an owner).
-- **The page uses it as objects:** `pages/app.js` calls
-  `const env = await db.env()` and then `env.POLLS.open(question, choices)`,
-  `env.POLLS.poll(id).vote(choice)` and `env.POLLS.poll(id).close()`. Calls on a result it has
-  not awaited are pipelined, so `poll(id).vote(choice)` is one round trip.
-- **Pushed, never polled:** the page hands `env.POLLS.watch(render)` its render function, and
+- **The page uses it as objects:** its components take `POLLS` from `useEnv()` and call
+  `POLLS.open(question, choices)`, `POLLS.poll(id).vote(choice)` and `POLLS.poll(id).close()`.
+  Calls on a result it has not awaited are pipelined, so `poll(id).vote(choice)` is one round trip.
+- **Pushed, never polled:** `useWatch()` in `pages/app.jsx` hands `POLLS.watch(…)` a function, and
   POLLS calls it with the viewer's poll list now and after every change, whoever makes it (another
   member's vote in their page, an agent's in `code_execute`, a poll opened or closed). The binding
   follows `polls` and the viewer's ballots with `this.env.DB.watch`, a live query that Security
@@ -31,8 +30,8 @@ stored binding is the only way to it, for the page and for agents alike.
   for members.
 - `bindings/polls.ts`: the `POLLS` binding, in TypeScript. `code_describe` shows agents the
   declarations extracted from it.
-- `pages/index.html`, `pages/app.js`, `pages/styles.css`: the page, in plain JavaScript, styled
-  with the organization's theme tokens.
+- `pages/app.jsx`: the page, in React, which Flamingo compiles itself (no build). It
+  follows the polls, `poll.jsx` shows one, and `new-poll.jsx` opens one.
 - `seed.jsonc`: two polls with no votes yet. The seed is written by whoever deploys (an owner, whom rules never stop), so it can fill the locked collections.
 
 ## Run it

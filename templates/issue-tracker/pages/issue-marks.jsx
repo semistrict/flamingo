@@ -1,0 +1,72 @@
+// The small signs an issue is recognized by, in the list, on the board and in its details.
+import { Badge } from "flamingo/react";
+import { initials, nextPriority, nextStatus, priorityOf, statusOf } from "./issues.js";
+import { useWorkspace } from "./workspace.jsx";
+
+export const Dot = ({ color = "var(--primary)" }) => <span className="dot" style={{ background: color }} />;
+
+/** Its status. A click moves it on. */
+export function StatusButton({ issue }) {
+  const { editIssue } = useWorkspace();
+  const { label, symbol, color } = statusOf(issue);
+  const advance = (event) => {
+    event.stopPropagation();
+    editIssue(issue, { status: nextStatus(issue) });
+  };
+  return (
+    <button type="button" className="mark-button status-btn" style={{ color }} title={`${label} (click to advance)`} onClick={advance}>
+      {symbol}
+    </button>
+  );
+}
+
+/** Its priority. A click goes to the next. */
+export function PriorityButton({ issue }) {
+  const { editIssue } = useWorkspace();
+  const { id, label, symbol, color } = priorityOf(issue);
+  const cycle = (event) => {
+    event.stopPropagation();
+    editIssue(issue, { priority: nextPriority(issue) });
+  };
+  return (
+    <button type="button" className="mark-button prio-btn" style={{ color, fontSize: id === 1 ? 11 : 9 }} title={`${label} (click to cycle)`} onClick={cycle}>
+      {symbol}
+    </button>
+  );
+}
+
+export function LabelBadges({ issue }) {
+  const { labels } = useWorkspace();
+  const own = (issue.data.labels ?? []).map((id) => labels.byId.get(id)).filter(Boolean);
+  return own.map(({ id, data }) => (
+    <Badge key={id}>
+      <Dot color={data.color} />
+      {data.name}
+    </Badge>
+  ));
+}
+
+export function Assignee({ issue }) {
+  const { assignee } = issue.data;
+  return (
+    <span className="avatar" title={assignee || "Unassigned"}>
+      {initials(assignee)}
+    </span>
+  );
+}
+
+/** Every label, to switch on and off. `value` is the ids of those that are on. */
+export function LabelPicker({ value, onChange }) {
+  const { labels } = useWorkspace();
+  const toggle = (id) => onChange(value.includes(id) ? value.filter((other) => other !== id) : [...value, id]);
+  return (
+    <div className="label-picker" role="group" aria-label="Labels">
+      {labels.records.map(({ id, data }) => (
+        <button type="button" key={id} className="label-toggle" aria-pressed={value.includes(id)} onClick={() => toggle(id)}>
+          <Dot color={data.color} />
+          {data.name}
+        </button>
+      ))}
+    </div>
+  );
+}

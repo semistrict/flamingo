@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { expect, type FrameLocator, type Page } from "@playwright/test";
+import { expect, type FrameLocator, type Locator, type Page } from "@playwright/test";
 import { runCli } from "./support/cli.ts";
 import { test } from "./support/fixtures.ts";
 import { bootstrapOrg, type Org } from "./support/flamingo.ts";
@@ -133,11 +133,11 @@ test("templates/polls: deployed by the CLI, its page opens, votes, changes a vot
   await expect(friday.getByRole("button", { name: /^Yes/ })).toBeDisabled();
   await expect(friday.getByRole("button", { name: "Close poll" })).toHaveCount(0);
 
-  // A poll needs two choices: the binding's refusal reaches the form.
+  // A poll needs two choices: the page shows why the binding refuses.
   await site.getByLabel("Question").fill("Only one?");
   await site.getByLabel("Choices, one per line").fill("Yes");
   await site.getByRole("button", { name: "Open poll" }).click();
-  await expect(site.locator("#form-error")).toHaveText(/2 to 10 choices/);
+  await expect(site.getByText(/2 to 10 choices/).first()).toBeVisible();
 
   // An agent sees the same totals through the same binding.
   const run = await org.mcp.call<{ result: unknown }>("code_execute", {
@@ -189,12 +189,12 @@ test("templates/board: deployed by the CLI, its page posts, replies, reacts, lab
 
   await post.hover();
   await post.getByRole("button", { name: "React" }).click();
-  await post.getByRole("button", { name: "tada" }).click();
+  await site.getByRole("button", { name: "tada" }).click();
   await expect(post.getByRole("button", { name: "🎉 1" })).toHaveAttribute("aria-pressed", "true");
 
   await post.hover();
   await post.getByRole("button", { name: "More" }).click();
-  await post.getByText("Label…").click();
+  await site.getByRole("menuitem", { name: "Label…" }).click();
   await post.getByRole("textbox", { name: "Labels" }).fill("status=draft");
   await post.getByRole("button", { name: "Save" }).click();
   await expect(post.getByRole("button", { name: "status=draft" })).toBeVisible();
@@ -202,7 +202,7 @@ test("templates/board: deployed by the CLI, its page posts, replies, reacts, lab
   // A thread, which becomes a task, which is claimed and completed.
   await post.hover();
   await post.getByRole("button", { name: "More" }).click();
-  await post.getByText("Make it a task").click();
+  await site.getByRole("menuitem", { name: "Make it a task" }).click();
   const thread = site.getByRole("complementary", { name: "Thread" });
   await thread.getByLabel("Reply to thread").fill("Proofreading");
   await thread.getByRole("button", { name: "send", exact: true }).click();
@@ -255,17 +255,23 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   // File an issue: the binding mints its identifier (the team's next number) and opens it.
   await site.getByRole("button", { name: "+ New Issue" }).click();
   await site.getByPlaceholder("Issue title").fill("Page files through TRACKER");
-  await site.locator(".modal select").first().selectOption("eng");
+  const choose = async (within: Locator, field: string, option: string) => {
+    await within.getByRole("combobox", { name: field }).click();
+    await site.getByRole("option", { name: option }).click();
+  };
+  await choose(site.getByRole("dialog", { name: "New Issue" }), "Team", "Engineering");
   await site.getByRole("button", { name: "Create Issue" }).click();
   const drawer = site.getByRole("complementary", { name: "Issue details" });
   await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
   await expect(row("ENG-110")).toContainText("Page files through TRACKER");
 
   // Edit it in the drawer: status and priority go through Issue.edit().
-  await drawer.locator(".prop-select").first().selectOption("in_progress");
-  await expect(drawer.locator(".prop-select").first()).toHaveValue("in_progress");
-  await drawer.locator(".prop-select").nth(1).selectOption("1");
-  await expect(drawer.locator(".prop-select").nth(1)).toHaveValue("1");
+  const status = drawer.getByRole("combobox", { name: "Status" });
+  const priority = drawer.getByRole("combobox", { name: "Priority" });
+  await choose(drawer, "Status", "In Progress");
+  await expect(status).toContainText("In Progress");
+  await choose(drawer, "Priority", "Urgent");
+  await expect(priority).toContainText("Urgent");
 
   // Comment: the binding signs it with who wrote it.
   await drawer.getByPlaceholder(/Write a comment/).fill("Filed from the page");
@@ -277,14 +283,14 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
 
   // Moving from the row's status button advances it (in progress → in review).
   await row("ENG-110").locator(".status-btn").click();
-  await expect(drawer.locator(".prop-select").first()).toHaveValue("in_review");
+  await expect(status).toContainText("In Review");
 
   // Closing someone else's issue is the binding's call: it refuses (the viewer is no lead), and the
   // page shows why.
   await row("ENG-102").click();
   await expect(drawer.locator(".issue-id")).toHaveText("ENG-102");
-  await drawer.locator(".prop-select").first().selectOption("done");
-  await expect(site.locator(".toast.error")).toHaveText("ENG-102 is assigned to Maya Chen: only they or a lead may close it");
+  await choose(drawer, "Status", "Done");
+  await expect(site.locator(".fl-toast-error")).toHaveText("ENG-102 is assigned to Maya Chen: only they or a lead may close it");
   await row("ENG-110").click();
   await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
 
