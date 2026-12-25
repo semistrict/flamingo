@@ -165,6 +165,7 @@ A page loads one of these only when the app imports it, so import what suits the
 | `flamingo/combobox` | [A choice among many](#finding-by-typing), found by typing; one or several. For a few, use `Select` |
 | `flamingo/calendar` | [A day or a range of days](#days): `DatePicker` and `Calendar` |
 | `flamingo/editor` | [Text that people format](#formatted-text): headings, lists, tasks, links. For plain text, use `Textarea` |
+| `flamingo/sortable` | [Dragging into order](#dragging-into-order): `Board`, cards in columns, and `SortableList` |
 | `flamingo/3d` | [Things in 3D](#3d) that can be turned: a model from a file, or shapes of your own |
 
 ## Charts and Icons
@@ -284,7 +285,33 @@ import { Editor } from "flamingo/editor";
 
 - **`Editor`** shows text as it will look, with buttons for headings, lists, tasks, quotes, links and code. `value` and what `onChange` is called with are Markdown (a text, not an event): store that, and show it with `Markdown`.
 - **People need not know Markdown,** and those who do can type or paste it. A button changes to the source and back. Text with parts that the editor would lose, such as HTML, opens as source.
-- **Save with a button,** or some time after the last change: `onChange` is called on every key.
+- **Save with a button,** or in `onBlur`, when someone leaves the field: `onChange` is called on every key.
+
+## Dragging into Order
+
+```jsx
+import { Board, rankBetween, SortableList } from "flamingo/sortable";
+
+const tasks = useLive("tasks", { orderBy: [{ field: "rank", dir: "asc" }], limit: 500 });
+
+<Board
+  aria-label="Tasks"
+  columns={[{ id: "todo", title: "To do" }, { id: "doing", title: "Doing" }, { id: "done", title: "Done" }]}
+  items={tasks.loading ? undefined : tasks.records}
+  columnOf={(task) => task.data.state}
+  onMove={(task, { column, previous, next }) =>
+    db.collection("tasks").update(task.id, { state: column, rank: rankBetween(previous?.data.rank, next?.data.rank) })
+  }
+>
+  {(task) => task.data.title}
+</Board>
+```
+
+- **It works** by mouse, by finger (a phone scrolls as usual) and by keyboard, with a handle on each item. Do not write drag and drop yourself.
+- **`onMove`** stores the new place and returns the write. `previous` and `next` are the item's new neighbors, undefined at an end. The item stays where it was dropped until the write is done, and goes back with a message if it fails.
+- **`rankBetween(previous, next)`** gives a text that sorts between two others, so a move writes one record, and the query sorts by it. Give each new record one: `rankBetween(tasks.records.at(-1)?.data.rank, null)` puts it last. Records without a rank need one first, in order. Do not store positions such as 1, 2, 3.
+- **A column** may also have an `icon` and `actions`, such as a button that adds an item. A board that sorts by something else, such as a date, stores only the column.
+- **`SortableList`** takes `items`, `onMove(item, { previous, next })` and `empty`. `disabled` on either is for those who may only look.
 
 ## 3D
 

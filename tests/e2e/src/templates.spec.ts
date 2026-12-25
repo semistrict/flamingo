@@ -285,6 +285,17 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   await row("ENG-110").locator(".status-btn").click();
   await expect(status).toContainText("In Review");
 
+  // On the board, moving its card to the column before does the same, here by keyboard.
+  await site.getByRole("tab", { name: "Board" }).click();
+  await site.getByRole("listitem").filter({ hasText: "ENG-110" }).getByRole("button", { name: "Move" }).focus();
+  for (const [key, heard] of [["Space", /^Picked up/], ["ArrowLeft", /^In Progress, /], ["Space", /^Dropped\. In Progress, /]] as const) {
+    await page.keyboard.press(key);
+    await expect(site.getByRole("status").filter({ hasText: heard })).toHaveCount(1);
+  }
+  await expect(status).toContainText("In Progress");
+  await expect(site.getByRole("region", { name: "In Progress" })).toContainText("ENG-110");
+  await site.getByRole("tab", { name: "List" }).click();
+
   // Closing someone else's issue is the binding's call: it refuses (the viewer is no lead), and the
   // page shows why.
   await row("ENG-102").click();

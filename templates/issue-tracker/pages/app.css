@@ -54,18 +54,11 @@
 .prio-btn { letter-spacing: -1px; }
 
 /* Board */
-.board { display: flex; align-items: flex-start; gap: 16px; padding: 16px; overflow-x: auto; }
-.board-column { flex: none; width: 286px; }
-.board-column.over { border-color: var(--primary); background: color-mix(in oklab, var(--primary) 8%, var(--card)); }
-.board-column .fl-card-header { padding: 10px 14px; }
-.board-column .fl-card-body { display: flex; flex-direction: column; gap: 8px; min-height: 120px; padding: 12px; }
-.board-heading { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
-.board-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--background); color: var(--foreground); cursor: grab; }
-.board-card:hover { border-color: color-mix(in oklab, var(--primary) 50%, var(--border)); }
-.board-card.selected { border-color: var(--primary); }
-.board-card.dragging { opacity: 0.45; }
+.board { padding: 16px; }
+.fl-board-card:has(.selected) { border-color: var(--primary); }
+.board-card { display: flex; flex-direction: column; gap: 8px; cursor: pointer; }
 .board-card-top { display: flex; align-items: center; justify-content: space-between; }
-.board-card-title { font-size: 13px; font-weight: 500; line-height: 1.4; }
+.board-card-title { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; font-size: 13px; font-weight: 500; line-height: 1.4; }
 .board-card-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 
 /* An issue's details */

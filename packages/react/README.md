@@ -174,6 +174,35 @@ Markdown. With `name` it is part of a form.
 Text with something that it cannot edit without losing it, such as HTML, opens as Markdown source instead, and
 the Markdown button changes between the two. It is built on [Tiptap](https://tiptap.dev), which is only in pages that import this. A plain `Textarea` is enough for text without formatting.
 
+## Board and sortable list
+
+```tsx
+import { Board, rankBetween, SortableList } from "flamingo/sortable";
+
+<Board
+  aria-label="Tasks"
+  columns={[{ id: "todo", title: "To do" }, { id: "done", title: "Done" }]}
+  items={tasks.records}
+  columnOf={(task) => task.data.state}
+  onMove={(task, { column, previous, next }) =>
+    db.collection("tasks").update(task.id, { state: column, rank: rankBetween(previous?.data.rank, next?.data.rank) })
+  }
+>
+  {(task) => task.data.title}
+</Board>
+
+<SortableList aria-label="Steps" items={steps.records} onMove={(step, { previous, next }) => …}>
+  {(step) => step.data.title}
+</SortableList>
+```
+
+Items are dragged by mouse, by finger, or by keyboard with the handle that each has. While one is moved, the others may
+change under it: only the place of the moved one is kept, until what `onMove` returns is done. If that fails, a toast says
+why and the item goes back.
+
+`rankBetween` gives a text that sorts between two others, so that a move writes one record and never all that come
+after it. It is built on [dnd kit](https://dndkit.com) and [fractional-indexing](https://github.com/rocicorp/fractional-indexing).
+
 ## 3D
 
 ```tsx

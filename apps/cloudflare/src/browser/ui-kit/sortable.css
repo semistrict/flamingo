@@ -1,0 +1,152 @@
+/* Items to drag into order, in a list or on a board: `flamingo/sortable`. */
+
+.fl-sortable,
+.fl-board-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fl-sortable-item {
+  display: flex;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--card);
+  color: var(--card-foreground);
+  font-size: 13.5px;
+  /* A finger that rests on it picks it up, where the browser would select its text or show a link. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.fl-sortable-item[data-fixed] {
+  -webkit-user-select: auto;
+  user-select: auto;
+}
+
+.fl-sortable-item[data-dragging] {
+  border-color: var(--ring);
+  box-shadow: 0 10px 28px color-mix(in oklab, black 24%, transparent);
+}
+
+.fl-sortable-content {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px 10px 0;
+  overflow-wrap: anywhere;
+}
+
+.fl-sortable-item[data-fixed] .fl-sortable-content {
+  padding-left: 12px;
+}
+
+.fl-sortable-handle {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+  cursor: grab;
+  /* Here a finger drags at once, rather than scroll. */
+  touch-action: none;
+}
+
+.fl-sortable-item:hover .fl-sortable-handle {
+  color: var(--muted-foreground);
+}
+
+.fl-sortable-handle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  color: var(--foreground);
+}
+
+.fl-sortable-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Columns share the width while they fit, and are pushed sideways where they do not. */
+.fl-board {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.fl-board-column {
+  display: flex;
+  flex: 1 0 240px;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in oklab, var(--muted) 55%, transparent);
+}
+
+.fl-board-column[data-over] {
+  border-color: var(--ring);
+}
+
+.fl-board-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* As with a small button in it. */
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 0 2px 8px;
+}
+
+.fl-board-title {
+  margin: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fl-board-count {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fl-board-actions {
+  margin-left: auto;
+}
+
+/* Room for a card to be dropped in an empty column. */
+.fl-board-items {
+  min-height: 56px;
+}
+
+@media (max-width: 640px) {
+  /* The next column looks in at the side, which shows that there is one. */
+  .fl-board-column {
+    flex-basis: 82%;
+  }
+}

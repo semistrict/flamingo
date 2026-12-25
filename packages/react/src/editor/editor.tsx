@@ -10,6 +10,8 @@ export interface EditorProps {
   value: string | null | undefined;
   /** Called with the Markdown, not an event. */
   onChange(value: string): void;
+  /** Called when the viewer leaves the field, not when they go to one of its buttons. */
+  onBlur?(): void;
   placeholder?: string;
   disabled?: boolean;
   autoFocus?: boolean;
@@ -21,7 +23,7 @@ export interface EditorProps {
 }
 
 /** A field for text with headings, lists, links and code, edited as it looks and stored as Markdown. */
-export function Editor({ value, onChange, className, name, placeholder, disabled, autoFocus, ...props }: EditorProps) {
+export function Editor({ value, onChange, onBlur, className, name, placeholder, disabled = false, autoFocus, ...props }: EditorProps) {
   const text = value ?? "";
   const control = { ...useFieldControl(props), "aria-label": props["aria-label"] };
   const [source, setSource] = useState(false);
@@ -43,7 +45,13 @@ export function Editor({ value, onChange, className, name, placeholder, disabled
   );
 
   return (
-    <div className={classNames("fl-editor", className)} data-disabled={disabled ? "" : undefined}>
+    <div
+      className={classNames("fl-editor", className)}
+      data-disabled={disabled ? "" : undefined}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) onBlur?.();
+      }}
+    >
       {source ? (
         <>
           <Toolbar>
@@ -66,7 +74,7 @@ export function Editor({ value, onChange, className, name, placeholder, disabled
           {(editor, content) => (
             <>
               <Toolbar>
-                <FormatButtons editor={editor} />
+                <FormatButtons editor={editor} disabled={disabled} />
                 {toggle}
               </Toolbar>
               {content}

@@ -43,7 +43,7 @@ describe.each(["production", "development"] as const)("the %s build", (mode) => 
   });
 
   it("keeps out of every page what is only in one of the packages", () => {
-    const marks = { "flamingo/charts": "ts-chart", "flamingo/mdx": "fl-prose-table", "flamingo/table": "fl-data-table", "flamingo/csv": "replaceAll('\"\"'", "flamingo/command": "cmdk", "flamingo/combobox": "fl-combobox-popup", "flamingo/calendar": "fl-calendar-popup", "flamingo/editor": "fl-editor-toolbar", "flamingo/3d": "WebGLRenderer" };
+    const marks = { "flamingo/charts": "ts-chart", "flamingo/mdx": "fl-prose-table", "flamingo/table": "fl-data-table", "flamingo/csv": "replaceAll('\"\"'", "flamingo/command": "cmdk", "flamingo/combobox": "fl-combobox-popup", "flamingo/calendar": "fl-calendar-popup", "flamingo/editor": "fl-editor-toolbar", "flamingo/sortable": "fl-sortable-handle", "flamingo/3d": "WebGLRenderer" };
     expect(Object.keys(marks).sort()).toEqual(Object.keys(packages).sort());
     for (const [specifier, mark] of Object.entries(marks)) {
       expect(preload.filter((file) => read(file).includes(mark)), specifier).toEqual([]);
@@ -112,7 +112,7 @@ it("stays small", () => {
 it("adds little for a page that imports a package, and nothing for one that does not", () => {
   // What every page has stays in one file, however many packages use parts of it.
   expect(manifest.production.preload.length).toBeLessThan(15);
-  const most = { charts: 110, mdx: 2, table: 6, csv: 2, command: 24, combobox: 17, calendar: 24, editor: 190, "3d": 300 };
+  const most = { charts: 110, mdx: 2, table: 6, csv: 2, command: 24, combobox: 17, calendar: 24, editor: 190, sortable: 48, "3d": 300 };
   expect(Object.keys(manifest.production.packages).sort()).toEqual(Object.keys(most).map((name) => `flamingo/${name}`).sort());
   for (const [name, size] of Object.entries(most)) {
     expect(kilobytes(manifest.production.packages[`flamingo/${name}`]!.preload), name).toBeLessThan(size);
@@ -144,7 +144,7 @@ describe("the npm package", () => {
   });
 
   it("has every file it leads to", () => {
-    expect(Object.keys(pkg.exports).sort()).toEqual(["./3d", "./calendar", "./charts", "./combobox", "./command", "./csv", "./editor", "./icons/*", "./mdx", "./package.json", "./react", "./table"]);
+    expect(Object.keys(pkg.exports).sort()).toEqual(["./3d", "./calendar", "./charts", "./combobox", "./command", "./csv", "./editor", "./icons/*", "./mdx", "./package.json", "./react", "./sortable", "./table"]);
     const visited = new Set<string>();
     const visit = (file: string) => {
       if (visited.has(file)) return;

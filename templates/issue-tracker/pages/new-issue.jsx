@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Button, Dialog, Input, Row, Stack, Textarea, toast, useAction } from "flamingo/react";
+import { Button, Dialog, Input, Row, Stack, toast, useAction } from "flamingo/react";
+import { Editor } from "flamingo/editor";
 import { IssueSelect } from "./issue-fields.jsx";
 import { LabelPicker } from "./issue-marks.jsx";
 import { useWorkspace } from "./workspace.jsx";
@@ -41,7 +42,7 @@ export function NewIssue({ team, status, onCreated, onClose }) {
     >
       <Stack gap="sm">
         <Input className="new-title" aria-label="Title" placeholder="Issue title" value={title} onChange={(event) => setTitle(event.target.value)} />
-        <Textarea aria-label="Description" placeholder="Add description…" value={fields.description} onChange={(event) => set("description")(event.target.value)} />
+        <Editor aria-label="Description" placeholder="Add description…" value={fields.description} onChange={(description) => setFields((fields) => ({ ...fields, description }))} />
         <Row gap="sm">
           <IssueSelect field="teamId" value={teamId} onChange={setTeamId} />
           {["status", "priority", "projectId", "cycleId"].map((field) => (

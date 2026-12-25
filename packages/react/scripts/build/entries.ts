@@ -13,6 +13,7 @@ export const KIT_ENTRIES = {
   "flamingo/combobox": "src/combobox/index.tsx",
   "flamingo/calendar": "src/calendar/index.ts",
   "flamingo/editor": "src/editor/index.ts",
+  "flamingo/sortable": "src/sortable/index.ts",
   "flamingo/3d": "src/3d/index.ts",
 } as const satisfies Record<string, string>;
 

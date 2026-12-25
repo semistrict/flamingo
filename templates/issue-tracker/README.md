@@ -8,7 +8,7 @@ itself: no `package.json`, no build. `useLive()` from `flamingo/react` keeps eve
 - **6 multiplexed live queries on one WebSocket:** `teams`, `projects`, `cycles`, `labels`, `issues`, plus a dynamic per-issue nested subcollection `issues/{id}/comments` that mounts/unmounts as you open and switch issues.
 - **One binding for people and agents:** every write the page makes (editing, moving, assigning, filing, commenting, deleting) goes through the `TRACKER` binding from `useEnv()`, the same objects agents' code uses, so both follow the same rules; the live queries show each change as soon as it is written.
 - **Instant reload via shell IndexedDB cache + `afterSeq` delta resume:** the page hydrates cached snapshots from the shell's scoped IndexedDB over the Cap'n Web `MessagePort` and catches up with delta events.
-- **List & Kanban Board views:** grouped collapsible status lists and HTML5 drag-and-drop board columns.
+- **List & Kanban Board views:** grouped collapsible status lists and a board (`flamingo/sortable`) whose cards move by mouse, finger or keyboard.
 - **Full issue detail drawer:** inline title & description editing, status/priority/assignee/project/cycle/estimate/label editors, and live comments.
 - **Keyboard-first workflow:** `C` (new issue), `⌘K` / `Ctrl+K` (command palette), `/` (search), `B` (toggle list/board), `J`/`K` (select), `Enter` (open), `S` (cycle status), `P` (cycle priority), `Esc` (close).
 - **Server-minted issue numbers:** `Team.file()` increments `teams/{teamId}.nextNumber` atomically to mint `ENG-110`, `DES-104`, etc.; no client picks a number.

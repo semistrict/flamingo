@@ -109,6 +109,10 @@
     min-height: 32px;
   }
 
+  .fl-sortable-handle {
+    width: 36px;
+  }
+
   .fl-dialog-close {
     top: 6px;
     right: 6px;

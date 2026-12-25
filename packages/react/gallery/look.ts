@@ -6,6 +6,7 @@
 import { chromium, type BrowserContext, type Frame, type Page } from "playwright-core";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { sortByFinger, sortByMouseAndKeyboard } from "./look-sorting.ts";
 import { startGallery, type GalleryPage } from "./server.ts";
 import { THEMES, type ThemeName } from "./themes.ts";
 
@@ -340,6 +341,17 @@ async function scenes(): Promise<void> {
   await page.close();
 }
 
+async function sorting(): Promise<void> {
+  const report = (problem: string) => void problems.push(problem);
+  const desk = await open("light", 1200, 900);
+  await sortByMouseAndKeyboard(desk, report);
+  await desk.page.close();
+  const context = await browser.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+  const phone = await open("light", 390, 780, context);
+  await sortByFinger(phone, await context.newCDPSession(phone.page), report);
+  await context.close();
+}
+
 /** On a phone, with a finger: what opens comes from the bottom, follows the finger, and goes when it is let go far enough down. */
 async function touch(): Promise<void> {
   const context = await browser.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
@@ -370,7 +382,7 @@ async function touch(): Promise<void> {
 const themes = Object.keys(THEMES) as ThemeName[];
 await scenes();
 for (const theme of themes) await scenesIn(theme, theme.startsWith("custom") ? 390 : 1200);
-await Promise.all([keyboard(), writing(), touch(), popups("light", 390), popups("dark", 1200), popups("custom-light", 1200), popups("custom-dark", 390)]);
+await Promise.all([keyboard(), writing(), sorting(), touch(), popups("light", 390), popups("dark", 1200), popups("custom-light", 1200), popups("custom-dark", 390)]);
 await Promise.all(themes.map((theme) => everything(theme, 390)));
 await Promise.all(themes.map((theme) => everything(theme, 1200)));
 await browser.close();

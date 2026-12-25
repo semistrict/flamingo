@@ -58,23 +58,22 @@ export function Toolbar({ children }: { children: ReactNode }) {
   );
 }
 
-export function FormatButtons({ editor }: { editor: Editor }) {
+export function FormatButtons({ editor, disabled }: { editor: Editor; disabled: boolean }) {
   const states = useEditorState({
     editor,
-    // Not `isEditable`, which is false until the editor is in the page, and nothing tells of that.
-    selector: ({ editor }) => FORMATS.map(({ is, run }) => ({ on: is && editor.isActive(...is), possible: editor.options.editable && run(editor.can().chain()).run() })),
+    selector: ({ editor }) => FORMATS.map(({ is, run }) => ({ on: is && editor.isActive(...is), possible: run(editor.can().chain()).run() })),
   });
   return GROUPS.map((formats, index) => (
     <Fragment key={index}>
       {formats.map((format) => {
         const { on, possible } = states[FORMATS.indexOf(format)]!;
         return (
-          <ToolbarButton key={format.label} label={format.label} keys={format.keys} aria-pressed={on} disabled={!possible} onClick={() => format.run(editor.chain().focus()).run()}>
+          <ToolbarButton key={format.label} label={format.label} keys={format.keys} aria-pressed={on} disabled={disabled || !possible} onClick={() => format.run(editor.chain().focus()).run()}>
             <format.icon size={16} />
           </ToolbarButton>
         );
       })}
-      {index === 3 ? <LinkButton editor={editor} /> : null}
+      {index === 3 ? <LinkButton editor={editor} disabled={disabled} /> : null}
       <Base.Separator className="fl-editor-separator" />
     </Fragment>
   ));

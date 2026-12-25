@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Field } from "../src/index.ts";
 import { Editor } from "../src/editor/index.ts";
@@ -102,6 +102,44 @@ describe("Editor", () => {
     await userEvent.click(screen.getByRole("button", { name: "Replace" }));
     expect(field().querySelector("strong")?.textContent).toBe("elsewhere");
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it.each([["layout", useLayoutEffect], ["passive", useEffect]])("can be written in when the page renders again at once: in a %s effect", async (_when, useSomeEffect) => {
+    function Page() {
+      const [hint, setHint] = useState("");
+      useSomeEffect(() => setHint("Loaded"), []);
+      return <Editor aria-label="Notes" value="Here" onChange={() => {}} placeholder={hint} />;
+    }
+    render(<Page />);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(field().getAttribute("contenteditable")).toBe("true");
+    expect(screen.getByRole("button", { name: "Bold" }).getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("cannot be written in while it is disabled", () => {
+    const editor = (disabled: boolean) => <Editor aria-label="Notes" value="Here" onChange={() => {}} disabled={disabled} />;
+    const { rerender } = render(editor(false));
+    for (const disabled of [true, false]) {
+      rerender(editor(disabled));
+      expect(field().getAttribute("contenteditable")).toBe(String(!disabled));
+      expect(field().getAttribute("aria-disabled")).toBe(disabled ? "true" : null);
+      for (const name of ["Bold", "Link"]) expect(screen.getByRole("button", { name }).getAttribute("aria-disabled") === "true").toBe(disabled);
+    }
+  });
+
+  it("tells when the viewer leaves it, and not when they go to a button of it", async () => {
+    const onBlur = vi.fn();
+    render(
+      <>
+        <Editor aria-label="Notes" value="Here" onChange={() => {}} onBlur={onBlur} />
+        <button>Elsewhere</button>
+      </>,
+    );
+    await userEvent.click(field());
+    await userEvent.click(screen.getByRole("button", { name: "Bold" }));
+    expect(onBlur).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+    expect(onBlur).toHaveBeenCalledOnce();
   });
 
   it("edits the Markdown itself, too", async () => {

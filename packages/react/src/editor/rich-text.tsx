@@ -47,6 +47,11 @@ export function RichText({ value, onChange, placeholder = "", disabled = false, 
     },
   });
 
+  // Tiptap leaves out this one when its options change.
+  useEffect(() => {
+    if (editor.options.editable === disabled) editor.setEditable(!disabled, false);
+  });
+
   useEffect(() => {
     if (value === known.current) return;
     known.current = value;

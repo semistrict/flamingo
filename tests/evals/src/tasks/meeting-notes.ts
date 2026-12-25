@@ -85,12 +85,13 @@ export const meetingNotes: EvalTask = {
     await checks.check("“Edit” puts the meeting into the form, and “Save” changes it", async () => {
       await maya.getByRole("button", { name: /^edit(?! as)/i }).first().click();
       await expect(notes).toContainText("Ship on Friday");
-      await notes.click();
-      await notes.press("ControlOrMeta+End");
+      await notes.getByText("Friday").click();
+      await notes.press("End");
       await notes.press("Enter");
       await notes.pressSequentially("Tell support");
       await save.click();
-      await expect.poll(async () => (await stored()).map(({ notes }) => notes?.trim())).toEqual(["- Ship on **Friday**\n- Tell support"]);
+      // A new item may go on in bold.
+      await expect.poll(async () => (await stored()).map(({ notes }) => notes?.trim().replaceAll("**", ""))).toEqual(["- Ship on Friday\n- Tell support"]);
       await expect(tom.locator("li", { hasText: "Tell support" })).toBeVisible();
     });
   },

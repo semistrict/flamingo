@@ -10,13 +10,13 @@ import { safeLink } from "../rich/safe-address.ts";
 import { ToolbarButton } from "./toolbar.tsx";
 
 /** Makes a link of the chosen text, or changes the one at the cursor. */
-export function LinkButton({ editor }: { editor: Editor }) {
+export function LinkButton({ editor, disabled }: { editor: Editor; disabled: boolean }) {
   const [open, setOpen] = useState(false);
   const [address, setAddress] = useState("");
   const [wrong, setWrong] = useState(false);
   const { on, possible } = useEditorState({
     editor,
-    selector: ({ editor }) => ({ on: editor.isActive("link"), possible: editor.options.editable && !editor.isActive("codeBlock") }),
+    selector: ({ editor }) => ({ on: editor.isActive("link"), possible: !editor.isActive("codeBlock") }),
   });
 
   const show = (next: boolean) => {
@@ -44,7 +44,7 @@ export function LinkButton({ editor }: { editor: Editor }) {
     <Popover.Root open={open} onOpenChange={show}>
       <Popover.Trigger
         render={
-          <ToolbarButton label="Link" aria-pressed={on} disabled={!possible}>
+          <ToolbarButton label="Link" aria-pressed={on} disabled={disabled || !possible}>
             <Link size={16} />
           </ToolbarButton>
         }

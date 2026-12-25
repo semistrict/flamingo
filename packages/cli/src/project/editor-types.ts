@@ -27,6 +27,7 @@ const PACKAGE_TYPES = {
   "flamingo/combobox": "flamingo-combobox.d.ts",
   "flamingo/calendar": "flamingo-calendar.d.ts",
   "flamingo/editor": "flamingo-editor.d.ts",
+  "flamingo/sortable": "flamingo-sortable.d.ts",
   "flamingo/3d": "flamingo-3d.d.ts",
   "flamingo/mdx": "flamingo-mdx.d.ts",
   "flamingo/icons/*": "flamingo-icon.d.ts",

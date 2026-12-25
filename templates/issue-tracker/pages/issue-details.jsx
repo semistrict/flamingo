@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Button, Input, Row, Textarea, toast, useAction } from "flamingo/react";
+import { Button, Input, Row, toast, useAction } from "flamingo/react";
+import { Editor } from "flamingo/editor";
 import { Comments } from "./comments.jsx";
 import { IssueSelect } from "./issue-fields.jsx";
 import { LabelPicker } from "./issue-marks.jsx";
@@ -14,9 +15,9 @@ export function IssueDetails({ issue, onClose }) {
     await tracker().issue(identifier).delete();
     toast(`Deleted ${identifier}`);
   });
-  const titleField = useDraft(title ?? "", (text) => (text.trim() ? edit("title")(text.trim()) : true));
+  const titleField = inputProps(useDraft(title ?? "", (text) => (text.trim() ? edit("title")(text.trim()) : true)));
   const descriptionField = useDraft(description ?? "", edit("description"));
-  const assigneeField = useDraft(assignee ?? "", (text) => edit("assignee")(text.trim()));
+  const assigneeField = inputProps(useDraft(assignee ?? "", (text) => edit("assignee")(text.trim())));
 
   return (
     <aside className="details" aria-label="Issue details">
@@ -31,7 +32,7 @@ export function IssueDetails({ issue, onClose }) {
       </header>
       <div className="details-body">
         <input {...titleField} className="details-title" aria-label="Title" onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()} />
-        <Textarea {...descriptionField} aria-label="Description" placeholder="Add a description…" />
+        <Editor {...descriptionField} aria-label="Description" placeholder="Add a description…" />
         <div className="properties">
           <span>Status</span>
           <IssueSelect field="status" value={status ?? "todo"} onChange={edit("status")} />
@@ -62,5 +63,7 @@ function useDraft(value, save) {
     if (draft === null || (draft !== value && !(await save(draft)))) return;
     setDraft((now) => (now === draft ? null : now));
   };
-  return { value: draft ?? value, onChange: (event) => setDraft(event.target.value), onBlur };
+  return { value: draft ?? value, onChange: setDraft, onBlur };
 }
+
+const inputProps = (field) => ({ ...field, onChange: (event) => field.onChange(event.target.value) });
