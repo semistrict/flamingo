@@ -1,12 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { delimiter, dirname, join } from "node:path";
+import { constants } from "node:fs";
+import { chmod, cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { World } from "./world.ts";
 
 /** This checkout, which holds the graders: agents may not read it. */
 export const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-const PACKAGED_CLI = join(REPO_ROOT, "packages/cli/dist/flamingo.js");
+/** The CLI as npm installs it: beside `flamingo.js`, what `dev` serves and compiles React sites with, and the templates. */
+const PACKAGED_CLI = join(REPO_ROOT, "packages/cli/dist");
 
 /** What an agent inherits of the caller's environment: enough to run and sign in, and nothing that tells it about this machine's projects. */
 const INHERITED = [
@@ -51,8 +53,7 @@ export async function createWorkspace(world: World): Promise<Workspace> {
     makeDir("shell"),
   ]);
 
-  await copyFile(PACKAGED_CLI, join(binDir, "flamingo.js"));
-  await writeFile(join(binDir, "package.json"), JSON.stringify({ type: "module" }));
+  await cp(PACKAGED_CLI, binDir, { recursive: true, mode: constants.COPYFILE_FICLONE, filter: (path) => basename(path) !== "flamingo.tgz" });
   await writeScript(join(binDir, "flamingo"), `exec "${process.execPath}" "${join(binDir, "flamingo.js")}" "$@"`);
   await writeScript(join(binDir, "npx"), NPX_SHIM.replaceAll("$BIN", binDir));
 
