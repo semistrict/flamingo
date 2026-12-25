@@ -11,10 +11,14 @@ export interface OpenSite {
 
 export type Screen = "desktop" | "phone";
 
-/** `isMobile` makes Chromium lay out a page as a phone does, which shows one without a viewport tag at desktop width. */
+/**
+ * `isMobile` makes Chromium lay out a page as a phone does, which shows one without a viewport tag at
+ * desktop width. No `deviceScaleFactor`: with one, Chrome (which CI has instead of Playwright's
+ * browser) gives every press on the page to the shell around it. On a real 2x screen it does not.
+ */
 const SCREENS: Record<Screen, BrowserContextOptions> = {
   desktop: {},
-  phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+  phone: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
 };
 
 let browser: Promise<Browser> | undefined;

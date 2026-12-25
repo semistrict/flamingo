@@ -56,13 +56,17 @@ const RULES = `match /{document=**} {
 }
 `;
 
-/** The numbers of each chart from `flamingo/charts`, by series, as it gives them to screen readers. */
+/**
+ * The numbers of each chart from `flamingo/charts`, by series, as it gives them to screen readers.
+ * Months without any ticket may be on it or not: nobody said for which months it should be.
+ */
 async function chartedSeries(page: FrameLocator): Promise<Array<Record<string, number[]>>> {
   return page.locator(".fl-chart table").evaluateAll((tables) =>
     tables.map((table) => {
       const names = [...table.querySelectorAll("thead th")].map((cell) => cell.textContent ?? "");
       const rows = [...table.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => Number(cell.textContent)));
-      return Object.fromEntries(names.map((name, column) => [name, rows.map((row) => row[column] ?? 0)]));
+      const counted = rows.filter((row) => row.some((count) => count > 0));
+      return Object.fromEntries(names.map((name, column) => [name, counted.map((row) => row[column] ?? 0)]));
     }),
   );
 }
