@@ -138,6 +138,8 @@ The page's shell and the sandbox are those of every other site.
 **React itself** and `flamingo/react` (`packages/react/`) are static files of the Worker under `/__flamingo/react/`, named by their content. The import map points there, so every site uses the one version that its Flamingo has, and builds do not record any.
 They need `Access-Control-Allow-Origin: *` (`apps/cloudflare/public/_headers`), because a sandboxed page has no origin.
 
+**The libraries** (`flamingo/charts`, `flamingo/table`, `flamingo/editor`, `flamingo/3d` and the others that [react.md](../apps/cloudflare/src/docs/react.md) lists) are files of the same kind, each an entry of its own that keeps what it needs in chunks of its own. A page loads those that its modules import, so one that no page uses costs none of them anything.
+
 ## Templates in Every Organization
 
 The projects under `templates/` are sites in every organization's **Templates** folder, installed and updated the way a database migrates:
