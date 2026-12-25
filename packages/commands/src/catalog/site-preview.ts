@@ -25,9 +25,9 @@ export const SITE_PREVIEW_COMMANDS = [
     title: "Preview HTML / Hosted Site",
     description: [
       "Render a deployed hosted site route or inline HTML in headless Chromium and return a PNG screenshot, contentHeight, console output, uncaught pageErrors, and failed/blocked requests so you can visually verify layout and fix runtime errors before sharing a site.",
-      "Pass { siteId, route } to render a deployed hosted site with live database data (createSiteClient()), /npm/, /fonts/, and Security Rules.",
+      "Pass { siteId, route } to render a deployed hosted site with live database data and Security Rules.",
       "Pass { siteId, html } to preview unsaved draft HTML inside that site's live Flamingo sandbox (createSiteClient() and sibling deployed site assets work).",
-      "Pass { html } without siteId to preview standalone inline HTML in the same network-less sandbox (/npm/ and /fonts/ work).",
+      "Pass { html } without siteId to preview standalone inline HTML in the same network-less sandbox (/fonts/ works).",
       "Follow org_inspect({ section: 'theme' }) styling & layout rules (transparent html/body/outer wrappers, fluid widths, fixed pixel heights for charts, content-driven height without vh/height:100% on html/body, and :root CSS variables).",
     ].join(" "),
     requiredScopes: ["data:read"],

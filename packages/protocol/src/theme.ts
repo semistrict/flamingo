@@ -156,13 +156,13 @@ export const FLAMINGO_DEFAULT_FONTS = {
 
 export const FLAMINGO_DEFAULT_RADIUS = "0.625rem";
 
-/** Built-in zero-dependency, theme-integrated hosted-page UI kit metadata. */
+/** What hosted pages are made of, in the theme's looks: components in React, classes in plain HTML. */
 export interface FlamingoUiKitInfo {
+  /** What `site/app.jsx` imports the components and hooks from. */
+  react: string;
+  components: readonly string[];
+  /** The stylesheet with the `classes`, which a static HTML page links. */
   css: string;
-  js: string;
-  headSnippet: string;
-  elements: readonly string[];
-  helpers: readonly string[];
   classes: {
     layout: readonly string[];
     controls: readonly string[];
@@ -171,26 +171,15 @@ export interface FlamingoUiKitInfo {
 }
 
 export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
-  css: "/__flamingo/ui.css",
-  js: "/__flamingo/ui.js",
-  headSnippet:
-    '<link rel="stylesheet" href="/__flamingo/ui.css" />\n<script type="module" src="/__flamingo/ui.js"></script>',
-  elements: [
-    "<fl-select>",
-    "<fl-option>",
-    "<fl-menu>",
-    "<fl-menu-item>",
-    "<fl-separator>",
-    "<fl-dialog>",
-    "<fl-popover>",
-    "<fl-tabs>",
-    "<fl-tab>",
-    "<fl-tab-panel>",
-    "<fl-switch>",
-    "<fl-checkbox>",
-    "<fl-tooltip>",
+  react: "flamingo/react",
+  components: [
+    "Page", "Stack", "Row", "Card", "Table", "Tabs",
+    "Button", "Field", "Input", "Textarea", "Select", "Switch", "Checkbox",
+    "Dialog", "Menu", "Popover", "Tooltip", "toast", "confirm",
+    "Badge", "Stat", "Empty", "Skeleton", "Kbd", "RelativeTime",
+    "Markdown", "Code", "Diagram",
   ],
-  helpers: ["flToast", "flConfirm"],
+  css: "/__flamingo/ui.css",
   classes: {
     layout: [
       ".fl-page",
@@ -234,12 +223,12 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
 };
 
 export const SITE_AUTHORING_HINT =
-  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Include `/__flamingo/ui.css` and `/__flamingo/ui.js` in `<head>` and prefer Flamingo's built-in UI kit (`<fl-select>`, `<fl-dialog>`, `<fl-menu>`, `<fl-tabs>`, `<fl-switch>`, `flToast`, `flConfirm`, `.fl-card`, `.fl-btn`, `.fl-input`, `.fl-table`) over raw `<select>`, `window.confirm()`, or hand-rolled CSS. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary). Look at the page with `flamingo dev` (or `flamingo dev preview` for a screenshot) before you deploy it, then deploy site files, `flamingo.jsonc`, and `flamingo.rules` via Git (`flamingo deploy` or `git push`).";
+  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Write a page in React as `site/app.jsx`: there is no package.json and no build, and `flamingo/react` has hooks for live data (`useLive`, `useAction`) and components in the org's theme (`Page`, `Card`, `Button`, `Input`, `Select`, `Dialog`, `Menu`, `Tabs`, `Table`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`), which you should prefer over raw `<select>`, `window.confirm()`, or hand-rolled CSS; `docs_get` or `flamingo docs` with `react` describes them. A static `index.html` can use the `fl-` classes of `/__flamingo/ui.css` instead. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary). Look at the page with `flamingo dev` (or `flamingo dev preview` for a screenshot) before you deploy it, then deploy site files, `flamingo.jsonc`, and `flamingo.rules` via Git (`flamingo deploy` or `git push`).";
 
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [
   "Git-deployed hosted sites automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org stylesheets/customCss, and a base sheet setting page background, text, font, and focus ring.",
-  "Include the built-in zero-dependency UI kit in `<head>` (`<link rel=\"stylesheet\" href=\"/__flamingo/ui.css\" />` and `<script type=\"module\" src=\"/__flamingo/ui.js\"></script>`): use `<fl-select>` (with `<fl-option>`), `<fl-dialog>`, `<fl-menu>`, `<fl-popover>`, `<fl-tabs>`, `<fl-switch>`, `<fl-checkbox>`, `<fl-tooltip>`, `flToast`, `flConfirm`, and CSS classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-btn`, `.fl-input`, `.fl-textarea`, `.fl-badge`, `.fl-table`, `.fl-kbd`, `.fl-skeleton`) instead of ugly native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS.",
+  "Write pages in React as `site/app.jsx`, with no package.json and no build, and use the components of `flamingo/react` (`Page`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Dialog`, `Menu`, `Popover`, `Tooltip`, `Badge`, `Stat`, `Empty`, `Skeleton`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`) instead of native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS. A static HTML page links `/__flamingo/ui.css` and uses its classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-btn`, `.fl-input`, `.fl-badge`, `.fl-table`).",
   "Leave `html`, `body`, and outer page wrappers with a transparent/unset background — no page background color and no unnecessary outer card or border wrapping the whole page — so pages blend seamlessly with the org's theme and custom styles (gradients, patterns, textures, light/dark modes).",
   "Use fluid responsive widths across desktop and mobile (~390px). Style inner boxes that need their own surface with semantic tokens (`var(--card)`, `var(--muted)`, `var(--popover)`), `1px solid var(--border)`, `16px` padding, and `var(--radius)` corners.",
   "Give charts and diagrams fixed pixel heights and let content set the document height; avoid `vh` units or `height: 100%` on `html` or `body` (they clip scrolled content or distort full-page previews and mobile layouts).",

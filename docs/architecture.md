@@ -80,19 +80,20 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
 ## Site Builds
 
 Git holds a site's source and configuration.
-What a site serves is either the files on its `main` branch (without one, the branch `HEAD` names) or a **build**: a stored set of files, such as what `site.build` wrote.
+What a site serves is either the files on its `main` branch (without one, the branch `HEAD` names) or a **build**: a stored set of files, such as what `site.build` wrote or what Flamingo compiled from an [`app.jsx`](#sites-written-in-react).
 How builds look to users is in [hosted-sites.md](../apps/cloudflare/src/docs/hosted-sites.md#builds); the wire contract and its limits are in `packages/protocol/src/site-builds.ts`.
 
 **What is live.** The deploy record (`dos/site-deploys.ts`, rows of `_git_meta`) says what is live: a build, or a branch's files. It is the only place that does.
 
 - Publishing a build writes the record in one transaction, so nothing partial is ever served.
-- A push that moves the branch makes the branch's files live, in the push's transaction, if the pushed commit can serve by itself: its `flamingo.jsonc` declares no `site.build`, and its site directory holds a file. Otherwise the live build stays until the next one is published.
-- A push with the header `X-Flamingo-Build-Follows: 1` (`BUILD_FOLLOWS_HEADER`) leaves what is live alone, whatever the commit holds. `flamingo deploy` decides before it pushes whether it will upload a build, and sends the header if so, so that nobody sees the commit without the files Git does not have. If the upload then fails, the old pages stay: the record names the commit they come from, which Git clean-up keeps.
+- A push that moves the branch makes what the branch holds live, in the push's transaction, if the pushed commit can serve by itself: its `flamingo.jsonc` declares no `site.build`, and its site directory holds a file. An app is compiled and stored as a build before that transaction. Otherwise the live build stays until the next one is published.
+- The record's `ref` names the branch while the site follows it, whether it serves the branch's files or the app compiled from them. It is null while a build someone uploaded or went back to is live, and while one is still to come.
+- A push with the header `X-Flamingo-Build-Follows: 1` (`BUILD_FOLLOWS_HEADER`) leaves what is live alone, whatever the commit holds, and compiles nothing. `flamingo deploy` decides before it pushes whether it will upload a build, and sends the header if so, so that nobody sees the commit without the files Git does not have. If the upload then fails, the old pages stay: the record names the commit they come from, which Git clean-up keeps.
 - `dos/database-site.ts` picks what is live and answers pages from one index of files, whichever holds them (`dos/site-serving.ts`; `dos/git-site-serving.ts` makes a commit's).
 - Both ways of serving leave out the same files (`packages/protocol/src/site-files.ts`: dotfiles, `node_modules`, `site.ignore`). The CLI uses the same function when it collects a build.
 
 **Making a build.** `POST …/builds` lists the files by hash and answers which contents are missing, `POST …/builds/:buildId/files` stores those after checking their hashes, and `POST …/builds/:buildId/publish` makes the complete build live (`ASSET_NOT_UPLOADED` while contents are missing).
-A build made on the server goes through the same store: `SiteBuilds.store`, then `deploy`.
+A build made on the server goes through the same store: `SiteBuilds.store`, then `goLiveSync` in the transaction that moves the branch.
 Whoever may push to the site's repository may make builds, and whoever may read the site may list them.
 A build whose `sourceCommit` does not descend from the deployed commit is refused with `VERSION_CONFLICT` unless `force` is set, and so is one whose commit the site does not have. This is checked when the build is created and again when it is published.
 `site_manage({ action: "publish_build" })` skips that check, since it is an explicit choice of an older build. The record then also keeps the commit that was live before, so the next normal deploy may descend from either.
@@ -107,10 +108,35 @@ R2 objects go through the `_object_deletes` queue and outlive the restore window
 
 **CLI 0.7.0 and older** (`dos/legacy-deploy-ref.ts`) know no builds. They push a commit with the site's files to `refs/flamingo/deploy`.
 Such a push is turned into a build and answered as Git would, but the ref is never stored or advertised.
+For an app the push of `main` has done the work already, so this one changes nothing. If it has not, as with `--branch`, the push is refused and names the newer CLI.
 They push `main` first and without the header above, so for a project without `site.build` whose files are not all in Git, the pages are incomplete between their two pushes, as they were before.
 Sites that still have the ref from before builds existed are moved over once, by themselves, before the first request that needs their files or repository: the ref's commit becomes the first live build, then the ref and the objects only it reached are deleted.
 A full storage quota does not stop the move. If it fails, the site is served from the ref's commit as it is, a request some time later goes on where the move stopped, and anything newly deployed takes the ref's place.
 Nothing outside that module may use the ref.
+
+## Sites Written in React
+
+A site with an `app.jsx` or `app.tsx` in `site.dir` is an app: React, with no `package.json` and no build of its own.
+What authors see is in [react.md](../apps/cloudflare/src/docs/react.md).
+
+**One compiler, three callers.** `packages/core/src/site-app/` decides what an app may import, what is wrong with it, and what its pages must load. It gets the compiler (`SiteCompiler`) from its caller:
+
+- The Worker, when a push moves the branch, in the compiler isolate (`dos/branch-sites.ts`).
+- `flamingo dev`, which compiles in memory when a page is asked for (`packages/emulator/src/site/`).
+- `flamingo deploy`, only when it uploads a build because `main` does not hold what is to be served.
+
+The compiler itself is `@flamingo/code-compiler`: oxc turns each module into one JavaScript file at the same path. Nothing is bundled and no types are checked.
+
+**On push.** The app is compiled before the branch moves. If that fails, the push is refused with every error (`SiteAppError`) and nothing changes.
+Otherwise it is stored as a build, together with the site's other files, and goes live in the transaction that moves the branch. If the push then fails, the build is deleted.
+A build remembers what it was compiled from (`compiled_from`: the compiler's version, the settings, and the content of every file), so a push that changes none of it makes no new one.
+
+**The page** (`packages/protocol/src/site-app.ts`, `apps/cloudflare/src/sites/`). There is no HTML file: the server writes one with the theme, the stylesheets in import order, an import map, preloads for every module, and a script that hands the app's default export to `mount()`.
+The preloads matter far away from the site's object: without them, each level of imports costs a round trip.
+The page's shell and the sandbox are those of every other site.
+
+**React itself** and `flamingo/react` (`packages/react/`) are static files of the Worker under `/__flamingo/react/`, named by their content. The import map points there, so every site uses the one version that its Flamingo has, and builds do not record any.
+They need `Access-Control-Allow-Origin: *` (`apps/cloudflare/public/_headers`), because a sandboxed page has no origin.
 
 ## Templates in Every Organization
 
