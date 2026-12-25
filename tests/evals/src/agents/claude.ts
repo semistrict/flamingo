@@ -17,6 +17,12 @@ const TOOLS = ["Bash", "Read", "Edit", "Write", "ToolSearch"];
 const MAX_TEMP_DIR_LENGTH = 32;
 
 /**
+ * How long after its answer the agent may go on by itself. Claude Code stays until every background
+ * command has ended, to tell the agent of it, and a `flamingo dev` left running never ends.
+ */
+const QUIET_AFTER_ANSWER_MS = 30_000;
+
+/**
  * Claude Code, headless, as someone who just installed it: none of this machine's instructions,
  * skills, hooks, plugins or MCP servers. Its commands are confined to the workspace and to
  * servers on this machine, and whatever its permissions do not allow is refused, not asked.
@@ -99,22 +105,40 @@ export async function runClaude(run: AgentRun): Promise<Transcript> {
   child.stdin.end(run.prompt);
 
   const events: ClaudeEvent[] = [];
+  let answered: number | undefined;
+  let quiet: ReturnType<typeof setTimeout> | undefined;
   try {
     for await (const line of createInterface({ input: child.stdout })) {
-      if (line.trim()) events.push(JSON.parse(line) as ClaudeEvent);
+      if (!line.trim()) continue;
+      const event = JSON.parse(line) as ClaudeEvent;
+      events.push(event);
+      if (event.type === "result") {
+        answered = Date.now();
+        clearTimeout(quiet);
+        quiet = setTimeout(endGroup, QUIET_AFTER_ANSWER_MS);
+      } else if (startsTurn(event)) {
+        answered = undefined;
+        clearTimeout(quiet);
+      }
     }
     await exited;
   } finally {
     clearTimeout(timer);
+    clearTimeout(quiet);
     endGroup();
     await rm(claudeProjectDir(workspace.projectDir), { recursive: true, force: true });
   }
 
-  const transcript = readClaudeEvents(events, Date.now() - started);
-  if (timedOut) return { ...transcript, ending: "timeout", reason: `Stopped after ${run.timeoutMs / 1000} s` };
+  const transcript = readClaudeEvents(events, (answered ?? Date.now()) - started);
+  if (timedOut && answered === undefined) return { ...transcript, ending: "timeout", reason: `Stopped after ${run.timeoutMs / 1000} s` };
   const died = !events.some(({ type }) => type === "result");
   if (died && stderr.trim()) return { ...transcript, reason: stderr.trim().slice(-500) };
   return transcript;
+}
+
+/** After an answer: a background command ended, and the agent goes on. */
+function startsTurn(event: ClaudeEvent): boolean {
+  return event.type === "assistant" || (event.type === "system" && event.subtype === "init");
 }
 
 /** Where Claude Code puts tool results too long for the conversation, even when it keeps no session. */

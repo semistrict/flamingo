@@ -50,12 +50,15 @@ command its sandbox refused, or a tool that only works in production (below).
   `part-library`) also look at the packages the site imports: a page may work with a chart drawn by
   hand, and still show that the agent did not learn of `flamingo/charts`.
 
-The emulator cannot run code or render pages, so it does not offer `code_execute`, `code_describe`,
-`bindings_manage` or `site_preview`: agents have fewer tools here than in production. Do not write
-tasks that need them.
+The emulator cannot run code, so it does not offer `code_execute`, `code_describe` or
+`bindings_manage`: agents have fewer tools here than in production. Do not write tasks that need them.
 
-On macOS, Chrome does not start in the agent's sandbox, so `dev preview` fails there too and agents
-deploy without having seen the page. Its `UPSTREAM_UNAVAILABLE` in the results is the harness's doing.
+On macOS, Chrome does not start in the agent's sandbox, so `dev preview` fails there with
+`UPSTREAM_UNAVAILABLE`, which is the harness's doing. `site_preview` works where Chrome is installed,
+since the emulator runs outside the sandbox: agents can look at a page once it is deployed.
+
+A trial ends 30 seconds after the agent's answer unless it goes on by itself. Its time is that of the
+answer.
 
 ## Adding a task
 
