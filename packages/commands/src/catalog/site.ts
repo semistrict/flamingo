@@ -71,6 +71,7 @@ export const SITE_COMMANDS = [
       "`checkpoint` — save a database checkpoint before risky writes or rule updates (`siteId`, optional `label`);",
       `\`rollback\` — restore a site's database to a checkpoint taken within ${RESTORE_WINDOW_DAYS} days (\`siteId\`, \`checkpointId\`; files are retained across the ${RESTORE_WINDOW_DAYS}-day window);`,
       "`publish_build` — make a kept build live again, without building (`siteId`, `buildId` from `site_inspect` section `builds`): to go back to an earlier deploy, or forward;",
+      "`set_preview` — make a screenshot you took the site's preview image on the Console's home page (`siteId`, `contentBase64`: a PNG, ideally 1280x800). Do this after each deploy that changes how the site looks. Everyone who can open the site sees the image, so take it with sample data or as a plain member;",
       "`folder_create` / `folder_rename` / `folder_delete` — create (`name`), rename (`folderId`, `name`), or delete (`folderId`; moves sites back to Unfiled) a shared organization folder.",
     ].join(" "),
     requiredScopes: ["site:manage"],
@@ -84,12 +85,13 @@ export const SITE_COMMANDS = [
             "checkpoint",
             "rollback",
             "publish_build",
+            "set_preview",
             "folder_create",
             "folder_rename",
             "folder_delete",
           ])
           .describe("Site or folder lifecycle action to perform."),
-        siteId: z.string().min(1).optional().describe("The site's ID, name or slug (required for update, delete, checkpoint, rollback, publish_build)."),
+        siteId: z.string().min(1).optional().describe("The site's ID, name or slug (required for update, delete, checkpoint, rollback, publish_build, set_preview)."),
         siteIds: z
           .array(z.string().min(1))
           .min(1)
@@ -119,6 +121,7 @@ export const SITE_COMMANDS = [
         label: z.string().max(128).optional().describe("For checkpoint: optional human-readable label."),
         checkpointId: z.string().min(1).optional().describe("For rollback: checkpoint ID (chk_...)."),
         buildId: z.string().min(1).optional().describe("For publish_build: build ID (bld_...)."),
+        contentBase64: z.string().min(1).optional().describe("For set_preview: the PNG screenshot in base64 (up to 2 MiB decoded)."),
       })
       .superRefine((input, ctx) => {
         switch (input.action) {
@@ -181,6 +184,11 @@ export const SITE_COMMANDS = [
           case "publish_build": {
             if (!input.siteId) ctx.addIssue({ code: "custom", path: ["siteId"], message: "siteId is required for action='publish_build'." });
             if (!input.buildId) ctx.addIssue({ code: "custom", path: ["buildId"], message: "buildId is required for action='publish_build'." });
+            break;
+          }
+          case "set_preview": {
+            if (!input.siteId) ctx.addIssue({ code: "custom", path: ["siteId"], message: "siteId is required for action='set_preview'." });
+            if (!input.contentBase64) ctx.addIssue({ code: "custom", path: ["contentBase64"], message: "contentBase64 is required for action='set_preview'." });
             break;
           }
           case "folder_create": {
@@ -260,6 +268,8 @@ export const SITE_COMMANDS = [
             throw new Error("Site builds are not supported by this backend.");
           }
           return backend.sitePublishBuild(auth, { siteId: input.siteId!, buildId: input.buildId! });
+        case "set_preview":
+          return backend.siteSetPreview(auth, { siteId: input.siteId!, contentBase64: input.contentBase64! });
         case "folder_create":
           return backend.folderCreate(auth, { name: input.name! });
         case "folder_rename":

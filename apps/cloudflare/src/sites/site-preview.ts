@@ -1,3 +1,4 @@
+import { fromBase64 } from "@flamingo/core";
 import {
   doNames,
   FlamingoError,
@@ -21,15 +22,6 @@ const SITE_PREVIEW_WAIT_MS = 500;
 /** Deduplicate concurrent Chromium renders for the same database + version within one isolate. */
 const renders = new InFlight<Uint8Array<ArrayBuffer>>();
 
-function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(binary.length));
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
-}
-
 function pngResponse(
   body: BodyInit,
   opts: { etag?: string; cacheControl: string; cacheStatus: "HIT" | "MISS" | "STALE" },
@@ -46,9 +38,10 @@ function pngResponse(
 }
 
 /**
- * Serve an R2-cached PNG thumbnail of a database's hosted site for the console home page,
- * rendering on-demand via Cloudflare Browser Rendering (`previewPage`) whenever no fresh
- * screenshot exists for the current site revision + org theme version.
+ * Serve the PNG thumbnail of a database's hosted site for the console home page: the one a client
+ * submitted (`submitSitePreview`), or else one rendered on demand in this server's browser
+ * (`previewPage`). Either is kept in R2 for the current site revision + org theme version. Without a
+ * newer one, such as on a server with no browser, an older one is still served.
  *
  * The screenshot is the database's content: the database names where it is stored and the key it
  * is stored under (always a customer key; a legacy preview stored without one is never served),
@@ -94,9 +87,12 @@ export async function renderOrServeSitePreview(input: {
 
   const cacheControl = contentCacheControl();
   const expectedVersion = state.expectedPreviewVersion ?? `member-v1-v0-t${state.orgThemeVersion}`;
-  const etag = `"${expectedVersion}"`;
+  const etag = `"${state.shownPreviewVersion ?? expectedVersion}"`;
+  const isCurrent = state.sitePreviewKey !== null && state.sitePreviewVersion === expectedVersion;
+  // What someone submitted for the site as it is now stays: no rendering takes its place.
+  const renderAnew = forceRefresh && !(isCurrent && state.sitePreviewSource === "submitted");
 
-  if (!forceRefresh && state.sitePreviewVersion === expectedVersion && ifNoneMatch === etag) {
+  if (!renderAnew && isCurrent && ifNoneMatch === etag) {
     return new Response(null, {
       status: 304,
       headers: {
@@ -111,12 +107,16 @@ export async function renderOrServeSitePreview(input: {
   /** The stored screenshot (any version), or `null` when there is none the database lets us serve. */
   const readStored = async () => {
     if (!state.sitePreviewKey) return null;
-    const ref = await dbStub.storedSitePreviewObject({ objectKey: state.sitePreviewKey, keyId: state.sitePreviewKeyId });
+    const ref = await dbStub.storedSitePreviewObject({
+      objectKey: state.sitePreviewKey,
+      keyId: state.sitePreviewKeyId,
+      source: state.sitePreviewSource,
+    });
     return ref ? store.get(ref) : null;
   };
 
   // Fast path: fresh cached PNG already in R2.
-  if (!forceRefresh && state.sitePreviewKey && state.sitePreviewVersion === expectedVersion) {
+  if (!renderAnew && isCurrent) {
     const cached = await readStored();
     if (cached?.body) {
       return pngResponse(cached.body, {
@@ -167,22 +167,23 @@ export async function renderOrServeSitePreview(input: {
       },
       launcher,
     );
-    const pngBytes = base64ToBytes(result.screenshotBase64);
+    const pngBytes = fromBase64(result.screenshotBase64);
     // Where and under which key, asked right before writing (its current data key).
-    const target = await dbStub.sitePreviewObject();
+    const target = await dbStub.sitePreviewObject("rendered");
     await store.put(target.ref, pngBytes, { contentType: "image/png" });
     await orgStub.setDatabaseSitePreview({
       databaseId,
       objectKey: target.ref.objectKey,
       keyId: target.keyId,
       previewVersion: expectedVersion,
+      source: "rendered",
     });
     return pngBytes;
   };
 
   try {
     // A forced refresh asks for a new screenshot, so it never takes one already under way.
-    const pngBytes = await (forceRefresh
+    const pngBytes = await (renderAnew
       ? render()
       : renders.run(`${auth.orgId}:${databaseId}:${expectedVersion}`, render));
     return pngResponse(pngBytes, {
@@ -192,7 +193,7 @@ export async function renderOrServeSitePreview(input: {
     });
   } catch (err) {
     // If Chromium is unavailable or transiently rate-limited, fall back to a stale R2 screenshot when present.
-    if (!forceRefresh && state.sitePreviewKey) {
+    if (!renderAnew && state.sitePreviewKey) {
       const stale = await readStored().catch(() => null);
       if (stale?.body) {
         return pngResponse(stale.body, {

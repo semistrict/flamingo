@@ -3,6 +3,8 @@ import { FlamingoError } from "./errors.ts";
 /** Size and count limits (kept free of schema code so browser bundles can import them cheaply). */
 export const MAX_DOCUMENT_BYTES = 1_048_576; // 1 MiB
 export const MAX_PROXY_ASSET_BYTES = 1_048_576; // 1 MiB
+/** Largest PNG accepted as the preview image of a site. */
+export const MAX_SITE_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MiB
 /**
  * Largest file any database accepts: 5 GiB, uploaded through Flamingo in parts (a multipart
  * intent) when larger than one part.

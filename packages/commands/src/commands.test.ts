@@ -805,6 +805,15 @@ describe("comments_manage", () => {
     expect(sitePublishBuild.mock.calls).toEqual([[expect.anything(), { siteId: "site_1", buildId: "bld_1" }]]);
   });
 
+  it("sets a site's preview image from a screenshot", async () => {
+    const siteSetPreview = vi.fn(async () => ({}) as never);
+    const backend = stubBackend({ siteSetPreview });
+    const set = (input: object) => runCommand(commandNamed("site_manage"), backend, testAuth(), { action: "set_preview", ...input });
+    await expect(set({ siteId: "site_1" })).rejects.toMatchObject({ code: "INVALID_QUERY", details: { issues: [{ path: ["contentBase64"] }] } });
+    await set({ siteId: "site_1", contentBase64: "iVBORw0=" });
+    expect(siteSetPreview.mock.calls).toEqual([[expect.anything(), { siteId: "site_1", contentBase64: "iVBORw0=" }]]);
+  });
+
   it("refuses query fields that records_query does not have, instead of ignoring them", async () => {
     const run = (query: object) =>
       runCommand(commandNamed("records_query"), stubBackend({}), testAuth(), { siteId: "site_1", collection: "tasks", ...query });

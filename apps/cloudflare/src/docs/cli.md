@@ -302,6 +302,10 @@ npx @semistrict/flamingo site preview --route / --color-scheme light --out light
 # Preview unsaved draft HTML inside the site's live sandbox before committing
 npx @semistrict/flamingo site preview --html '<!doctype html><h1>Draft</h1>' --out draft.png
 
+# Make a screenshot the site's preview image on the Console's home page (do this after each deploy that changes its look)
+npx @semistrict/flamingo dev preview --out preview.png
+npx @semistrict/flamingo site set-preview preview.png
+
 # Verify live site health (preview runtime errors + error-level logs) for one site or all org sites
 npx @semistrict/flamingo site check --site site_your_site
 npx @semistrict/flamingo site check --all --device mobile
@@ -586,6 +590,7 @@ npx @semistrict/flamingo site create "billing" --folder fld_...                 
 npx @semistrict/flamingo site create "Team polls" --template polls                 # Create a site from a template, sample records included
 npx @semistrict/flamingo site rename "billing-prod" --site site_...                  # Rename a site
 npx @semistrict/flamingo site set-slug billing-prod --site site_...                  # Update URL slug (old slugs 308-redirect)
+npx @semistrict/flamingo site set-preview preview.png --site site_...                # Set the site's preview image in the Console
 npx @semistrict/flamingo site checkpoint pre-migration --site site_...               # Save a database checkpoint
 npx @semistrict/flamingo site rollback chk_... --site site_...                       # Restore database to a checkpoint
 npx @semistrict/flamingo site update --site-ids '["site_1","site_2"]' --folder-id fld_... # Batch-move sites

@@ -2,16 +2,18 @@ import type { FlamingoBackend } from "@flamingo/commands";
 import { FlamingoError } from "@flamingo/protocol";
 import { preparePageExpression } from "../sites/page-expression.ts";
 import { previewPage } from "../sites/preview.ts";
+import { submitSitePreview } from "../sites/submit-preview.ts";
 import { requireFlamingoSignIn } from "../trusted-issuers/issuers.ts";
 import type { BackendContext } from "./helpers.ts";
 
-type ViewsBrowserMethods = Pick<FlamingoBackend, "views" | "agentSessions" | "thread" | "sitePreview">;
+type ViewsBrowserMethods = Pick<FlamingoBackend, "views" | "agentSessions" | "thread" | "sitePreview" | "siteSetPreview">;
 
 export function buildViewsBrowserBackend(ctx: BackendContext): ViewsBrowserMethods {
   const { env, origin, thread, dbStub } = ctx;
 
   return {
     sitePreview: (auth, input) => previewPage(env, origin, auth, input),
+    siteSetPreview: (auth, input) => submitSitePreview(env, auth, input),
     views: (auth, databaseId) => {
       if (!thread || !auth.session) throw new FlamingoError("NOT_FOUND", "Start a session in this thread first.");
       const db = dbStub(auth, databaseId);

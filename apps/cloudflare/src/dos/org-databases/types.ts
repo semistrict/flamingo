@@ -11,7 +11,7 @@ import type { AgentSummary } from "../org-oauth/types.ts";
 import type { OrgQuotaMetaRow, OrgQuotaStore } from "../org-quota.ts";
 import type { OrgSlugStore } from "../org-slugs.ts";
 import type { OrgTeamStore } from "../org-teams.ts";
-import { computeExpectedPreviewVersion, type OrgSiteInfoStore } from "./site-info.ts";
+import { computeExpectedPreviewVersion, shownPreviewVersion, type OrgSiteInfoStore } from "./site-info.ts";
 
 export const DATABASES_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _databases (
@@ -30,7 +30,8 @@ export const DATABASES_TABLES_SQL = `
     site_preview_key TEXT,
     site_preview_key_id TEXT,
     site_preview_version TEXT,
-    site_preview_updated_at TEXT
+    site_preview_updated_at TEXT,
+    site_preview_source TEXT
   );
 `;
 
@@ -59,10 +60,11 @@ export type DatabaseCatalogRow = {
   site_preview_key_id: string | null;
   site_preview_version: string | null;
   site_preview_updated_at: string | null;
+  site_preview_source: string | null;
 };
 
 export const DATABASE_CATALOG_SELECT =
-  "d.id, d.name, s.slug AS slug, d.owner_id, d.folder_id, d.created_at, d.updated_at, d.last_edited_by, d.last_edit_summary, d.has_site, d.site_route, d.site_updated_at, d.site_revision, d.site_preview_key, d.site_preview_key_id, d.site_preview_version, d.site_preview_updated_at";
+  "d.id, d.name, s.slug AS slug, d.owner_id, d.folder_id, d.created_at, d.updated_at, d.last_edited_by, d.last_edit_summary, d.has_site, d.site_route, d.site_updated_at, d.site_revision, d.site_preview_key, d.site_preview_key_id, d.site_preview_version, d.site_preview_updated_at, d.site_preview_source";
 export const DATABASE_CATALOG_FROM =
   "_databases d LEFT JOIN _database_slugs s ON s.database_id = d.id";
 
@@ -185,7 +187,7 @@ export function rowToDatabaseMeta(
     hasSite,
     siteRoute: hasSite ? row.site_route : null,
     siteUpdatedAt: hasSite ? row.site_updated_at : null,
-    sitePreviewVersion: expectedPreviewVersion,
+    sitePreviewVersion: shownPreviewVersion(expectedPreviewVersion, row),
     sitePreviewCached,
   };
 }

@@ -235,6 +235,7 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
   - \`npx @semistrict/flamingo site preview --route / --out preview.png\` (renders the live site in headless Chromium with its data and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
   - \`npx @semistrict/flamingo site preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
   - Preview unsaved draft HTML before writing: \`npx @semistrict/flamingo site preview --html '<!doctype html>...' --out draft.png\` (with \`--site\` to run inside that site's sandbox, or standalone without \`--site\`)
+- **Give the site its preview image** on the Console's home page, after each deploy that changes how it looks: \`npx @semistrict/flamingo dev preview --out preview.png\`, look at it, then \`npx @semistrict/flamingo site set-preview preview.png\`. Everyone who can open the site sees it, so show no private data.
 - **Local dev & Git deploy:** Edit \`site/\`, \`flamingo.rules\`, \`flamingo.jsonc\`, \`apis/*.jsonc\`, and \`bindings/*.ts\` locally, test against the SQLite emulator with \`npx @semistrict/flamingo dev\`, and commit + run \`npx @semistrict/flamingo deploy\` to push and activate atomically.
 - **Media & large binaries belong in \`$asset\`, never Git:** Git enforces a **2 MiB per-file limit** (source code, HTML/CSS/JS, config, and small static UI assets only). Upload videos, audio, PDFs, large images, and user files with \`npx @semistrict/flamingo assets put\` (or \`assets_write\` / \`Asset.fromFile()\`), store \`{ "$asset": "ast_..." }\` on a record, and pass the expanded \`record.data.<field>.url\` directly to \`<video src>\`, \`<audio src>\`, or \`<img src>\` — download URLs live on Flamingo's own origin (\`/v1/assets/get/...\`, allowed by sandbox CSP \`'self'\`) and support full HTTP \`Range\` (\`206\`) scrubbing up to 5 GiB.
 - Inside a hosted page:
@@ -325,6 +326,7 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
   - \`npx @semistrict/flamingo site preview --route / --color-scheme light --out light.png\`
   - \`npx @semistrict/flamingo site preview --html '<!doctype html>...' --out draft.png\` (preview draft HTML before saving)
   Inspect the rendered PNG screenshot plus \`contentHeight\`, \`console\`, \`pageErrors\`, and \`failedRequests\` alongside your real-browser check before handing the site URL to the user.
+- Give the site its preview image on the Console's home page, after each deploy that changes how it looks: \`npx @semistrict/flamingo dev preview --out preview.png\`, then \`npx @semistrict/flamingo site set-preview preview.png\`. It must show no private data.
 
 ## Sandbox Rules Inside Pages
 - Pages run in an opaque-origin, network-less sandbox (no \`fetch()\`, no cookies, no \`localStorage\`/\`IndexedDB\`).

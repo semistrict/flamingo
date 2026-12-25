@@ -30,6 +30,7 @@ export {
   OrgSiteInfoStore,
   SITE_COLUMN_MIGRATIONS,
   type DatabaseSitePreviewState,
+  type SitePreviewRecord,
 } from "./org-databases/site-info.ts";
 
 /**

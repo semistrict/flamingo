@@ -1,4 +1,5 @@
 import type { OrgThemeRecord } from "@flamingo/protocol";
+import type { SitePreviewSource } from "../database-objects.ts";
 
 export const SITE_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: string, definition: string]> = [
   ["_databases", "has_site", "INTEGER"],
@@ -9,6 +10,8 @@ export const SITE_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: strin
   ["_databases", "site_preview_key_id", "TEXT"],
   ["_databases", "site_preview_version", "TEXT"],
   ["_databases", "site_preview_updated_at", "TEXT"],
+  // NULL: rendered, before clients could submit previews.
+  ["_databases", "site_preview_source", "TEXT"],
 ];
 
 export interface DatabaseSitePreviewState {
@@ -24,9 +27,24 @@ export interface DatabaseSitePreviewState {
   sitePreviewKeyId: string | null;
   sitePreviewVersion: string | null;
   sitePreviewUpdatedAt: string | null;
+  sitePreviewSource: SitePreviewSource;
+  /** What a stored preview's `sitePreviewVersion` has to be for it to show the site as it is now. */
   expectedPreviewVersion: string | null;
+  /** Names the image to show now ({@link shownPreviewVersion}). */
+  shownPreviewVersion: string | null;
   orgThemeVersion: number;
   orgThemeRecord: OrgThemeRecord | null;
+}
+
+/** A preview image just stored, to record for its database. */
+export interface SitePreviewRecord {
+  databaseId: string;
+  objectKey: string;
+  /** The data key it is stored under. */
+  keyId: string | null;
+  previewVersion: string;
+  source: SitePreviewSource;
+  updatedAt?: string;
 }
 
 type DatabaseSiteRow = {
@@ -40,14 +58,27 @@ type DatabaseSiteRow = {
   site_preview_key_id: string | null;
   site_preview_version: string | null;
   site_preview_updated_at: string | null;
+  site_preview_source: string | null;
 };
 
 const DATABASE_SITE_SELECT =
-  "id, name, has_site, site_route, site_updated_at, site_revision, site_preview_key, site_preview_key_id, site_preview_version, site_preview_updated_at";
+  "id, name, has_site, site_route, site_updated_at, site_revision, site_preview_key, site_preview_key_id, site_preview_version, site_preview_updated_at, site_preview_source";
 
 export function computeExpectedPreviewVersion(siteRevision: string | null, orgThemeVersion: number): string | null {
   if (!siteRevision) return null;
   return `member-v1-${siteRevision}-t${orgThemeVersion}`;
+}
+
+/**
+ * Names the image to show for a site whose previews are now of version `expected`. Clients can
+ * submit another image for the same version, so one of theirs also goes by when it was stored.
+ */
+export function shownPreviewVersion(
+  expected: string | null,
+  stored: Pick<DatabaseSiteRow, "site_preview_version" | "site_preview_source" | "site_preview_updated_at">,
+): string | null {
+  const isSubmitted = stored.site_preview_source === "submitted" && stored.site_preview_version === expected;
+  return expected && isSubmitted ? `${expected}-s${Date.parse(stored.site_preview_updated_at ?? "") || 0}` : expected;
 }
 
 export interface OrgSiteInfoDependencies {
@@ -122,7 +153,8 @@ export class OrgSiteInfoStore {
              site_preview_key = NULL,
              site_preview_key_id = NULL,
              site_preview_version = NULL,
-             site_preview_updated_at = NULL
+             site_preview_updated_at = NULL,
+             site_preview_source = NULL
          WHERE id = ?`,
         input.databaseId,
       );
@@ -186,19 +218,20 @@ export class OrgSiteInfoStore {
       sitePreviewKeyId: hasSite ? row.site_preview_key_id : null,
       sitePreviewVersion: hasSite ? row.site_preview_version : null,
       sitePreviewUpdatedAt: hasSite ? row.site_preview_updated_at : null,
+      sitePreviewSource: row.site_preview_source === "submitted" ? "submitted" : "rendered",
       expectedPreviewVersion,
+      shownPreviewVersion: shownPreviewVersion(expectedPreviewVersion, row),
       orgThemeVersion: themeState.version,
       orgThemeRecord: themeState.record,
     };
   }
 
-  async setDatabaseSitePreview(input: {
-    databaseId: string;
-    objectKey: string;
-    keyId: string | null;
-    previewVersion: string;
-    updatedAt?: string;
-  }): Promise<void> {
+  /**
+   * Record a freshly stored preview, and delete the one it replaces. A rendered preview never
+   * replaces one submitted for the same version: it is deleted instead, as is any preview of a
+   * database that no longer has a site.
+   */
+  async setDatabaseSitePreview(input: SitePreviewRecord): Promise<void> {
     this.deps.getMetaOrThrow();
     const updatedAt = input.updatedAt ?? new Date().toISOString();
     const previous = this.deps.sql
@@ -206,15 +239,18 @@ export class OrgSiteInfoStore {
       .toArray()[0]?.site_preview_key;
     const written = this.deps.sql.exec(
       `UPDATE _databases
-       SET site_preview_key = ?,
-           site_preview_key_id = ?,
-           site_preview_version = ?,
-           site_preview_updated_at = ?
-       WHERE id = ? AND has_site = 1`,
+       SET site_preview_key = ?1,
+           site_preview_key_id = ?2,
+           site_preview_version = ?3,
+           site_preview_updated_at = ?4,
+           site_preview_source = ?5
+       WHERE id = ?6 AND has_site = 1
+         AND (?5 = 'submitted' OR site_preview_source IS NOT 'submitted' OR site_preview_version IS NOT ?3)`,
       input.objectKey,
       input.keyId,
       input.previewVersion,
       updatedAt,
+      input.source,
       input.databaseId,
     ).rowsWritten;
     if (written === 0) await this.deps.deleteSitePreviewObject(input.objectKey);

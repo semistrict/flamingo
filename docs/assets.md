@@ -6,7 +6,8 @@ Flamingo models binary files as **first-class document fields** (`{ "$asset": "a
 
 ```
 orgs/{orgId}/sites/{siteId}/assets/{assetId}.{keyId}      a file, under a key derived from data key {keyId}
-site-previews/{orgId}/{siteId}.{keyId}.png                the console's screenshot of the site
+site-previews/{orgId}/{siteId}.{keyId}.png                the console's screenshot of the site, rendered by the server
+site-previews/{orgId}/{siteId}.submitted.{keyId}.png      the same, submitted by a client: shown first
 orgs/{orgId}/sites/{siteId}/assets/{assetId}              legacy: stored without a key, before every site encrypted its files
 site-previews/{orgId}/{siteId}.png                        legacy, likewise
 ```

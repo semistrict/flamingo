@@ -187,6 +187,20 @@ From the CLI, pass `--out preview.png` to save screenshots to disk: `npx @semist
 
 Once people use the site, its console output and uncaught errors are recorded in the site's [log](/docs/logs) along with failed requests: check `logs_read` (or `npx @semistrict/flamingo logs -f`) when something breaks for a viewer.
 
+#### Give the site its preview image
+
+The Console's home page shows an image of every site. The best one is a screenshot you took and looked at, so submit one after you deploy, and again after a deploy that changes how the site looks:
+
+```sh
+npx @semistrict/flamingo dev preview --out preview.png
+npx @semistrict/flamingo site set-preview preview.png
+```
+
+- **It comes first.** The submitted image is shown until the site or the organization's theme changes. Then a server with a browser renders one of its own, as a plain member, until you submit another. A server without a browser keeps showing the last one, and a site nobody submitted an image for has none.
+- **Everyone who can open the site sees it.** It must show no private data. `dev preview` uses the project's local sample data. For a page that is only worth seeing with real data, use `site preview --as-roles '["member"]' --out preview.png`.
+- **The image** is a PNG of at most 2 MiB, at least 320x200. The Console shows its top in 16:10, so a desktop screenshot (1280 pixels wide) fits. Any browser tool can take it.
+- **Who can submit it:** the site's owners, with the `site:manage` scope. Over MCP or HTTP it is `site_manage({ action: "set_preview", siteId, contentBase64 })`.
+
 ### 5. Connect to the Site's Database Inside the App
 
 In a page written in React, `useSite()` and `useLive()` from `flamingo/react` do this: see [Sites in React](react.md#data).

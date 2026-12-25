@@ -18,6 +18,7 @@ import {
 } from "../src/sites/preview-browser.ts";
 import { normalizePreviewRoute, previewPage, sanitizeDiagnosticUrl } from "../src/sites/preview.ts";
 import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
+import { submitSitePreview } from "../src/sites/submit-preview.ts";
 import { createDatabase } from "../src/site-catalog.ts";
 import { SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
@@ -704,7 +705,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     // An older thumbnail could contain a requester's private data. Never serve it on error.
     const stored = await orgStub.getDatabaseSitePreviewState(databaseId);
     await orgStub.setDatabaseSitePreview({
-      databaseId, objectKey: r2Key, keyId: stored!.sitePreviewKeyId, previewVersion: "v1-t0",
+      databaseId, objectKey: r2Key, keyId: stored!.sitePreviewKeyId, previewVersion: "v1-t0", source: "rendered",
     });
     await expect(renderOrServeSitePreview({
       env: { ...env, BROWSER: FAKE_BROWSER }, origin: "https://flamingo.test",
@@ -728,6 +729,114 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     // Deleting the database cleans up the R2 preview object
     await orgStub.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
     expect(await env.ASSETS_BUCKET.head(r2Key)).toBeNull();
+  });
+
+  describe("previews submitted by clients (site_manage set_preview)", () => {
+    const ORIGIN = "https://flamingo.test";
+    const withoutBrowser = { ...env, BROWSER: undefined };
+    /** The start of a PNG of this size, told apart from others by `mark`. */
+    const png = (width: number, height: number, mark = 0) => {
+      const bytes = new Uint8Array(40);
+      bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(16, width);
+      view.setUint32(20, height);
+      bytes[39] = mark;
+      return btoa(String.fromCharCode(...bytes));
+    };
+    const deployed = async () => {
+      const site = await seedOrgDb();
+      const deploy = (text: string) => deployTestSiteDo(site.dbStub, site.auth, { "index.html": `<!doctype html><title>${text}</title>` });
+      await deploy("One");
+      const view = (options: Partial<Parameters<typeof renderOrServeSitePreview>[0]> = {}) =>
+        renderOrServeSitePreview({ env: withoutBrowser, origin: ORIGIN, auth: site.auth, databaseId: site.databaseId, ...options });
+      const submit = (contentBase64: string, auth: AuthContext = site.auth) =>
+        submitSitePreview(env, auth, { siteId: site.databaseId, contentBase64 });
+      return { ...site, deploy, view, submit };
+    };
+    const imageOf = async (response: Response) => btoa(String.fromCharCode(...new Uint8Array(await response.arrayBuffer())));
+
+    it("shows a submitted image on a server without a browser, also once the site has changed", async () => {
+      const { orgStub, databaseId, deploy, view, submit } = await deployed();
+      await expect(view()).rejects.toMatchObject({ details: { missingFeature: "browser" } });
+
+      const before = (await orgStub.getDatabaseMeta(databaseId))!.sitePreviewVersion;
+      expect(await submit(png(1280, 800))).toMatchObject({ siteId: databaseId, width: 1280, height: 800, sizeBytes: 40 });
+      const meta = (await orgStub.getDatabaseMeta(databaseId))!;
+      expect(meta.sitePreviewCached).toBe(true);
+      // The Console loads an image again when this changes, also after it failed to load one.
+      expect(meta.sitePreviewVersion).not.toBe(before);
+
+      const shown = await view();
+      expect(shown.headers.get("X-Site-Preview-Cache")).toBe("HIT");
+      expect(shown.headers.get("Content-Type")).toBe("image/png");
+      expect(await imageOf(shown)).toBe(png(1280, 800));
+
+      await deploy("Two");
+      const stale = await view();
+      expect(stale.headers.get("X-Site-Preview-Cache")).toBe("STALE");
+      expect(await imageOf(stale)).toBe(png(1280, 800));
+    });
+
+    it("shows a submitted image instead of rendering, until the site changes", async () => {
+      const { orgStub, databaseId, deploy, view, submit } = await deployed();
+      const browser = { env: { ...env, BROWSER: FAKE_BROWSER }, launcher: createFakeLauncher({ title: "App", contentHeight: 800 }).launcher };
+      const rendered = await view(browser);
+      const renderedKey = (await orgStub.getDatabaseSitePreviewState(databaseId))!.sitePreviewKey!;
+
+      await submit(png(1280, 800, 1));
+      expect(await env.ASSETS_BUCKET.head(renderedKey)).toBeNull();
+      // Whoever has the rendered image cached gets the submitted one.
+      const first = await view({ ...browser, ifNoneMatch: rendered.headers.get("ETag") });
+      expect(first.status).toBe(200);
+      expect(await imageOf(first)).toBe(png(1280, 800, 1));
+      expect((await view({ ...browser, ifNoneMatch: first.headers.get("ETag") })).status).toBe(304);
+      expect(await imageOf(await view({ ...browser, forceRefresh: true }))).toBe(png(1280, 800, 1));
+
+      const submittedKey = (await orgStub.getDatabaseSitePreviewState(databaseId))!.sitePreviewKey!;
+      await deploy("Two");
+      expect((await view(browser)).headers.get("X-Site-Preview-Cache")).toBe("MISS");
+      expect(await env.ASSETS_BUCKET.head(submittedKey)).toBeNull();
+    });
+
+    it("keeps an image submitted while the server was rendering one", async () => {
+      const { databaseId, orgStub, view, submit } = await deployed();
+      const { launcher } = createFakeLauncher({ title: "App", contentHeight: 800 });
+      await view({
+        env: { ...env, BROWSER: FAKE_BROWSER },
+        launcher: async (binding) => {
+          await submit(png(1280, 800, 2));
+          return launcher(binding);
+        },
+      });
+      expect(await imageOf(await view())).toBe(png(1280, 800, 2));
+      const { objects } = await env.ASSETS_BUCKET.list({ prefix: `site-previews/${(await orgStub.getDatabaseMeta(databaseId))!.orgId}/` });
+      expect(objects.map(({ key }) => key)).toEqual([expect.stringContaining(`${databaseId}.submitted.`)]);
+    });
+
+    it("takes only PNGs of a sensible size, for a site with a page, from its owners", async () => {
+      const { auth, submit } = await deployed();
+      await expect(submit("not base64!")).rejects.toMatchObject({ code: "INVALID_QUERY" });
+      await expect(submit(btoa("<svg onload=alert(1)>".padEnd(60)))).rejects.toMatchObject({ code: "INVALID_QUERY", message: expect.stringContaining("PNG") });
+      await expect(submit(png(16, 16))).rejects.toMatchObject({ code: "INVALID_QUERY", details: { width: 16, height: 16 } });
+      await expect(submit(png(100_000, 100_000))).rejects.toMatchObject({ code: "INVALID_QUERY" });
+      await expect(submit(btoa("x".repeat(2 * 1024 * 1024 + 1)))).rejects.toMatchObject({ code: "ASSET_TOO_LARGE" });
+
+      await expect(submit(png(1280, 800), { ...auth, scopes: ["data:read", "data:write"] })).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+      const memberId = createId("user");
+      await env.MEMBER_DO.getByName(doNames.member(auth.orgId, memberId)).upsertMember({
+        orgId: auth.orgId, principalId: memberId, principalType: "user", roles: ["member"], siteGrants: ["*"],
+      });
+      const member: AuthContext = {
+        ...auth, uid: memberId, siteRoles: [], member: { id: `mem_${auth.orgId}:${memberId}`, roles: ["member"], siteGrants: ["*"] },
+      };
+      await expect(submit(png(1280, 800), member)).rejects.toThrow();
+
+      const empty = await seedOrgDb();
+      await expect(
+        submitSitePreview(env, empty.auth, { siteId: empty.databaseId, contentBase64: png(1280, 800) }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND", hint: expect.stringContaining("Deploy the site first") });
+    });
   });
 
   it("executes click, fill, wait, and screenshot preview actions in order before capturing (#16585)", async () => {

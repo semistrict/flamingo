@@ -44,6 +44,7 @@ import type {
   OrgThemeInput,
   SitePreviewInput,
   SitePreviewResult,
+  SubmittedSitePreview,
   QueryRequest,
   QueryResponse,
   RecordEnvelope,
@@ -357,5 +358,7 @@ export interface FlamingoBackend {
   ): Promise<unknown>;
   commentsManage(auth: AuthContext, input: CommentsManageInput): Promise<CommentsManageResult>;
   sitePreview(auth: AuthContext, input: SitePreviewInput): Promise<SitePreviewResult>;
+  /** Show a screenshot the caller took (a PNG) as the site's preview image in the Console. */
+  siteSetPreview(auth: AuthContext, input: { siteId: string; contentBase64: string }): Promise<SubmittedSitePreview>;
   docsGet(slug: string): Promise<{ slug: string; markdown: string }>;
 }

@@ -10,7 +10,7 @@ import {
 import { notAwaitingUploadError, uploadTargetMovedError } from "../../asset-urls.ts";
 import { contentCacheControl } from "../../content-cache.ts";
 import type { NewUpload, UploadTarget } from "../asset-uploads.ts";
-import type { NewObject } from "../database-objects.ts";
+import type { NewObject, SitePreviewSource, StoredSitePreview } from "../database-objects.ts";
 import { assertCanStageAssets, assetRowSync, insertAssetSync, storeVerifiedAsset } from "./storage.ts";
 import { ASSET_STAGING_TTL_MS, type AssetStoreContext } from "./types.ts";
 
@@ -122,10 +122,10 @@ export async function abortAssetUpload(
   return res;
 }
 
-/** For the Worker rendering this database's site preview: where to write it, and under which key. */
-export async function sitePreviewObject(ctx: AssetStoreContext): Promise<NewObject> {
+/** For the Worker storing this database's site preview: where to write it, and under which key. */
+export async function sitePreviewObject(ctx: AssetStoreContext, source: SitePreviewSource): Promise<NewObject> {
   ctx.deps.assertInitialized();
-  return ctx.deps.objects.newSitePreview();
+  return ctx.deps.objects.newSitePreview(source);
 }
 
 /**
@@ -134,7 +134,7 @@ export async function sitePreviewObject(ctx: AssetStoreContext): Promise<NewObje
  */
 export async function storedSitePreviewObject(
   ctx: AssetStoreContext,
-  stored: { objectKey: string; keyId: string | null },
+  stored: StoredSitePreview,
 ): Promise<StoredObjectRef | null> {
   ctx.deps.assertInitialized();
   return ctx.deps.objects.storedSitePreview(stored);

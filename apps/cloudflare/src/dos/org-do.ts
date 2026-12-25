@@ -20,6 +20,7 @@ import {
   OrgSiteInfoStore,
   SITE_COLUMN_MIGRATIONS,
   type DatabaseSitePreviewState,
+  type SitePreviewRecord,
 } from "./org-databases.ts";
 import {
   ORG_META_COLUMN_MIGRATIONS,
@@ -668,18 +669,8 @@ export class OrgDO extends FlamingoDurableObject {
     return this.siteInfo.getDatabaseSitePreviewState(databaseId);
   }
 
-  /**
-   * Record a database's freshly stored site preview (`keyId`: the data key it is stored under, or
-   * `null`). A previous preview stored under another name (another key) is deleted, and so is this
-   * one if the database no longer has a site (nothing would ever name it).
-   */
-  async setDatabaseSitePreview(input: {
-    databaseId: string;
-    objectKey: string;
-    keyId: string | null;
-    previewVersion: string;
-    updatedAt?: string;
-  }): Promise<void> {
+  /** Record a database's freshly stored site preview ({@link OrgSiteInfoStore.setDatabaseSitePreview}). */
+  async setDatabaseSitePreview(input: SitePreviewRecord): Promise<void> {
     await this.siteInfo.setDatabaseSitePreview(input);
     this.events.emit(["databases"]);
   }

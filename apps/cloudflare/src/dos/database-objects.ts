@@ -68,9 +68,26 @@ export function deriveObjectKey(assetsSubkey: Uint8Array, objectKey: string): Ui
   return new Uint8Array(createHmac("sha256", assetsSubkey).update(OBJECT_KEY_INFO + objectKey, "utf8").digest());
 }
 
-/** Where a database's site preview image is stored, under data key `keyId` (whose id the name carries). */
-function sitePreviewObjectKey(orgId: string, databaseId: string, keyId: string): string {
-  return `site-previews/${orgId}/${databaseId}.${keyId}.png`;
+/**
+ * Where a database's site preview image comes from: `submitted` by a client, or `rendered` by this
+ * server's browser.
+ */
+export type SitePreviewSource = "submitted" | "rendered";
+
+/**
+ * Where a database's site preview image is stored, under data key `keyId` (whose id the name
+ * carries). Each source has a name of its own, so that a rendering that finishes late never
+ * overwrites an image submitted meanwhile.
+ */
+function sitePreviewObjectKey(orgId: string, databaseId: string, keyId: string, source: SitePreviewSource): string {
+  return `site-previews/${orgId}/${databaseId}.${source === "submitted" ? "submitted." : ""}${keyId}.png`;
+}
+
+/** A stored site preview, as the organization's records name it. */
+export interface StoredSitePreview {
+  objectKey: string;
+  keyId: string | null;
+  source: SitePreviewSource;
 }
 
 /** A file's row, as far as its object is concerned. */
@@ -153,10 +170,10 @@ export class DatabaseObjects {
     return this.#newObject((keyId) => buildAssetObjectKey(orgId, databaseId, assetId, keyId));
   }
 
-  /** Where the site preview image is written now. */
-  async newSitePreview(): Promise<NewObject> {
+  /** Where a site preview image from `source` is written now. */
+  async newSitePreview(source: SitePreviewSource): Promise<NewObject> {
     const { orgId, databaseId } = this.#scope();
-    return this.#newObject((keyId) => sitePreviewObjectKey(orgId, databaseId, keyId));
+    return this.#newObject((keyId) => sitePreviewObjectKey(orgId, databaseId, keyId, source));
   }
 
   /**
@@ -172,10 +189,10 @@ export class DatabaseObjects {
    * How to read the stored site preview, or `null` when it must not be served: not this database's
    * preview, or a legacy one stored without a customer key (it is rendered again, encrypted).
    */
-  async storedSitePreview(stored: { objectKey: string; keyId: string | null }): Promise<StoredObjectRef | null> {
+  async storedSitePreview(stored: StoredSitePreview): Promise<StoredObjectRef | null> {
     if (stored.keyId === null) return null;
     const { orgId, databaseId } = this.#scope();
-    if (stored.objectKey !== sitePreviewObjectKey(orgId, databaseId, stored.keyId)) return null;
+    if (stored.objectKey !== sitePreviewObjectKey(orgId, databaseId, stored.keyId, stored.source)) return null;
     return this.ref({ object_key: stored.objectKey, object_key_id: stored.keyId });
   }
 

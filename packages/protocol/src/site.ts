@@ -605,12 +605,26 @@ export interface SitePreviewFailedRequest {
   status?: number;
 }
 
+/** The preview image a client gave a site with `site_manage({ action: "set_preview" })`. */
+export interface SubmittedSitePreview {
+  siteId: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  updatedAt: string;
+}
+
+/** How to give a site its preview image, for whoever just deployed it. */
+export const SITE_SET_PREVIEW_HINT =
+  "Give the site its preview image on the Console's home page: take a screenshot with `npx @semistrict/flamingo dev preview --out preview.png`, look at it, and submit it with `npx @semistrict/flamingo site set-preview preview.png`. Do it again after a deploy that changes how the site looks. Everyone who can open the site sees the image, so it must show no private data.";
+
 /** Concise local project deploy guide surfaced via MCP server instructions. */
 export const PROJECT_SYNC_GUIDE = [
   "When editing a site's frontend files, Security Rules (`flamingo.rules`), stored bindings (`bindings/*.ts`), outside APIs (`apis/*.jsonc`), or `flamingo.jsonc` — and you have shell access — prefer the Flamingo CLI (`npx @semistrict/flamingo`) and Git:",
   "(1) Clone: run `npx @semistrict/flamingo clone <siteId> ./my-site`.",
   "(2) Edit with your normal filesystem tools and look at the page locally, before anyone else can: `npx @semistrict/flamingo dev` serves it, and `npx @semistrict/flamingo dev preview --out page.png` takes a screenshot of it with the Chrome on this machine.",
   "(3) Deploy: commit and run `npx @semistrict/flamingo deploy` (or `git push`) to deploy atomically.",
+  `(4) ${SITE_SET_PREVIEW_HINT}`,
 ].join(" ");
 
 /** Concise visual-verification guide surfaced via MCP server instructions. */

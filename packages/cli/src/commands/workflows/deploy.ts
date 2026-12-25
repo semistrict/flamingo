@@ -1,5 +1,5 @@
 import { join, resolve } from "node:path";
-import { SITE_AUTHORING_HINT, type OrgOverview } from "@flamingo/protocol";
+import { SITE_AUTHORING_HINT, SITE_SET_PREVIEW_HINT, type OrgOverview } from "@flamingo/protocol";
 import { printJson, requireSiteId, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
 import { requireSiteBuilds } from "../../deploy/require-site-builds.ts";
@@ -196,6 +196,7 @@ const deployCommand: CliCommand = {
       siteUrl: `${ctx.requireServerUrl()}/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(siteId)}/`,
       ...(access ? { access } : {}),
       ...(unseenNote ? { next: unseenNote } : {}),
+      previewImage: SITE_SET_PREVIEW_HINT,
     });
     if (access) ctx.io.stderr(access);
   },

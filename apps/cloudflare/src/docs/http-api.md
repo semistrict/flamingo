@@ -186,6 +186,21 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/site_preview \
   -d "{\"siteId\":\"$SITE\",\"route\":\"/\"}" -o preview.png
 ```
 
+### Set a site's preview image
+
+The Console's home page shows an image of every site. Submit a PNG screenshot (at most 2 MiB) after a deploy that changes how the site looks:
+
+```bash
+base64 < preview.png | tr -d '\n' \
+  | jq -Rs --arg site "$SITE" '{action: "set_preview", siteId: $site, contentBase64: .}' \
+  | curl -s -X POST https://flamingo.semistrict.com/v1/commands/site_manage \
+      -H "Authorization: Bearer $TOK" \
+      -H 'Content-Type: application/json' \
+      -d @-
+```
+
+Everyone who can open the site sees the image, so it must show no private data.
+
 ### Upload & patch record assets (`<1 MiB` or up to 5 GiB)
 
 - **Inline UTF-8 text (`<1 MiB`) via command:**

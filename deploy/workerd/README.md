@@ -179,6 +179,10 @@ The browser shares Caddy's network namespace and listens for DevTools connection
 Flamingo reaches it through Caddy's internal `:9224`, which is never published, and the browser
 cannot reach the object store. Each preview runs in an incognito context of its own.
 
+Without a browser, the Console's home page shows the screenshots that people and agents submit for
+their sites (`npx @semistrict/flamingo site set-preview preview.png`). With one, it renders an image
+for sites that have no current screenshot.
+
 To use a browser you run yourself, set `BROWSER_CDP_URL` to its DevTools endpoint instead
 (`host.docker.internal` reaches the Docker host).
 

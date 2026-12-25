@@ -10,7 +10,7 @@ import type {
   StoredObjectRef,
 } from "@flamingo/protocol";
 import type { UploadTarget } from "./asset-uploads.ts";
-import type { NewObject } from "./database-objects.ts";
+import type { NewObject, SitePreviewSource, StoredSitePreview } from "./database-objects.ts";
 import type { PlainRecordRow } from "./record-store.ts";
 import {
   adjustAssetRefCountsSync,
@@ -114,11 +114,11 @@ export class DatabaseAssetsStore {
     return abortAssetUpload(this.ctx, target);
   }
 
-  sitePreviewObject(): Promise<NewObject> {
-    return sitePreviewObject(this.ctx);
+  sitePreviewObject(source: SitePreviewSource): Promise<NewObject> {
+    return sitePreviewObject(this.ctx, source);
   }
 
-  storedSitePreviewObject(stored: { objectKey: string; keyId: string | null }): Promise<StoredObjectRef | null> {
+  storedSitePreviewObject(stored: StoredSitePreview): Promise<StoredObjectRef | null> {
     return storedSitePreviewObject(this.ctx, stored);
   }
 

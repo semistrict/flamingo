@@ -270,6 +270,8 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(seen.code, seen.stderr).toBe(0);
     expect(seen.stderr).not.toContain("nobody has looked");
     expect(JSON.parse(seen.stdout)).not.toHaveProperty("next");
+    // Every deploy says how to give the site its preview image.
+    expect(JSON.parse(seen.stdout)).toMatchObject({ previewImage: expect.stringContaining("site set-preview preview.png") });
 
     // 6. Committing a >2 MiB media file fails early in `flamingo deploy` with $asset guidance.
     const bigDir = await makeDir("flamingo-big-media-");

@@ -26,6 +26,7 @@ import {
   type CliOptionSpec,
 } from "../../cli-command.ts";
 import { parsePositiveInt, printCommandDryRun } from "./shared.ts";
+import { siteSetPreviewCommand } from "./site-set-preview.ts";
 
 const CATEGORY = "Hosted Sites" as const;
 const MAX_SITE_ID_CHARS = 64;
@@ -953,6 +954,7 @@ export const SITE_COMMANDS: readonly CliCommand[] = [
   siteCreateCommand,
   siteRenameCommand,
   siteSetSlugCommand,
+  siteSetPreviewCommand,
   siteCheckpointCommand,
   siteRollbackCommand,
   siteAuditCommand,

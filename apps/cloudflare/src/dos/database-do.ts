@@ -72,7 +72,7 @@ import type {
   InspectOverviewOptions,
 } from "./database-lifecycle.ts";
 import type { DatabaseKeyring } from "./database-keyring.ts";
-import type { DatabaseObjects, NewObject } from "./database-objects.ts";
+import type { DatabaseObjects, NewObject, SitePreviewSource, StoredSitePreview } from "./database-objects.ts";
 import { initializeDatabaseSchemaSync } from "./database-schema.ts";
 import { createDatabaseStores, type DatabaseStores } from "./database-stores.ts";
 import type { RecordStore } from "./record-store.ts";
@@ -434,11 +434,11 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.stores.assetsStore.abortAssetUpload(target);
   }
 
-  async sitePreviewObject(): Promise<NewObject> {
-    return this.stores.assetsStore.sitePreviewObject();
+  async sitePreviewObject(source: SitePreviewSource): Promise<NewObject> {
+    return this.stores.assetsStore.sitePreviewObject(source);
   }
 
-  async storedSitePreviewObject(stored: { objectKey: string; keyId: string | null }): Promise<StoredObjectRef | null> {
+  async storedSitePreviewObject(stored: StoredSitePreview): Promise<StoredObjectRef | null> {
     return this.stores.assetsStore.storedSitePreviewObject(stored);
   }
 

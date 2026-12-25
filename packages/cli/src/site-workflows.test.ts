@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -238,6 +238,28 @@ describe("flamingo site lifecycle CLI workflows", () => {
       name: "Q3 Roadmap",
     });
     expect(JSON.parse(renamed.stdout)).toMatchObject({ id: "site_1", name: "Q3 Roadmap" });
+  });
+
+  it("submits a screenshot with `site set-preview`, and refuses a file no server accepts before connecting", async () => {
+    const siteSetPreview = vi.fn<FlamingoBackend["siteSetPreview"]>(async (_auth, { siteId }) => ({
+      siteId, width: 1280, height: 800, sizeBytes: 3, updatedAt: "2026-06-01T00:00:00.000Z",
+    }));
+    const file = join(workDir, "preview.png");
+    await writeFile(file, "png");
+
+    const dry = await runTestCli(["site", "set-preview", file, "--site", "site_1", "--dry-run"], { failOnConnect: true });
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(JSON.parse(dry.stdout)).toMatchObject({ dryRun: true, input: { siteId: "site_1", action: "set_preview", sizeBytes: 3 } });
+
+    const submitted = await runTestCli(["site", "set-preview", file, "--site", "site_1"], { backend: { siteSetPreview } });
+    expect(submitted.code, submitted.stderr).toBe(0);
+    expect(siteSetPreview.mock.calls[0]![1]).toEqual({ siteId: "site_1", contentBase64: btoa("png") });
+    expect(JSON.parse(submitted.stdout)).toMatchObject({ siteId: "site_1", width: 1280 });
+
+    await writeFile(file, Buffer.alloc(2 * 1024 * 1024 + 1));
+    const tooLarge = await runTestCli(["site", "set-preview", file, "--site", "site_1", "--json-errors"], { failOnConnect: true });
+    expect(tooLarge.code).toBe(1);
+    expect(JSON.parse(tooLarge.stderr).error).toMatchObject({ code: "ASSET_TOO_LARGE", hint: expect.stringContaining("--full-page false") });
   });
 
   it("handles `site set-slug` normalization, forwarding, and offline --dry-run", async () => {

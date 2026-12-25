@@ -488,6 +488,7 @@ describe("universal --dry-run & destructive guard", () => {
       "code run",
       "site create",
       "site rename",
+      "site set-preview",
       "site set-slug",
       "site checkpoint",
       "site rollback",
