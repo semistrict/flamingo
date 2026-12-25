@@ -9,14 +9,14 @@ import {
   type ProjectSeedDocument,
 } from "@flamingo/protocol";
 import { pageEnv as openPageEnv } from "./env-client.ts";
-import MANIFEST from "../../../examples/issue-tracker/flamingo.jsonc?raw";
-import RULES from "../../../examples/issue-tracker/flamingo.rules?raw";
-import SEED from "../../../examples/issue-tracker/seed.jsonc?raw";
-import TRACKER_SOURCE from "../../../examples/issue-tracker/bindings/tracker.ts?raw";
+import MANIFEST from "../../../templates/issue-tracker/flamingo.jsonc?raw";
+import RULES from "../../../templates/issue-tracker/flamingo.rules?raw";
+import SEED from "../../../templates/issue-tracker/seed.jsonc?raw";
+import TRACKER_SOURCE from "../../../templates/issue-tracker/bindings/tracker.ts?raw";
 import { failure, setup } from "./code-setup.ts";
 import { deployTestConfigDo } from "./git-site-helper.ts";
 
-/** examples/issue-tracker deployed via Git, with Maya leading and Devon a member. */
+/** templates/issue-tracker deployed via Git, with Maya leading and Devon a member. */
 async function issueTracker() {
   const t = await setup("issue-tracker", { owner: "Maya Chen", member: "Devon Patel" });
   const manifest = parseJsonc<SiteProjectManifest>(MANIFEST);
@@ -43,7 +43,7 @@ async function issueTracker() {
   return { ...t, run, pageEnv };
 }
 
-describe("examples/issue-tracker: people (the page) and agents work the tracker through env.TRACKER's objects", () => {
+describe("templates/issue-tracker: people (the page) and agents work the tracker through env.TRACKER's objects", () => {
   it("shows members' agents the TRACKER binding, with the declarations its TypeScript makes", async () => {
     const t = await issueTracker();
     await expect(t.backend.codeDescribe(t.member, { siteId: t.databaseId })).resolves.toEqual(

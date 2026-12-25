@@ -7,7 +7,7 @@ import {
 import type { Env } from "../env.ts";
 import { jsonError } from "../http.ts";
 import { currentMembership, orgMemberOnly, resolveAuthFromBouncerSession } from "../auth.ts";
-import { assertDatabaseOwner } from "../templates.ts";
+import { assertDatabaseOwner } from "../site-catalog.ts";
 import { formatSiteUrl, normalizeSubdomainBase, resolveDatabaseSiteBaseUrl } from "../lib/site-url.ts";
 import {
   aggregateCommentReactionsList,

@@ -52,7 +52,6 @@ function makeSummary(overrides: {
       folderName: null,
       createdAt: "2026-01-01T00:00:00.000Z",
       rulesVersion: 1,
-      isTemplate: false,
       ...(overrides.slug !== undefined ? { slug: overrides.slug } : {}),
       ...(overrides.siteUrl !== undefined ? { siteUrl: overrides.siteUrl } : {}),
     },

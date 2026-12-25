@@ -14,8 +14,6 @@ import {
   createId,
   doNames,
   isValidSiteId,
-  SiteNameSchema,
-  defaultCloneName,
   SiteProjectManifestSchema,
   FlamingoError,
   formatApiKey,
@@ -62,12 +60,6 @@ describe("@flamingo/protocol", () => {
     const later = nextId(1_700_000_000_001);
     expect(sameMs.every((id) => id < later)).toBe(true);
     expect(later.startsWith("aud_")).toBe(true);
-  });
-
-  it("names clones after their source, within the site name limit", () => {
-    expect(defaultCloneName("billing")).toBe("billing (copy)");
-    const long = defaultCloneName("x".repeat(64));
-    expect([long.length, long.endsWith(" (copy)"), SiteNameSchema.safeParse(long).success]).toEqual([64, true, true]);
   });
 
   it("formats and parses prefix-routed API keys", () => {

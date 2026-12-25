@@ -1,4 +1,4 @@
-# Chart examples
+# Charts
 
 ```sh
 npx @semistrict/flamingo init my-charts --template charts

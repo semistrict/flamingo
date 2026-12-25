@@ -39,6 +39,7 @@ export function useHomeDialogs(params: {
   const [createOpen, setCreateOpen] = useState(false);
   const [dbName, setDbName] = useState("");
   const [dbFolderId, setDbFolderId] = useState("");
+  const [templateName, setTemplateName] = useState("");
   const [creatingDb, setCreatingDb] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -71,6 +72,7 @@ export function useHomeDialogs(params: {
         window.sessionStorage.removeItem(PENDING_CONSOLE_ACTION_KEY);
         setDbName("");
         setDbFolderId("");
+        setTemplateName("");
         setCreateError(null);
         setCreateOpen(true);
       }
@@ -82,6 +84,7 @@ export function useHomeDialogs(params: {
   function openCreateModal() {
     setDbName("");
     setDbFolderId(selection.kind === "folder" && activeFolder ? activeFolder.id : "");
+    setTemplateName("");
     setCreateError(null);
     setCreateOpen(true);
   }
@@ -186,7 +189,7 @@ export function useHomeDialogs(params: {
   async function handleCreateDatabase(e: FormEvent) {
     e.preventDefault();
     const trimmed = dbName.trim();
-    if (!trimmed || creatingDb) return;
+    if ((!trimmed && !templateName) || creatingDb) return;
 
     setCreatingDb(true);
     setCreateError(null);
@@ -195,7 +198,8 @@ export function useHomeDialogs(params: {
         method: "POST",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({
-          name: trimmed,
+          ...(trimmed ? { name: trimmed } : {}),
+          ...(templateName ? { template: templateName } : {}),
           ...(dbFolderId ? { folderId: dbFolderId } : {}),
         }),
       });
@@ -322,6 +326,7 @@ export function useHomeDialogs(params: {
       open: createOpen,
       dbName,
       dbFolderId,
+      templateName,
       creating: creatingDb,
       error: createError,
       onOpenChange: (open: boolean) => {
@@ -329,6 +334,7 @@ export function useHomeDialogs(params: {
       },
       onDbNameChange: setDbName,
       onDbFolderIdChange: setDbFolderId,
+      onTemplateNameChange: setTemplateName,
       onSubmit: handleCreateDatabase,
     },
     folderDialog: {

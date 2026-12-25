@@ -13,7 +13,6 @@ import { SecretValueSchema } from "./secrets.ts";
 import { MAX_SLUG_LENGTH, SLUG_PATTERN } from "./slugs.ts";
 import {
   CompositeIndexSpecSchema,
-  SiteTemplateInputSchema,
   FullTextFieldsSpecSchema,
   IndexedFieldsSpecSchema,
   VectorFieldsSpecSchema,
@@ -402,8 +401,6 @@ export const SiteProjectManifestSchema = z
     schedules: z.array(BindingScheduleCreateSchema).optional(),
     /** Calls to stored bindings when documents are written, or when a time they hold comes. */
     triggers: z.array(TriggerSpecSchema).max(MAX_TRIGGERS_PER_DATABASE).optional(),
-    /** Optional template sharing metadata (set `null` to explicitly unpublish). */
-    template: SiteTemplateInputSchema.nullable().optional(),
     /** Relative path to initial seed records (only applied when `--seed` is passed). */
     seed: z.string().min(1).optional(),
     /** Optional local emulator settings (`flamingo dev`); ignored by production `flamingo deploy`. */

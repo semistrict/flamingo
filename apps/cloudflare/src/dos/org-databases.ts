@@ -92,6 +92,7 @@ export class OrgDatabasesStore {
     id?: string;
     slug?: string;
     folderId?: string | null;
+    template?: string;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
   }): Promise<{ database: SiteMeta; created: boolean }> {

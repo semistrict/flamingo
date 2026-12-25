@@ -2,7 +2,7 @@ import { SiteSurfaceSchema, doNames, FlamingoError, siteNotFound } from "@flamin
 import type { Env } from "../../env.ts";
 import { isSameOriginRequest } from "../../http.ts";
 import { auditActorFromSession, resolveAuthFromBouncerSession } from "../../auth.ts";
-import { authorizedCatalog, createDatabase } from "../../templates.ts";
+import { authorizedCatalog, createDatabase } from "../../site-catalog.ts";
 import { validateSlugInput } from "../../dos/org-slugs.ts";
 import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "../../lib/site-url.ts";
 import { renderOrServeSitePreview } from "../../sites/site-preview.ts";
@@ -35,6 +35,7 @@ export async function handleConsoleDatabasesCrudRequest(
     const body = (await request.json()) as {
       name?: string;
       id?: string;
+      template?: string;
       folderId?: string | null;
     };
     const dbMeta = await createDatabase(
@@ -43,6 +44,7 @@ export async function handleConsoleDatabasesCrudRequest(
       {
         name: body.name,
         id: body.id,
+        template: body.template,
         folderId: body.folderId,
       },
       "console",

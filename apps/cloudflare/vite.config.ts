@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { codeCompiler } from "@flamingo/code-compiler/vite";
-import { examples } from "@flamingo/examples/vite";
+import { templates } from "@flamingo/templates/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -20,8 +20,8 @@ export default defineConfig({
   plugins: [
     // Builds the code compiler's wasm (Rust), which the Worker bundles, when its sources changed.
     codeCompiler(),
-    // Extracts `examples/` from the commit being built, which the Worker bundles and imports into orgs.
-    examples(),
+    // Extracts `templates/` from the commit being built, which the Worker bundles and imports into orgs.
+    templates(),
     cloudflare({
       viteEnvironment: { name: "ssr" },
       persistState: e2eStateDir ? { path: e2eStateDir } : undefined,

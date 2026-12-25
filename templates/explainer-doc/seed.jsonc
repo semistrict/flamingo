@@ -1,4 +1,4 @@
-// Initial seed records for the Explainer Doc example.
+// Initial seed records for the Explainer Doc template.
 // Created by `npx @semistrict/flamingo dev --seed` and `deploy --seed`.
 {
   "documents": [

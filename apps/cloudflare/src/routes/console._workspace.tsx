@@ -69,6 +69,7 @@ function ConsoleWorkspaceLayout() {
     <>
       <ConsoleHome
         initialOverview={data.overview}
+        templates={data.templates}
         initialInbox={initialInbox}
         currentUserId={data.session.userId}
         sessionId={data.session.sessionId}

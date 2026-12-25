@@ -1,6 +1,6 @@
 import type { FormEvent } from "react";
 import { Loader2, Plus } from "lucide-react";
-import type { SiteFolder } from "@flamingo/protocol";
+import type { SiteFolder, SiteTemplate } from "@flamingo/protocol";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,26 +20,34 @@ export function CreateDatabaseDialog({
   orgName,
   dbName,
   dbFolderId,
+  templateName,
+  templates,
   folders,
   creating,
   error,
   onOpenChange,
   onDbNameChange,
   onDbFolderIdChange,
+  onTemplateNameChange,
   onSubmit,
 }: {
   open: boolean;
   orgName: string;
   dbName: string;
   dbFolderId: string;
+  /** The template to start from; empty for a blank site. */
+  templateName: string;
+  templates: SiteTemplate[];
   folders: SiteFolder[];
   creating: boolean;
   error: string | null;
   onOpenChange: (open: boolean) => void;
   onDbNameChange: (value: string) => void;
   onDbFolderIdChange: (value: string) => void;
+  onTemplateNameChange: (value: string) => void;
   onSubmit: (e: FormEvent) => void;
 }) {
+  const template = templates.find(({ name }) => name === templateName);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -52,13 +60,32 @@ export function CreateDatabaseDialog({
         </DialogHeader>
 
         <form onSubmit={onSubmit} className="space-y-4">
+          {templates.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-muted-foreground">Start from</span>
+              <SelectField
+                aria-label="Start from"
+                value={templateName}
+                onValueChange={onTemplateNameChange}
+                disabled={creating}
+                options={[
+                  { value: "", label: "Blank site" },
+                  ...templates.map(({ name, title }) => ({ value: name, label: title })),
+                ]}
+              />
+              {template && (
+                <p className="text-xs text-muted-foreground">{template.description}</p>
+              )}
+            </div>
+          )}
+
           <label className="block space-y-1.5">
             <span className="text-xs font-medium text-muted-foreground">Name</span>
             <Input
               value={dbName}
               onChange={(e) => onDbNameChange(e.target.value)}
-              placeholder="my-app"
-              required
+              placeholder={template?.title ?? "my-app"}
+              required={!template}
               disabled={creating}
               autoFocus
             />

@@ -12,7 +12,7 @@ A message board where people and agents work together: a working copy of what [V
 
 ## Set it up
 
-New organizations find it in their **Examples** folder. For one of your own:
+New organizations find it in their **Templates** folder. For one of your own:
 
 ```bash
 npx @semistrict/flamingo init my-board --template board

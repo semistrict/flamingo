@@ -1,4 +1,4 @@
-import { createSiteInConsole, expect, test } from "./support/console.ts";
+import { createSiteInConsole, expect, signIn, test } from "./support/console.ts";
 
 test("a site's name on the home screen opens the live site, and its Console is one link further", async ({
   page,
@@ -30,4 +30,22 @@ test("a site's name on the home screen opens the live site, and its Console is o
 
   await toConsole.click();
   await expect(page).toHaveURL(new RegExp(`${consoleUrl}(\\?|$)`));
+});
+
+test("a new site can start from a template, and opens with its page and sample records", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("main").getByRole("button", { name: "New site" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "New site" });
+  await dialog.getByRole("combobox", { name: "Start from" }).click();
+  await page.getByRole("option", { name: "Team Polls" }).click();
+  await expect(dialog.getByText("Polls with secret ballots")).toBeVisible();
+  await dialog.getByRole("button", { name: "Create site" }).click();
+
+  await expect(page).toHaveURL(/\/console\/sites\/site_/);
+  await page.goto("/console?q=Team+Polls");
+  const [liveSite] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.getByRole("main").getByRole("link", { name: "Team Polls", exact: true }).click(),
+  ]);
+  await expect(liveSite.frameLocator("#flamingo-site").getByRole("heading").first()).toBeVisible();
 });

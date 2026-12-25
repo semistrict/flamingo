@@ -6,16 +6,16 @@ import {
   type SiteProjectManifest,
   type ProjectSeedDocument,
 } from "@flamingo/protocol";
-import MANIFEST from "../../../examples/polls/flamingo.jsonc?raw";
-import RULES from "../../../examples/polls/flamingo.rules?raw";
-import SEED from "../../../examples/polls/seed.jsonc?raw";
-import POLLS_SOURCE from "../../../examples/polls/bindings/polls.ts?raw";
+import MANIFEST from "../../../templates/polls/flamingo.jsonc?raw";
+import RULES from "../../../templates/polls/flamingo.rules?raw";
+import SEED from "../../../templates/polls/seed.jsonc?raw";
+import POLLS_SOURCE from "../../../templates/polls/bindings/polls.ts?raw";
 import { pageEnv as openPageEnv } from "./env-client.ts";
 import { failure, setup } from "./code-setup.ts";
 import { deployTestConfigDo } from "./git-site-helper.ts";
 
-/** examples/polls deployed via Git, with Ada as owner and Ben a member. */
-async function pollsExample() {
+/** templates/polls deployed via Git, with Ada as owner and Ben a member. */
+async function pollsSite() {
   const t = await setup("polls", { owner: "Ada", member: "Ben" });
   const manifest = parseJsonc<SiteProjectManifest>(MANIFEST);
   await deployTestConfigDo(t.dbStub, t.owner, {
@@ -35,9 +35,9 @@ async function pollsExample() {
   return t;
 }
 
-describe("examples/polls: a page and agents vote through POLLS, the only way to the locked polls and ballots", () => {
+describe("templates/polls: a page and agents vote through POLLS, the only way to the locked polls and ballots", () => {
   it("lets members vote once each (changing their vote), keeps ballots secret, and shows agents the same totals", async () => {
-    const t = await pollsExample();
+    const t = await pollsSite();
     const ben = await openPageEnv<{ POLLS: any }>(t.member, t.databaseId);
     try {
       expect(Object.keys(ben)).toEqual(["CALLER", "DB", "POLLS"]);
@@ -94,7 +94,7 @@ describe("examples/polls: a page and agents vote through POLLS, the only way to 
   });
 
   it("pushes each viewer's poll list as polls change, whoever changes them: nothing to poll", async () => {
-    const t = await pollsExample();
+    const t = await pollsSite();
     const ben = await openPageEnv<{ POLLS: any }>(t.member, t.databaseId);
     const ada = await openPageEnv<{ POLLS: any }>(t.owner, t.databaseId);
     try {
@@ -131,7 +131,7 @@ describe("examples/polls: a page and agents vote through POLLS, the only way to 
   });
 
   it("lets anyone open a poll, and only its opener or an owner close it", async () => {
-    const t = await pollsExample();
+    const t = await pollsSite();
     const ben = await openPageEnv<{ POLLS: any }>(t.member, t.databaseId);
     try {
       const poll = ben.POLLS.open("Lunch?", ["Tacos", "Ramen"]);

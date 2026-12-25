@@ -15,8 +15,8 @@ A concise guide to the monorepo layout and recently decomposed modules so new hu
 | `packages/emulator` | Local SQLite (`node:sqlite`) + disk R2 runtime running the exact Worker & DOs for `flamingo dev` | `src/` |
 | `packages/cli` | `npx @semistrict/flamingo` CLI: MCP client, dynamic command discovery, offline embedded docs/skills, local emulator (`dev`), and Git-backed site workflows (`init`, `clone`, `deploy`, `seed`) | `src/cli.ts`, `src/project/`, `src/commands/workflows/`, `src/auth/` |
 | `apps/cloudflare` | Cloudflare Worker entrypoint, 4 SQLite Durable Objects, built-in Git Smart HTTP, R2 asset store, Dynamic Worker Loader runtime, and `/console/*` UI | `src/server.ts`, `src/api/`, `src/dos/`, `src/sites/`, `src/components/`, `src/browser/` |
-| `packages/examples` | Every example's subtree as a commit of its own, packed at build time for the Worker to import into organizations | `extract.ts`, `vite.ts` |
-| `examples/` | Sample `flamingo.jsonc` apps (`agent-board`, `board`, `charts`, `issue-tracker`, `workspace-calendar`, …), kept in every organization's **Examples** folder ([how](architecture.md#examples-in-every-organization)) | `examples/` |
+| `packages/templates` | Every template's subtree as a commit of its own, packed at build time for the Worker to import into organizations | `extract.ts`, `vite.ts` |
+| `templates/` | The projects a site can start as (`agent-board`, `board`, `charts`, `issue-tracker`, `workspace-calendar`, …), kept in every organization's **Templates** folder ([how](architecture.md#templates-in-every-organization)) | `templates/` |
 
 ## Cloudflare Worker & Durable Objects (`apps/cloudflare/src/`)
 
@@ -100,7 +100,7 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 - **`cli.ts` & `agent-context.ts`:** Global flag parsing (including `--json-errors` canonical stderr envelopes, concise human `Details:` formatting, profiles, and destructive-action `--force` guards), dynamic command discovery, and command dispatch.
 - **`project.ts` & `project/`:** Git-backed `flamingo.jsonc` site project engine behind the thin `project.ts` barrel:
   - `project/types.ts`, `project/load.ts`, `project/build.ts`, `project/validate.ts`, `project/init.ts`, `project/seed.ts`
-  - `project/templates.ts`: what `init --template` starts from: `packages/cli/templates/*` and each `examples/*` with a `flamingo.jsonc`, shipped in the npm package
+  - `project/templates.ts`: what `init --template` starts from: `packages/cli/starters/*` and each `templates/*` with a `flamingo.jsonc`, shipped in the npm package
   - `project/local-emulator.ts`: the project served locally, for `dev` and `dev preview`
 - **`commands/server-commands.ts` & `commands/discovery.ts`:** Auto-generates CLI subcommands from `FLAMINGO_COMMANDS` and live `/v1/commands` discovery schemas.
 - **`auth/`:** Serialized credential storage (`credential-store.ts`), token refresh (`credentials.ts`), OAuth 2.1 + temporary workspace login (`login.ts`, `oauth-provider.ts`), device login (`device-login.ts`).

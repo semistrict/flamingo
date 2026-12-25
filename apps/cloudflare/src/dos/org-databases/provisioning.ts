@@ -23,6 +23,8 @@ export async function provisionDatabase(
     id?: string;
     slug?: string;
     folderId?: string | null;
+    /** The template its contents come from, for the audit log. */
+    template?: string;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
   },
@@ -118,7 +120,10 @@ export async function provisionDatabase(
       resourceId: dbId,
       resourceName: input.name,
       actor: resolvedActor,
-      details: finalFolderId ? { folderId: finalFolderId, folderName: finalFolderRow?.name ?? null } : {},
+      details: {
+        ...(finalFolderId ? { folderId: finalFolderId, folderName: finalFolderRow?.name ?? null } : {}),
+        ...(input.template ? { template: input.template } : {}),
+      },
       nowIso: now,
     });
     return { assignedSlug: slug, hasInheritedGrants: inheritedGrants.length > 0 };

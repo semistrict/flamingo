@@ -15,7 +15,7 @@ import {
   authorizedCatalog,
   createDatabase,
   summarizeDatabase,
-} from "../templates.ts";
+} from "../site-catalog.ts";
 import type { BackendContext } from "./helpers.ts";
 
 type OrgWorkspaceMethods = Pick<

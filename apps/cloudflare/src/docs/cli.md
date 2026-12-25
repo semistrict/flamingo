@@ -217,7 +217,7 @@ Workflow commands:
 # 1. Scaffold a new Git-backed site project (runs `git init -b main`)
 npx @semistrict/flamingo init my-app
 
-# Or start from a template: a page that stores nothing, or a whole example such as a document or an issue tracker
+# Or start from a template: a page that stores nothing, or a whole app such as a document or an issue tracker
 npx @semistrict/flamingo init --list-templates
 npx @semistrict/flamingo init my-doc --template explainer-doc
 
@@ -543,6 +543,7 @@ npx @semistrict/flamingo site inspect --site site_...                           
 npx @semistrict/flamingo site inspect git --site site_...                            # Inspect Git URL, refs & last deploy SHA
 npx @semistrict/flamingo site inspect audit-log --site site_...                      # Per-site control-plane audit log
 npx @semistrict/flamingo site create "billing" --folder fld_...                      # Create a site inside a folder
+npx @semistrict/flamingo site create "Team polls" --template polls                 # Create a site from a template, sample records included
 npx @semistrict/flamingo site rename "billing-prod" --site site_...                  # Rename a site
 npx @semistrict/flamingo site set-slug billing-prod --site site_...                  # Update URL slug (old slugs 308-redirect)
 npx @semistrict/flamingo site checkpoint pre-migration --site site_...               # Save a database checkpoint

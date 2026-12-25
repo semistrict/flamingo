@@ -137,6 +137,8 @@ describe("flamingo site lifecycle CLI workflows", () => {
         "site",
         "create",
         "Sprint Board",
+        "--template",
+        "board",
         "--folder",
         "fld_eng",
         "--id",
@@ -157,6 +159,7 @@ describe("flamingo site lifecycle CLI workflows", () => {
       input: {
         action: "create",
         name: "Sprint Board",
+        template: "board",
         folderId: "fld_eng",
         id: "site_sprint",
       },
@@ -167,13 +170,14 @@ describe("flamingo site lifecycle CLI workflows", () => {
     expect(dryNoArgs.stderr).toContain("Usage:");
 
     const created = await runTestCli(
-      ["site", "create", "  Sprint Board  ", "--folder", "fld_eng", "--id", "site_sprint"],
+      ["site", "create", "  Sprint Board  ", "--template", "board", "--folder", "fld_eng", "--id", "site_sprint"],
       { backend: { siteCreate } },
     );
     expect(created.code, created.stderr).toBe(0);
     expect(siteCreate).toHaveBeenCalledTimes(1);
     expect(siteCreate.mock.calls[0]![1]).toEqual({
       name: "Sprint Board",
+      template: "board",
       folderId: "fld_eng",
       id: "site_sprint",
     });

@@ -21,7 +21,7 @@ import {
   authorizedCatalog,
   createDatabase,
   summarizeDatabase,
-} from "../templates.ts";
+} from "../site-catalog.ts";
 import type { Env } from "../env.ts";
 import {
   auditActorFromAuth,

@@ -38,15 +38,15 @@ importers:
       '@flamingo/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@flamingo/examples':
-        specifier: workspace:*
-        version: link:../../packages/examples
       '@flamingo/mcp':
         specifier: workspace:*
         version: link:../../packages/mcp
       '@flamingo/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@flamingo/templates':
+        specifier: workspace:*
+        version: link:../../packages/templates
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0
@@ -268,16 +268,6 @@ importers:
         specifier: ^0.28.2
         version: 0.28.2
 
-  packages/examples:
-    dependencies:
-      '@flamingo/protocol':
-        specifier: workspace:*
-        version: link:../protocol
-    devDependencies:
-      '@types/node':
-        specifier: ^22.0.0
-        version: 22.20.7
-
   packages/mcp:
     dependencies:
       '@flamingo/commands':
@@ -299,6 +289,16 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+
+  packages/templates:
+    dependencies:
+      '@flamingo/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.7
 
   tests/e2e:
     dependencies:

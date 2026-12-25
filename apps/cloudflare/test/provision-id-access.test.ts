@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { runInDurableObject } from "cloudflare:test";
 import { createId, doNames, type AuthContext } from "@flamingo/protocol";
-import { createDatabase } from "../src/templates.ts";
+import { createDatabase } from "../src/site-catalog.ts";
 import { env } from "./env.ts";
 import { failure } from "./code-setup.ts";
 

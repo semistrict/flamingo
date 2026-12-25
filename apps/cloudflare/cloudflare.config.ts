@@ -41,8 +41,8 @@ export default defineConfig((ctx) => {
           : {}),
         BOUNCER_ORGS: bindings.text("true"),
         BOUNCER_WAITLIST: bindings.text("true"),
-        // End-to-end tests start with empty organizations; everywhere else they get the examples.
-        ...(ctx.mode === "e2e" ? { IMPORT_EXAMPLES: bindings.text("false") } : {}),
+        // End-to-end tests start with empty organizations; everywhere else they get the templates.
+        ...(ctx.mode === "e2e" ? { IMPORT_TEMPLATES: bindings.text("false") } : {}),
         SESSION_SECRET: bindings.secret(),
         SECRETS_KEY: bindings.secret(),
         // ML-DSA-65 origin key seed (`bqs_...`), published in `/.well-known/bouncer.json`.

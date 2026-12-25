@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { extractExamples } from "./extract.ts";
+import { extractTemplates } from "./extract.ts";
 
-describe("extractExamples", () => {
+describe("extractTemplates", () => {
   let root: string;
   let repo: string;
 
@@ -23,40 +23,40 @@ describe("extractExamples", () => {
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", message);
   };
-  const extract = () => extractExamples({ repo, cacheDir: join(root, "cache") });
+  const extract = () => extractTemplates({ repo, cacheDir: join(root, "cache") });
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "flamingo-examples-"));
+    root = mkdtempSync(join(tmpdir(), "flamingo-templates-"));
     repo = join(root, "repo");
     mkdirSync(repo);
     git(repo, "init", "-q", "-b", "main");
     write("README.md", "the monorepo");
-    write("examples/one/flamingo.jsonc", `{ "name": "one", "site": { "routes": { "/": { "title": "Number One" } } } } // the first`);
-    write("examples/two/flamingo.jsonc", `{ "name": "two" }`);
-    commit("Add two examples");
+    write("templates/one/flamingo.jsonc", `{ "name": "one", "site": { "routes": { "/": { "title": "Number One" } } } } // the first`);
+    write("templates/two/flamingo.jsonc", `{ "name": "two", "description": "The second" }`);
+    commit("Add two templates");
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it("gives each example a history of its own that a clone can read", async () => {
-    write("examples/one/pages/index.html", "<h1>One</h1>");
+  it("gives each template a history of its own that a clone can read", async () => {
+    write("templates/one/pages/index.html", "<h1>One</h1>");
     commit("Give one a page");
 
     const [one, two] = await extract();
-    expect([one!.name, one!.title]).toEqual(["one", "Number One"]);
-    expect([two!.name, two!.title]).toEqual(["two", "two"]);
+    expect(one).toMatchObject({ name: "one", title: "Number One", description: "" });
+    expect(two).toMatchObject({ name: "two", title: "two", description: "The second" });
 
     const clone = join(root, "clone");
     mkdirSync(clone);
     git(clone, "init", "-q");
     execFileSync("git", ["index-pack", "--stdin"], { cwd: clone, input: Buffer.from(one!.pack, "base64"), stdio: ["pipe", "ignore", "pipe"] });
     expect(git(clone, "ls-tree", "-r", "--name-only", one!.commit).split("\n")).toEqual(["flamingo.jsonc", "pages/index.html"]);
-    expect(git(clone, "log", "--format=%s", one!.commit).split("\n")).toEqual(["Give one a page", "Add two examples"]);
+    expect(git(clone, "log", "--format=%s", one!.commit).split("\n")).toEqual(["Give one a page", "Add two templates"]);
   });
 
-  it("moves only the example that changed, to a descendant of the commit it had", async () => {
+  it("moves only the template that changed, to a descendant of the commit it had", async () => {
     const before = await extract();
     write("README.md", "changed");
-    write("examples/two/seed.jsonc", "[]");
+    write("templates/two/seed.jsonc", "[]");
     commit("Seed two");
     const after = await extract();
 
@@ -70,6 +70,6 @@ describe("extractExamples", () => {
     commit("Change the README");
     const shallow = join(root, "shallow");
     git(root, "clone", "-q", "--depth=1", `file://${repo}`, shallow);
-    await expect(extractExamples({ repo: shallow, cacheDir: join(root, "cache") })).rejects.toThrow(/whole Git history/);
+    await expect(extractTemplates({ repo: shallow, cacheDir: join(root, "cache") })).rejects.toThrow(/whole Git history/);
   });
 });

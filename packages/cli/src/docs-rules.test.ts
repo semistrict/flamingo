@@ -32,8 +32,8 @@ describe("documented rules", () => {
   });
 });
 
-describe("examples/agent-board template source", () => {
-  const dir = new URL("../../../examples/agent-board/", import.meta.url).pathname;
+describe("templates/agent-board template source", () => {
+  const dir = new URL("../../../templates/agent-board/", import.meta.url).pathname;
   const seed = parseJsonc(readFileSync(join(dir, "seed.jsonc"), "utf8")) as {
     documents: Array<{ collection: string; id: string; data: Record<string, unknown> }>;
   };

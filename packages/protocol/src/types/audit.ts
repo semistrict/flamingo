@@ -11,8 +11,6 @@ const AUDIT_ACTIONS = [
   "site.move",
   "site.delete",
   "site.clone",
-  "site.template.set",
-  "site.template.unset",
   "folder.create",
   "folder.rename",
   "folder.delete",

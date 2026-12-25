@@ -50,8 +50,8 @@ export default defineConfig({
       miniflare: {
         bindings: {
           SECRETS_KEY: "test-secrets-key",
-          // Tests start with empty organizations; `test/org-examples.test.ts` turns the import on.
-          IMPORT_EXAMPLES: "false",
+          // Tests start with empty organizations; `test/org-templates.test.ts` turns the import on.
+          IMPORT_TEMPLATES: "false",
           SESSION_SECRET: "test-session-secret",
           // Test-only origin key seed (32 bytes of 0x07), so `/.well-known/bouncer.json` publishes a key.
           BOUNCER_ORIGIN_SEED: "bqs_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",

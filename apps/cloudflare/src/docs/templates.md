@@ -2,7 +2,7 @@
 
 ## Start From a Template
 
-`flamingo init` makes a project from a template: a starter, or a whole example to change into your own.
+`flamingo init` makes a project from a template: a starter, or a whole app to change into your own.
 
 ```sh
 npx @semistrict/flamingo init --list-templates
@@ -14,9 +14,20 @@ npx @semistrict/flamingo dev --seed
 - `app` (the default): a live list that signed-in members add to.
 - `page`: one page that stores nothing, whose rules let nobody write anything.
 - `data` (also `--no-site`): collections and rules with no page.
-- The examples: `agent-board`, `aws-ops`, `board`, `charts`, `cloudflare-ops`, `explainer-doc`, `github-desk`, `github-repo-pulse`, `issue-tracker`, `polls` and `workspace-calendar`. Each has a README.
+- The whole apps: `agent-board`, `aws-ops`, `board`, `charts`, `cloudflare-ops`, `explainer-doc`, `github-desk`, `github-repo-pulse`, `issue-tracker`, `polls` and `workspace-calendar`. Each has a README.
 
 The templates come with the CLI, so this works offline.
+
+## Create a Site From a Template
+
+To have the app running first and look at its code later, create the site from any of the whole apps:
+
+```sh
+npx @semistrict/flamingo site create "Team polls" --template polls
+npx @semistrict/flamingo clone site_your_site ./team-polls   # when you want to change it
+```
+
+In the Console, choose it under **Start from** in the New site dialog; agents call `site_manage({ action: "create", template: "polls" })`. The site comes with the template's code, configuration and sample records. It is yours: later versions of the template leave it alone.
 
 ## Clone and Reuse a Site
 
@@ -34,9 +45,9 @@ npx @semistrict/flamingo dev
 
 `flamingo clone` checks out the site's built-in Git Smart HTTP repository, configures the Flamingo Git credential helper, and writes `.flamingo.json` (git-excluded automatically) so `flamingo dev` and `flamingo deploy` work immediately.
 
-## Examples in Your Organization
+## Templates in Your Organization
 
-Every organization has an **Examples** folder with a site for each example project (`board`, `issue-tracker`, `polls`, `charts`, and more), ready to open. Flamingo keeps them up to date: when a new version of Flamingo changes an example, its site gets the change.
+Every organization has a **Templates** folder with a site for each whole app (`board`, `issue-tracker`, `polls`, `charts`, and more), ready to open. Flamingo keeps them up to date: when a new version of Flamingo changes a template, its site gets the change.
 
 - **Make one yours:** push a change to its code and Flamingo stops updating it. Records you add or edit are never touched, by updates either.
 - **Not interested?** Delete the site. It does not come back.

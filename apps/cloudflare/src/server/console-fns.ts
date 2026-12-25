@@ -4,7 +4,9 @@ import {
   doNames,
   type InboxFilter,
   type InboxQueryResponse,
+  type SiteTemplate,
 } from "@flamingo/protocol";
+import { TEMPLATES } from "@flamingo/templates";
 import type { ResolvedOrgMember } from "@/api/console-databases-api.ts";
 import type { FlamingoImpersonation, FlamingoSession } from "@/bouncer.ts";
 import {
@@ -137,6 +139,8 @@ export interface HomePageState {
   signIn: PublicSignInInfo;
   session: PublicSessionUser | null;
   overview: ConsoleOverview | null;
+  /** What a new site can start from. */
+  templates: SiteTemplate[];
 }
 
 /** Lean home loader: local Workers RPC only (no provider management calls on `/console`). */
@@ -156,6 +160,7 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
         signIn,
         session: null,
         overview: null,
+        templates: [],
       };
     }
 
@@ -180,6 +185,7 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
       signIn,
       session: toPublicSessionUser(session),
       overview,
+      templates: TEMPLATES.map(({ name, title, description }) => ({ name, title, description })),
     };
   },
 );
@@ -215,8 +221,8 @@ export interface SettingsBaseState {
 }
 
 /**
- * Shared Settings layout loader: local Workers RPC only (no provider management calls
- * and no unused template listing). Section-specific data is loaded per route below.
+ * Shared Settings layout loader: local Workers RPC only (no provider management calls).
+ * Section-specific data is loaded per route below.
  */
 export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
   async (): Promise<SettingsBaseState> => {

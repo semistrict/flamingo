@@ -42,7 +42,7 @@ function templateOption(options: CliArgs["options"]): string | undefined {
 const initCommand: CliCommand = {
   path: ["init"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Start a new Git-backed Flamingo site project, from a starter or an example (--template)",
+  summary: "Start a new Git-backed Flamingo site project, from a template (--template)",
   description:
     SITE_AUTHORING_HINT +
     "\n\nMakes a project directory with flamingo.jsonc (JSONC manifest), flamingo.rules and the site's files, and runs `git init -b main` if not already in a Git repository. Without --template it is a small live list; --template page is one page that stores nothing; --list-templates names the rest, whole apps and documents to change into your own. Run it locally with `npx @semistrict/flamingo dev` and look at it, then deploy with `npx @semistrict/flamingo deploy --create`.",

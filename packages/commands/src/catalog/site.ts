@@ -17,7 +17,7 @@ export const SITE_COMMANDS = [
       "Read a site's metadata, Git repo status, or control-plane audit log (choose `section`, default `'summary'`):",
       "`summary` — name, folder, database collections with document counts and timestamps, deployed routes, installed API IDs, asset count/bytes, rules version, and template status;",
       "`git` — hosted Git remote URL, HEAD, refs, object count, and last deployed commit SHA;",
-      "`audit_log` — sharded control-plane audit log (newest first: create/rename/move, templates, rules, roles, checkpoints/rollbacks, Git deploys, API changes; excludes ordinary record CRUD).",
+      "`audit_log` — sharded control-plane audit log (newest first: create/rename/move, rules, roles, checkpoints/rollbacks, Git deploys, API changes; excludes ordinary record CRUD).",
     ].join(" "),
     requiredScopes: ["org:read"],
     input: z.object({
@@ -58,7 +58,7 @@ export const SITE_COMMANDS = [
     title: "Manage Sites & Folders",
     description: [
       "Create, update, delete, checkpoint/rollback sites, or manage shared organization folders (`site:manage`):",
-      "`create` — provision a new isolated site (`name`, optional client `id` for idempotent retries, `folderId`);",
+      "`create` — provision a new isolated site (`name`, optional client `id` for idempotent retries, `folderId`), blank or from a `template` Flamingo ships, sample records included (an unknown name returns the names there are);",
       "`update` — rename (`name`), update URL slug (`slug`), and/or move to/out of a folder (`folderId` or `null`, supports single `siteId` or bulk `siteIds` up to 100);",
       "`delete` — permanently delete a site and schedule deletion of its files (requires `siteId` and matching `confirmSiteId`);",
       "`checkpoint` — save a database checkpoint before risky writes or rule updates (`siteId`, optional `label`);",
@@ -95,6 +95,12 @@ export const SITE_COMMANDS = [
           .optional()
           .describe("For update: DNS-safe URL slug (lowercase letters, digits, hyphens) for the site's short URL."),
         id: z.string().min(1).max(64).optional().describe("For create: caller-chosen site ID for safe retries."),
+        template: z
+          .string()
+          .min(1)
+          .max(64)
+          .optional()
+          .describe("For create: the template to start from, such as 'board' or 'issue-tracker' (`name` then defaults to its title)."),
         folderId: z
           .string()
           .nullable()
@@ -186,6 +192,7 @@ export const SITE_COMMANDS = [
           const site = await backend.siteCreate(auth, {
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.id !== undefined ? { id: input.id } : {}),
+            ...(input.template !== undefined ? { template: input.template } : {}),
             ...(typeof input.folderId === "string" && input.folderId.trim() ? { folderId: input.folderId } : {}),
           });
           return { ...site, siteAuthoring: await siteAuthoring(backend, auth) };

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
-import type { SiteFolder } from "@flamingo/protocol";
+import type { SiteFolder, SiteTemplate } from "@flamingo/protocol";
 import type {
   ConsoleDatabaseItem,
   ConsoleOverview,
@@ -60,6 +60,8 @@ export type { ActiveSelection, HomeSearch, MagicView };
 
 interface ConsoleHomeProps {
   initialOverview: ConsoleOverview;
+  /** What a new site can start from. */
+  templates: SiteTemplate[];
   initialInbox?: InitialInboxState | null;
   currentUserId: string;
   sessionId?: string | null;
@@ -76,6 +78,7 @@ const ORG_INVALIDATE_COOLDOWN_MS = 1_500;
 
 export function ConsoleHome({
   initialOverview,
+  templates,
   initialInbox = null,
   currentUserId,
   sessionId,
@@ -563,6 +566,7 @@ export function ConsoleHome({
       <CreateDatabaseDialog
         orgName={initialOverview.name}
         folders={folders}
+        templates={templates}
         {...dialogs.createDialog}
       />
 

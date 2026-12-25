@@ -4,17 +4,13 @@ import type {
   AuditLogQueryInput,
   AuditLogQueryResponse,
   SiteSummary,
-  SiteTemplateInfo,
-  SiteTemplateInput,
   AgentSessionRecord,
   AssetIntentRequest,
   AssetIntentResponse,
   AuthContext,
   BatchOperation,
-  CloneSiteInput,
   CreateSiteInput,
   CreateSessionInput,
-  SiteCopyResult,
   EditRecordAssetInput,
   EditRecordAssetResult,
   IdentityValue,
@@ -69,14 +65,6 @@ export interface SiteMeta {
   sitePreviewVersion?: string | null;
   /** Whether an up-to-date rendered site preview image is already cached for `sitePreviewVersion`. */
   sitePreviewCached?: boolean;
-}
-
-/** A clone and what was copied into it (`null` when its `id` already existed: a retry copies nothing). */
-export interface ClonedSite {
-  site: SiteMeta;
-  copied: SiteCopyResult | null;
-  /** The clone lacks documents of its source that its owner could not read (also said on a retry). */
-  partial: boolean;
 }
 
 /**

@@ -9,15 +9,15 @@ import {
   type SiteProjectManifest,
 } from "@flamingo/protocol";
 import { pageEnv as openPageEnv } from "./env-client.ts";
-import MANIFEST from "../../../examples/board/flamingo.jsonc?raw";
-import RULES from "../../../examples/board/flamingo.rules?raw";
-import SEED from "../../../examples/board/seed.jsonc?raw";
-import BOARD_SOURCE from "../../../examples/board/bindings/board.ts?raw";
+import MANIFEST from "../../../templates/board/flamingo.jsonc?raw";
+import RULES from "../../../templates/board/flamingo.rules?raw";
+import SEED from "../../../templates/board/seed.jsonc?raw";
+import BOARD_SOURCE from "../../../templates/board/bindings/board.ts?raw";
 import { failure, setup } from "./code-setup.ts";
 import { drainAlarms, holdAlarms } from "./encryption-helpers.ts";
 import { deployTestConfigDo } from "./git-site-helper.ts";
 
-/** examples/board deployed via Git, owned by Ana, with Ben a member. */
+/** templates/board deployed via Git, owned by Ana, with Ben a member. */
 async function board({ seed = false } = {}) {
   const t = await setup("board", { owner: "Ana", member: "Ben" });
   const manifest = parseJsonc<SiteProjectManifest>(MANIFEST);
@@ -50,7 +50,7 @@ async function board({ seed = false } = {}) {
   return { ...t, run, pageEnv };
 }
 
-describe("examples/board: messages", () => {
+describe("templates/board: messages", () => {
   it("makes channels by posting in them, and threads by replying", async () => {
     const t = await board();
     const result = await t.run(t.member, `
@@ -172,7 +172,7 @@ describe("examples/board: messages", () => {
   });
 });
 
-describe("examples/board: tasks", () => {
+describe("templates/board: tasks", () => {
   it("lets one worker at a time hold a task, and frees those that waited for it", async () => {
     const t = await board();
     const ids = await t.run(t.owner, `
@@ -279,7 +279,7 @@ describe("examples/board: tasks", () => {
   });
 });
 
-describe("examples/board: inboxes and scheduled posts", () => {
+describe("templates/board: inboxes and scheduled posts", () => {
   it("delivers mentions, followed threads and channels once each, never one's own", async () => {
     const t = await board();
     await t.run(t.member, `await me.channel("dev").follow(); await env.BOARD.as("claude").whoami();`);
@@ -363,7 +363,7 @@ describe("examples/board: inboxes and scheduled posts", () => {
   });
 });
 
-describe("examples/board: what a new board shows", () => {
+describe("templates/board: what a new board shows", () => {
   it("is seeded with threads, and a task an agent can claim right away", async () => {
     const t = await board({ seed: true });
     expect(await t.run(t.member, `

@@ -20,7 +20,7 @@ import {
   requireScope,
 } from "./auth.ts";
 
-/** Create a new isolated site in the caller's organization. */
+/** Create a new isolated site in the caller's organization, blank or from a template. */
 export async function createDatabase(
   env: Env,
   caller: AuthContext,
@@ -29,17 +29,21 @@ export async function createDatabase(
 ): Promise<SiteMeta> {
   requireScope(orgMemberOnly(caller), "site:manage");
   const name = input.name?.trim();
-  if (!name) {
-    throw new FlamingoError("INVALID_QUERY", "Site 'name' is required.");
-  }
-  return env.ORG_DO.getByName(doNames.org(caller.orgId)).createDatabase({
-    name,
+  const org = env.ORG_DO.getByName(doNames.org(caller.orgId));
+  const site = {
     id: input.id,
     ownerId: caller.uid,
     folderId: input.folderId ?? null,
     actorAgent: caller.actorAgent ?? null,
     actor: auditActorFromAuth(caller, source),
-  });
+  };
+  if (input.template) {
+    return org.createSiteFromTemplate({ ...site, template: input.template, ...(name ? { name } : {}) });
+  }
+  if (!name) {
+    throw new FlamingoError("INVALID_QUERY", "Site 'name' is required.");
+  }
+  return org.createDatabase({ ...site, name });
 }
 
 /** Summarize a site's catalog metadata + collections, deployed routes, APIs, and assets in one call. */

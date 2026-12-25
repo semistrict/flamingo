@@ -8,8 +8,6 @@ export const ACTION_LABELS: Record<AuditAction, string> = {
   "site.move": "Moved site",
   "site.delete": "Deleted site",
   "site.clone": "Cloned site",
-  "site.template.set": "Shared template",
-  "site.template.unset": "Unshared template",
   "folder.create": "Created folder",
   "folder.rename": "Renamed folder",
   "folder.delete": "Deleted folder",
@@ -41,8 +39,6 @@ export const ORG_FILTER_ACTIONS: AuditAction[] = [
   "site.slug",
   "site.move",
   "site.delete",
-  "site.template.set",
-  "site.template.unset",
   "folder.create",
   "folder.rename",
   "folder.delete",
@@ -62,8 +58,6 @@ export const SITE_FILTER_ACTIONS: AuditAction[] = [
   "site.slug",
   "site.move",
   "site.clone",
-  "site.template.set",
-  "site.template.unset",
   "connection.manage",
   "apis.install",
   "apis.remove",
@@ -133,7 +127,7 @@ export function formatDetails(entry: AuditLogEntry): string {
     case "site.create": {
       const parts: string[] = [];
       if (typeof d.folderName === "string" && d.folderName) parts.push(`in ${d.folderName}`);
-      if (typeof d.template === "string" && d.template) parts.push(`from ${d.template}`);
+      if (typeof d.template === "string" && d.template) parts.push(`from the ${d.template} template`);
       if (typeof d.clonedFrom === "string" && d.clonedFrom) parts.push(`cloned from ${d.clonedFrom}`);
       return parts.join(" · ") || "Unfiled";
     }
@@ -168,10 +162,6 @@ export function formatDetails(entry: AuditLogEntry): string {
     case "checkpoint.create":
     case "checkpoint.rollback":
       return typeof d.label === "string" && d.label ? d.label : entry.resourceId;
-    case "site.template.set":
-      return [typeof d.title === "string" ? d.title : "", typeof d.visibility === "string" ? d.visibility : ""]
-        .filter(Boolean)
-        .join(" · ");
     case "org.theme.set":
     case "org.theme.reset":
       return typeof d.version === "number" ? `v${d.version}` : "";

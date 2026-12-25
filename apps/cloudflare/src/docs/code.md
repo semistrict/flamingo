@@ -132,7 +132,7 @@ Code reaches the class's methods, except those starting with `_`; of the objects
 | `this.env.CALLER` | Who the run is for, as above. |
 | `this.env.<NAME>` | Every other stored binding (`allow invoke` applies to callers, not to bindings). |
 
-Plain `fetch(url, init)` in a binding reaches the [outside APIs](page-apis.md) declared in `apis/*.jsonc`, with Flamingo adding the credential; anything else fails. Pass `{ headers: { "X-Flamingo-Api": "<apiId>" } }` to target a specific API explicitly (see the `cloudflare-ops` template's `bindings/CLOUDFLARE.ts` and `examples/aws-ops/bindings/AWS_OPS.ts`).
+Plain `fetch(url, init)` in a binding reaches the [outside APIs](page-apis.md) declared in `apis/*.jsonc`, with Flamingo adding the credential; anything else fails. Pass `{ headers: { "X-Flamingo-Api": "<apiId>" } }` to target a specific API explicitly (see the `cloudflare-ops` template's `bindings/CLOUDFLARE.ts` and `templates/aws-ops/bindings/AWS_OPS.ts`).
 
 | Field | Description |
 | :--- | :--- |

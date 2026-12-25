@@ -1,9 +1,9 @@
 {
-  "name": "@flamingo/examples",
+  "name": "@flamingo/templates",
   "version": "0.1.0",
   "private": true,
   "license": "BSD-3-Clause",
-  "description": "The repository's examples/, each extracted with its own Git history (git subtree split) at the commit being built, for the Worker to import into organizations.",
+  "description": "The repository's templates/, each extracted with its own Git history (git subtree split) at the commit being built, for the Worker to import into organizations.",
   "type": "module",
   "exports": {
     ".": "./index.ts",

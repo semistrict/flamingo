@@ -1,6 +1,6 @@
 # Sharing Outside APIs Across Databases (Connections Hub)
 
-The [Outside APIs & Connections Hub guide](../apps/cloudflare/src/docs/page-apis.md) documents the user- and agent-facing workflow. See [GitHub Repo Pulse](../examples/github-repo-pulse/README.md) for direct GitHub OAuth, [Workspace calendar](../examples/workspace-calendar/README.md) for Google Calendar MCP with per-database OAuth, [Cloudflare Ops](../examples/cloudflare-ops/README.md) and [Keyless AWS Ops](../examples/aws-ops/README.md) for stored bindings calling external APIs via native `fetch()`, and [charts](../examples/charts/README.md) for a credential-free project.
+The [Outside APIs & Connections Hub guide](../apps/cloudflare/src/docs/page-apis.md) documents the user- and agent-facing workflow. See [GitHub Repo Pulse](../templates/github-repo-pulse/README.md) for direct GitHub OAuth, [Workspace calendar](../templates/workspace-calendar/README.md) for Google Calendar MCP with per-database OAuth, [Cloudflare Ops](../templates/cloudflare-ops/README.md) and [Keyless AWS Ops](../templates/aws-ops/README.md) for stored bindings calling external APIs via native `fetch()`, and [charts](../templates/charts/README.md) for a credential-free project.
 
 ## Shipped Implementation Boundary
 

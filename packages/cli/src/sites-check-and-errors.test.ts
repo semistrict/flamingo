@@ -67,7 +67,6 @@ function makeSummary(
       folderName: null,
       createdAt: "2026-12-06T00:00:00.000Z",
       rulesVersion: 1,
-      isTemplate: false,
     },
     totalRecords: 0,
     collections: [],

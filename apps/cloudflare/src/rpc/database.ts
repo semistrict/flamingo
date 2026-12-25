@@ -20,7 +20,7 @@ import {
   type SecurityAuditReport,
 } from "@flamingo/protocol";
 import { rollbackDatabase } from "../rollback.ts";
-import { assertDatabaseOwner } from "../templates.ts";
+import { assertDatabaseOwner } from "../site-catalog.ts";
 import type { Env } from "../env.ts";
 import { currentMembership, orgMemberOnly, requireScope } from "../auth.ts";
 import { rpcGuard } from "../rpc-errors.ts";

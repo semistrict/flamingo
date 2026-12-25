@@ -17,7 +17,7 @@ Open the site and select **Set up Google Calendar** to launch Flamingo's in-plac
 
 ## Register once per organization
 
-1. Click **Set up Google Calendar** directly on the site (or open **Settings → Connections** and find it under **Database requests**). The example supplies the connection name and API host.
+1. Click **Set up Google Calendar** directly on the site (or open **Settings → Connections** and find it under **Database requests**). The template supplies the connection name and API host.
 2. Follow [Google’s Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server) to enable the Calendar API and MCP service. Create a **Web application** OAuth client. Configure the consent screen and add test users when required. Copy the redirect URI from Flamingo. Enter the client ID and secret directly in Settings, then select **Create and review access**.
 3. Verify the exact path `/mcp/v1`, POST method, `list_events` tool and `calendar.events.readonly` scope. Choose **Approve access**. If the registration already exists, its maintainer can skip setup and choose **Review access**. Use **Maintainers** to add another member by name.
 4. On the site, select **Connect Google Calendar** (or **Check again**). Flamingo's access modal launches Google's OAuth consent flow for this site. Flamingo also requests OpenID and email to identify the selected account. Workspace administrators may need to enable MCP or approve the OAuth application.
@@ -38,4 +38,4 @@ Follow the private link to supply the secret before inspecting. Review the reque
 
 ## Try a second site
 
-Deploy the example as a second site in the same organization and approve its request under the same OAuth client registration. Each site runs its own Google OAuth consent flow, so viewers authorize each site independently. **Disconnect** in the site's own list of connections removes your token for that site alone, while **Disconnect** under **Settings → Connections** clears it for every site in the organization.
+Deploy the template as a second site in the same organization and approve its request under the same OAuth client registration. Each site runs its own Google OAuth consent flow, so viewers authorize each site independently. **Disconnect** in the site's own list of connections removes your token for that site alone, while **Disconnect** under **Settings → Connections** clears it for every site in the organization.

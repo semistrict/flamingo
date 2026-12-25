@@ -18,7 +18,7 @@ import {
 } from "../src/sites/preview-browser.ts";
 import { normalizePreviewRoute, previewPage, sanitizeDiagnosticUrl } from "../src/sites/preview.ts";
 import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
-import { createDatabase } from "../src/templates.ts";
+import { createDatabase } from "../src/site-catalog.ts";
 import { SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
 import { deployTestSiteDo } from "./git-site-helper.ts";

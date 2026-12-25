@@ -32,7 +32,7 @@ COPY packages/mcp/package.json packages/mcp/package.json
 COPY packages/client/package.json packages/client/package.json
 COPY packages/cli/package.json packages/cli/package.json
 COPY packages/code-compiler/package.json packages/code-compiler/package.json
-COPY packages/examples/package.json packages/examples/package.json
+COPY packages/templates/package.json packages/templates/package.json
 COPY apps/cloudflare/package.json apps/cloudflare/package.json
 COPY tests/e2e/package.json tests/e2e/package.json
 
@@ -40,7 +40,7 @@ RUN pnpm install --frozen-lockfile
 
 COPY packages packages
 COPY apps/cloudflare apps/cloudflare
-# The Worker's build extracts examples/ from the commit checked out (packages/examples).
+# The Worker's build extracts templates/ from the commit checked out (packages/templates).
 COPY .git .git
 
 RUN pnpm --filter @flamingo/cloudflare build

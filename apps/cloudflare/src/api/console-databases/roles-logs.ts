@@ -18,7 +18,7 @@ import {
   orgMemberOnly,
   resolveAuthFromBouncerSession,
 } from "../../auth.ts";
-import { authorizedCatalog } from "../../templates.ts";
+import { authorizedCatalog } from "../../site-catalog.ts";
 import {
   resolveOrgMembersForSession,
   resolveUserProfilesMap,

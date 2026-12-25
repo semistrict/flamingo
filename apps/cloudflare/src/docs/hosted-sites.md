@@ -66,7 +66,7 @@ All site code and configuration live in Git. Create a new project or clone an ex
 npx @semistrict/flamingo init my-app
 cd my-app
 
-# Or start from a page that stores nothing, or from a whole example
+# Or start from a page that stores nothing, or from a whole app
 npx @semistrict/flamingo init --list-templates
 npx @semistrict/flamingo init my-doc --template explainer-doc
 

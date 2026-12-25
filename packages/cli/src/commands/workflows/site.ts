@@ -620,12 +620,17 @@ async function runSiteCheck(ctx: CliContext, { options }: CliArgs): Promise<numb
 const siteCreateCommand: CliCommand = {
   path: ["site", "create"],
   category: CATEGORY,
-  summary: "Create a new isolated site",
+  summary: "Create a new isolated site, blank or from a template (--template)",
   supportsDryRun: true,
   description:
-    "Shortcut for site_manage({ action: 'create', name, folderId?, id? }). Pass --dry-run to validate and preview offline.",
+    "Shortcut for site_manage({ action: 'create', name, template?, folderId?, id? }). Pass --dry-run to validate and preview offline.",
   positionals: [{ name: "name" }],
   options: {
+    template: {
+      type: "string",
+      valueName: "name",
+      description: "Start as one of Flamingo's templates, sample records included (e.g. board; to change its code, `flamingo clone` the site)",
+    },
     folder: {
       type: "string",
       valueName: "folderId",
@@ -639,11 +644,13 @@ const siteCreateCommand: CliCommand = {
   },
   async run(ctx, { positionals: [rawName], options }) {
     const name = parseSiteName(rawName);
+    const template = parseOptionalNonEmpty(options.template, "template", "template");
     const folderId = parseOptionalNonEmpty(options.folder, "folder", "folderId");
     const id = parseOptionalNonEmpty(options.id, "id", "id", MAX_SITE_ID_CHARS);
     const payload = {
       action: "create" as const,
       name,
+      ...(template !== undefined ? { template } : {}),
       ...(folderId !== undefined ? { folderId } : {}),
       ...(id !== undefined ? { id } : {}),
     };

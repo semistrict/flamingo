@@ -11,7 +11,6 @@ import {
   type AuthContext,
   type FlamingoRpcRootApi,
   type LiveQueryServerFrame,
-  type SiteCopyPage,
   type LogsWatchResponse,
   type QueryResponse,
   type RecordEnvelope,

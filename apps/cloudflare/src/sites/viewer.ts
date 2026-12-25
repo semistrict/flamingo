@@ -15,7 +15,7 @@ import type { BrowserSession, FlamingoSession } from "../bouncer.ts";
 import { readSignInSession, SignInSessionError, type ReadSessionOptions } from "../sign-in/index.ts";
 import { resolveEmbedAuth } from "../embed/grants.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
-import { assertDatabaseOwner } from "../templates.ts";
+import { assertDatabaseOwner } from "../site-catalog.ts";
 import { readSitePreviewToken, sitePreviewCookieFrom } from "./preview-token.ts";
 
 export function viewerDisplayNameFromAuth(auth: AuthContext, explicitName?: string | null): string | null {

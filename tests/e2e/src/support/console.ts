@@ -41,7 +41,8 @@ export const test = base.extend<object, ConsoleFixtures>({
   baseURL: async ({ flamingo }, use) => use(flamingo.url),
 });
 
-async function signIn(page: Page): Promise<void> {
+/** Sign in to the Console as an admin. */
+export async function signIn(page: Page): Promise<void> {
   await page.goto("/auth/login?return_to=/console");
   await expect(page).toHaveURL(/\/console$/);
 }

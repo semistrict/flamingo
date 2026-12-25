@@ -1,4 +1,4 @@
-// Initial workspace seed for the Issue Tracker example.
+// Initial workspace seed for the Issue Tracker template.
 // Created by `npx @semistrict/flamingo dev --seed` and `deploy --seed`.
 {
   "documents": [

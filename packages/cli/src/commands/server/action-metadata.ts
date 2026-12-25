@@ -107,7 +107,7 @@ export const ACTION_ALLOWED_FIELDS: Readonly<Record<string, ReadonlySet<string>>
   "inbox_manage:mute": fieldsSet("siteId"),
   "inbox_manage:unmute": fieldsSet("siteId"),
 
-  "site_manage:create": fieldsSet("name", "id", "folderId"),
+  "site_manage:create": fieldsSet("name", "id", "template", "folderId"),
   "site_manage:update": fieldsSet("siteId", "siteIds", "name", "slug", "folderId"),
   "site_manage:delete": fieldsSet("siteId", "confirmSiteId"),
   "site_manage:checkpoint": fieldsSet("siteId", "label"),

@@ -22,15 +22,15 @@ export interface TemplateFile {
 
 /**
  * The directories whose subdirectories are templates, each a whole project. The npm package has them
- * all in one beside the CLI; in the source repository they are the starters and the examples.
+ * all in one beside the CLI; in the source repository they are `packages/cli/starters` and `templates`.
  */
 function templateRoots(): string[] {
   const packaged = fileURLToPath(new URL("./templates", import.meta.url));
   if (existsSync(packaged)) return [packaged];
-  return ["../../templates", "../../../../examples"].map((path) => fileURLToPath(new URL(path, import.meta.url)));
+  return ["../../starters", "../../../../templates"].map((path) => fileURLToPath(new URL(path, import.meta.url)));
 }
 
-/** Where each template is, by name. Not every example is a project, and only those that are can start one. */
+/** Where each template is, by name. A directory without a manifest is none. */
 export async function templateDirs(): Promise<Map<string, string>> {
   const dirs = new Map<string, string>();
   for (const root of templateRoots()) {

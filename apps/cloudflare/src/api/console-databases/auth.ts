@@ -1,7 +1,7 @@
 import { doNames } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
 import { currentMembership, orgMemberOnly, resolveAuthFromBouncerSession } from "../../auth.ts";
-import { assertDatabaseOwner } from "../../templates.ts";
+import { assertDatabaseOwner } from "../../site-catalog.ts";
 import { requireApiSession } from "../shared.ts";
 
 export async function requireConsoleDbOwner(
