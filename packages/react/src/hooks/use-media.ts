@@ -13,5 +13,5 @@ export function useMedia(query: string): boolean {
   return useSyncExternalStore(subscribe, () => matchMedia(query).matches);
 }
 
-/** As wide as a phone: what opens above the page comes from its bottom edge (`panel.css` has the same width). */
+/** As wide as a phone: what opens above the page comes from its bottom edge (`ui-kit/sheet.css` has the same width). */
 export const PHONE = "(max-width: 640px)";

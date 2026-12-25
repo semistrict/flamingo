@@ -55,6 +55,10 @@ const USER_BAR = `(() => {
     "line-height:1.3",
   ].join(";");
   document.body.appendChild(host);
+  // On a phone the bottom of a page has its most used controls, so the bar is below the page there, not over it.
+  const beside = document.createElement("style");
+  beside.textContent = "@media (max-width: 640px) { :root { --flamingo-footer-height: 44px; } #fl-emulator-bar { inset: auto 0 0 !important; } }";
+  document.head.appendChild(beside);
   const shadow = host.attachShadow({ mode: "open" });
 
   const render = (status) => {
@@ -89,6 +93,10 @@ const USER_BAR = `(() => {
           color: #a8b3cf; text-decoration: none; padding: 2px 5px; border-radius: 4px;
         }
         a.dash:hover { color: #fff; background: rgba(255,255,255,0.1); }
+        @media (max-width: 640px) {
+          .pill { box-sizing: border-box; height: 44px; border-radius: 0; border-width: 1px 0 0; box-shadow: none; }
+          select { flex: 1; min-width: 0; }
+        }
       </style>
       <div class="pill" title="Flamingo Local Emulator">
         <span class="dot"></span>

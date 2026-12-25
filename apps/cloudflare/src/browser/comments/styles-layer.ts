@@ -19,13 +19,14 @@ export const COMMENTS_LAYER_CSS = `
     border-left: 1px solid var(--border, oklch(0.29 0.024 264));
     pointer-events: auto; display: flex; flex-direction: column;
     transform: translateX(100%);
-    transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
+    transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), box-shadow 180ms;
     overflow: hidden;
   }
-  @media (max-width: 819px) {
-    .sidebar-shell { box-shadow: -12px 0 36px rgba(0, 0, 0, 0.3); }
-  }
   .sidebar-shell.open { transform: translateX(0); }
+  /* Over the page, where there is no room beside it. Closed, its shadow would still fall on the page. */
+  @media (max-width: 819px) {
+    .sidebar-shell.open { box-shadow: -12px 0 36px rgba(0, 0, 0, 0.3); }
+  }
   .drawer-header {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 11px 14px; border-bottom: 1px solid var(--border, oklch(0.29 0.024 264));

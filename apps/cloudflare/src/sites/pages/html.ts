@@ -47,8 +47,8 @@ ${shellThemeMarkup}
 <style>
 html, body { margin: 0; height: 100%; height: 100dvh; overflow: hidden; background: ${shellBg.background}; }
 ${lightRule}#${SITE_FRAME_ELEMENT_ID} {
-  position: fixed; left: 0; right: 0; bottom: 0; top: var(--flamingo-chrome-height, 0px);
-  width: 100%; height: calc(100% - var(--flamingo-chrome-height, 0px)); border: 0; display: block;
+  position: fixed; left: 0; right: 0; bottom: var(--flamingo-footer-height, 0px); top: var(--flamingo-chrome-height, 0px);
+  width: 100%; height: calc(100% - var(--flamingo-chrome-height, 0px) - var(--flamingo-footer-height, 0px)); border: 0; display: block;
   transition: top 200ms cubic-bezier(0.22, 1, 0.36, 1), height 200ms cubic-bezier(0.22, 1, 0.36, 1), width 180ms cubic-bezier(0.2, 0, 0, 1);
 }
 @media (prefers-reduced-motion: reduce) {
