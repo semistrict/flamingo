@@ -1,6 +1,7 @@
 import { createContext, use } from "react";
 import type { FlamingoClient, FlamingoSite, SiteLocation } from "@flamingo/client";
 import { authorError } from "../author-error.ts";
+import { PeopleSource } from "../people/people-source.ts";
 import { EnvSource } from "./env-source.ts";
 import { retryable, type Retryable } from "./retryable.ts";
 
@@ -15,6 +16,7 @@ export interface SiteConnection {
   readonly client: { readonly db: FlamingoClient; readonly site: FlamingoSite };
   readonly location: ExternalStore<SiteLocation>;
   readonly env: EnvSource;
+  readonly people: PeopleSource;
 }
 
 type SiteClient = SiteConnection["client"];
@@ -30,7 +32,7 @@ export function connecting(connect: () => Promise<SiteClient>): Connecting {
   const connection = retryable(async () => {
     const { db, site } = await connect();
     env = new EnvSource(() => db.env());
-    return { client: { db, site }, location: locationOf(site), env };
+    return { client: { db, site }, location: locationOf(site), env, people: new PeopleSource(db) };
   });
   return {
     get: connection.get,

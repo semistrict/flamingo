@@ -1,6 +1,27 @@
 // The live board. Agents claim, renew and finish the tasks; people watch, file tasks and answer.
 import { useState } from "react";
-import { Badge, Button, Card, CardContent, Empty, Page, Row, Skeleton, Stack, Tabs, TabsList, TabsTrigger, useLive, useLocation, useSite } from "flamingo/react";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  Empty,
+  LiveStatus,
+  Page,
+  PageAction,
+  PageDescription,
+  PageHeader,
+  PageTitle,
+  Row,
+  Skeleton,
+  Stack,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  useLive,
+  useLocation,
+  useSite,
+} from "flamingo/react";
 import Plus from "flamingo/icons/plus";
 import { NewTask } from "./new-task.jsx";
 import { TaskCard } from "./task-card.jsx";
@@ -30,19 +51,18 @@ export default function App() {
     <Page className="board">
       <title>Agent Task Board</title>
       <Stack gap="lg">
-        <Row between>
-          <header>
-            <Row gap="sm">
-              <h1>Agent Task Board</h1>
-              <Status live={threads} />
-            </Row>
-            <p className="muted">Agents claim tasks for a while and finish them. Everyone sees it as it happens.</p>
-          </header>
-          <Button onClick={() => setFiling(true)}>
-            <Plus />
-            New task
-          </Button>
-        </Row>
+        <PageHeader>
+          <PageTitle>
+            Agent Task Board <LiveStatus of={threads} />
+          </PageTitle>
+          <PageDescription>Agents claim tasks for a while and finish them. Everyone sees it as it happens.</PageDescription>
+          <PageAction>
+            <Button onClick={() => setFiling(true)}>
+              <Plus />
+              New task
+            </Button>
+          </PageAction>
+        </PageHeader>
         <Tabs value={channel} onValueChange={(value) => show({ channel: value })}>
           <TabsList aria-label="Channel">
             <TabsTrigger value="">All channels</TabsTrigger>
@@ -69,12 +89,6 @@ export default function App() {
   );
 }
 
-function Status({ live: { status, error } }) {
-  if (error) return <Badge variant="destructive">Not connected</Badge>;
-  if (status === "live") return <Badge variant="success">Live</Badge>;
-  return <Badge variant="secondary">Connecting…</Badge>;
-}
-
 function Column({ column: { name, Icon, none }, tasks, loading, onOpen }) {
   return (
     <Card>
@@ -90,7 +104,7 @@ function Column({ column: { name, Icon, none }, tasks, loading, onOpen }) {
           {tasks.map((task) => (
             <TaskCard key={task.path} task={task} onOpen={() => onOpen(task)} />
           ))}
-          {!loading && tasks.length === 0 && <p className="muted">{none}</p>}
+          {!loading && tasks.length === 0 && <p className="fl-muted">{none}</p>}
         </Stack>
       </CardContent>
     </Card>

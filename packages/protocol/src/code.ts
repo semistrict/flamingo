@@ -179,7 +179,10 @@ interface CodeEnv {
 }
 
 /** env.DB of code_execute code, pages and clients: this database as you. Security Rules decide what you may read and write, and the flamingo: collections are read-only. Failures throw FlamingoError. */
-type CallerDatabase = Omit<FlamingoDatabase, "watch" | "transaction">;
+type CallerDatabase = Omit<FlamingoDatabase, "watch" | "transaction"> & {
+  /** The organization's people, by name, for values that point at one: { assignee: { $user: person.id } }. Not for guests. */
+  people(): Promise<Array<{ id: string; name: string }>>;
+};
 
 /** A stored binding's this.env (also its constructor's argument): declare it in a TypeScript binding with \`declare private env: BindingEnv;\`. */
 interface BindingEnv {

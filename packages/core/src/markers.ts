@@ -1,8 +1,10 @@
 import {
   FlamingoError,
+  listElementKey,
   type SiteRefMarker,
   type ExpandedAsset,
   type RefOnDelete,
+  type UserMarker,
 } from "@flamingo/protocol";
 
 export interface ExtractedRef {
@@ -34,6 +36,10 @@ export function isRefMarker(
 
 export function isSiteRefMarker(v: unknown): v is SiteRefMarker {
   return isPlainObject(v) && typeof v.$siteRef === "string" && v.$siteRef.length > 0;
+}
+
+export function isUserMarker(v: unknown): v is UserMarker {
+  return isPlainObject(v) && typeof v.$user === "string" && v.$user.length > 0;
 }
 
 export function isTimestampMarker(v: unknown): v is { $ts: string } {
@@ -116,12 +122,33 @@ export function extractSiteRefs(data: unknown): ExtractedSiteRef[] {
   return refs;
 }
 
+/** Every person (`$user`) a document names, anywhere in it. */
+export function extractUserMarkers(data: unknown): UserMarker[] {
+  if (Array.isArray(data)) return data.flatMap(extractUserMarkers);
+  if (!isPlainObject(data)) return [];
+  if (isUserMarker(data)) return [data];
+  return Object.values(data).flatMap(extractUserMarkers);
+}
+
 /** Rebuild a document, replacing every `$siteRef` marker (anywhere in it) with `map(marker)`. */
 export function mapSiteRefs(data: Record<string, unknown>, map: (ref: SiteRefMarker) => SiteRefMarker): Record<string, unknown> {
+  return mapMarkers(data, isSiteRefMarker, map);
+}
+
+/** Rebuild a document, replacing every `$user` marker (anywhere in it) with `map(marker)`. */
+export function mapUserMarkers(data: Record<string, unknown>, map: (user: UserMarker) => UserMarker): Record<string, unknown> {
+  return mapMarkers(data, isUserMarker, map);
+}
+
+function mapMarkers<Marker>(
+  data: Record<string, unknown>,
+  isMarker: (value: unknown) => value is Marker,
+  map: (marker: Marker) => Marker,
+): Record<string, unknown> {
   const walk = (node: unknown): unknown => {
     if (Array.isArray(node)) return node.map(walk);
     if (!isPlainObject(node)) return node;
-    if (isSiteRefMarker(node)) return map(node);
+    if (isMarker(node)) return map(node);
     return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
   };
   return walk(data) as Record<string, unknown>;
@@ -265,11 +292,12 @@ export function applyAtomicPatch(
           throw new FlamingoError("INVALID_QUERY", `$addUnique on '${key}' must be an array.`);
         }
         const cur = Array.isArray(next[key]) ? [...(next[key] as unknown[])] : [];
+        const held = new Set(cur.map(listElementKey));
         for (const item of rawVal.$addUnique) {
-          const serialized = JSON.stringify(item);
-          if (!cur.some((existingItem) => JSON.stringify(existingItem) === serialized)) {
-            cur.push(item);
-          }
+          const itemKey = listElementKey(item);
+          if (held.has(itemKey)) continue;
+          held.add(itemKey);
+          cur.push(item);
         }
         next[key] = cur;
         continue;
@@ -278,9 +306,9 @@ export function applyAtomicPatch(
         if (!Array.isArray(rawVal.$remove)) {
           throw new FlamingoError("INVALID_QUERY", `$remove on '${key}' must be an array.`);
         }
-        const removeSet = new Set(rawVal.$remove.map((item) => JSON.stringify(item)));
+        const removeSet = new Set(rawVal.$remove.map(listElementKey));
         const cur = Array.isArray(next[key]) ? (next[key] as unknown[]) : [];
-        next[key] = cur.filter((existingItem) => !removeSet.has(JSON.stringify(existingItem)));
+        next[key] = cur.filter((existingItem) => !removeSet.has(listElementKey(existingItem)));
         continue;
       }
     }

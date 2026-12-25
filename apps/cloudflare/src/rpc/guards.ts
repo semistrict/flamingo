@@ -12,6 +12,7 @@ import {
   type EditRecordAssetResult,
   type EnvInfo,
   type IdentityValue,
+  type Person,
   type QueryRequestInput,
   type QueryResponse,
   type ReadRecordAssetInput,
@@ -21,7 +22,8 @@ import {
 import type { CodeConnection } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { absolutizeAssetUrls } from "../asset-urls.ts";
-import { databaseRoles, requireScope } from "../auth.ts";
+import { databaseRoles, orgMemberOnly, requireScope } from "../auth.ts";
+import { listPeople } from "../org-members.ts";
 import { currentSiteAuth } from "../sites/viewer.ts";
 import { rpcGuard } from "../rpc-errors.ts";
 import { ConnectionEnv } from "../code/connection.ts";
@@ -255,6 +257,12 @@ export abstract class ConnectedDatabaseCapability extends GuardedDatabaseCapabil
       );
     }
     return this.#code;
+  }
+
+  /** Who is in the organization, to whom `org_inspect` would say it too, and never more than their names. */
+  people(): Promise<Person[]> {
+    const ctx = this[DB_INTERNAL];
+    return ctx.run("org:read", (auth) => listPeople(ctx.worker, ctx.origin, orgMemberOnly(auth)));
   }
 
   createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse> {

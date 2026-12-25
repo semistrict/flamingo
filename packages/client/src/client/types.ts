@@ -1,7 +1,9 @@
 import {
   FlamingoError,
   type AtomicOp,
+  type Person,
   type SiteRefMarker,
+  type UserMarker,
   type FullTextSearch,
   type LiveQueryOverflowReason,
   type OrderByClause,
@@ -34,6 +36,17 @@ export function ref(path: string, options?: { onDelete?: RefOnDelete }) {
 export function siteRef(siteId: string, pathOrOptions?: string | { path?: string }): SiteRefMarker {
   const path = typeof pathOrOptions === "string" ? pathOrOptions : pathOrOptions?.path;
   return path ? { $siteRef: siteId, path } : { $siteRef: siteId };
+}
+
+/**
+ * A person as a value of a record: an assignee, an author. Takes a user ID, `"caller"` for whoever
+ * writes it, or anyone Flamingo gives you: `site.viewer`, someone out of `db.people()`, another record's `$user`.
+ */
+export function userRef(user: string | Person | UserMarker | { uid: string; name: string | null }): UserMarker {
+  if (typeof user === "string") return { $user: user };
+  const id = "$user" in user ? user.$user : "uid" in user ? user.uid : user.id;
+  // The server names them itself: this name is what your own page shows until it has.
+  return user.name ? { $user: id, name: user.name } : { $user: id };
 }
 
 export function ts(date: Date | string) {

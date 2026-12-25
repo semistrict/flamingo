@@ -1,4 +1,4 @@
-/** `flamingo/combobox`: one or several of many options, found by typing. The parts are named as in shadcn/ui. */
+/** One or several of many options, found by typing. The parts are named as in shadcn/ui. */
 import { Combobox as Base } from "@base-ui/react/combobox";
 import { useRef, type ComponentProps, type ReactElement, type ReactNode, type RefObject } from "react";
 import { classNames } from "../class-names.ts";
@@ -43,17 +43,21 @@ export function Combobox<Item, Multiple extends boolean | undefined = false>({ a
   return <Base.Root autoHighlight={autoHighlight} {...(props as Base.Root.Props<Item, Multiple>)} />;
 }
 
-export interface ComboboxInputProps extends Omit<ComponentProps<"input">, "value" | "defaultValue" | "onChange" | "size"> {
+export interface ComboboxInputProps extends Omit<ComponentProps<"input">, "value" | "defaultValue" | "onChange" | "size" | "children"> {
   /** The arrow that opens the list. */
   showTrigger?: boolean;
   /** A button that takes the choice back. */
   showClear?: boolean;
+  size?: "default" | "sm";
+  /** What goes before the text, such as an icon. */
+  children?: ReactNode;
 }
 
 /** The text field. In a `<Field>` it gets the label and the error. */
-export function ComboboxInput({ className, showTrigger = true, showClear = false, ...props }: ComboboxInputProps) {
+export function ComboboxInput({ className, showTrigger = true, showClear = false, size, children, ...props }: ComboboxInputProps) {
   return (
-    <Base.InputGroup className={classNames("fl-input fl-combobox", className)}>
+    <Base.InputGroup className={classNames("fl-input fl-combobox", size === "sm" && "fl-input-sm", className)}>
+      {children}
       <Base.Input {...props} {...useFieldControl(props)} className="fl-combobox-input" />
       {showClear ? (
         <Base.Clear className="fl-combobox-button" aria-label="Clear">

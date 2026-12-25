@@ -1,0 +1,169 @@
+/* People: avatars, a person by name, who is here, and what they say. */
+
+.fl-avatar {
+  --fl-avatar-size: 32px;
+  --fl-avatar-color: var(--muted-foreground);
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--fl-avatar-size);
+  height: var(--fl-avatar-size);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--fl-avatar-color) 20%, var(--background));
+  color: color-mix(in oklab, var(--fl-avatar-color) 45%, var(--foreground));
+  font-size: calc(var(--fl-avatar-size) * 0.39);
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+  vertical-align: middle;
+}
+
+.fl-avatar-sm { --fl-avatar-size: 22px; }
+.fl-avatar-lg { --fl-avatar-size: 44px; }
+
+.fl-avatar-1 { --fl-avatar-color: var(--chart-1); }
+.fl-avatar-2 { --fl-avatar-color: var(--chart-2); }
+.fl-avatar-3 { --fl-avatar-color: var(--chart-3); }
+.fl-avatar-4 { --fl-avatar-color: var(--chart-4); }
+.fl-avatar-5 { --fl-avatar-color: var(--chart-5); }
+.fl-avatar-6 { --fl-avatar-color: var(--chart-6); }
+
+.fl-avatar-none {
+  border: 1px dashed var(--border);
+  background: transparent;
+}
+
+.fl-avatar-image {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.fl-avatar-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fl-avatar-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: max(8px, calc(var(--fl-avatar-size) * 0.42));
+  min-height: max(8px, calc(var(--fl-avatar-size) * 0.42));
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: 0 0 0 2px var(--background);
+}
+
+.fl-avatar-group {
+  display: inline-flex;
+  align-items: center;
+}
+
+.fl-avatar-group > .fl-avatar {
+  box-shadow: 0 0 0 2px var(--background);
+}
+
+.fl-avatar-group > .fl-avatar + .fl-avatar {
+  margin-left: calc(var(--fl-avatar-size) * -0.12);
+}
+
+.fl-avatar-count {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.fl-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.fl-user-name {
+  /* Room for what goes below the line: it hides what does not fit. */
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fl-user-none {
+  color: var(--muted-foreground);
+}
+
+.fl-combobox > .fl-avatar {
+  margin-right: 5px;
+}
+
+.fl-combobox.fl-input-sm > .fl-avatar {
+  --fl-avatar-size: 18px;
+}
+
+.fl-combobox-chip .fl-user {
+  gap: 5px;
+}
+
+.fl-combobox-chip .fl-avatar {
+  --fl-avatar-size: 16px;
+  margin-left: -4px;
+}
+
+.fl-comment {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--background);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.fl-comment-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+
+.fl-comment-header > .fl-user:not(.fl-user-none) {
+  color: var(--foreground);
+  font-weight: 550;
+}
+
+.fl-comment-action {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.fl-comment > .fl-prose {
+  font-size: inherit;
+}
+
+.fl-comment-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.fl-comment-form > .fl-textarea {
+  width: 100%;
+  min-height: 0;
+  field-sizing: content;
+}

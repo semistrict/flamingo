@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -7,7 +8,12 @@ import {
   Empty,
   Input,
   Label,
+  LiveStatus,
   Page,
+  PageAction,
+  PageDescription,
+  PageHeader,
+  PageTitle,
   Row,
   Skeleton,
   Stack,
@@ -21,25 +27,28 @@ import {
 export default function App() {
   const viewer = useViewer();
   // Everyone's changes appear by themselves.
-  const { records, loading, error } = useLive("items", { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 100 });
+  const items = useLive("items", { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 100 });
+  const { records, loading, error } = items;
   const open = records.filter(({ data }) => !data.done).length;
 
   return (
     <Page style={{ "--fl-page-max": "44rem" }}>
       <title>Items</title>
       <Stack>
-        <Row between nowrap>
-          <div>
-            <h1 style={{ margin: 0, fontSize: "1.5rem" }}>Items</h1>
-            <p style={{ margin: "4px 0 0", color: "var(--muted-foreground)" }}>Signed in as {viewer.name ?? viewer.principalType}</p>
-          </div>
-          <Badge variant="secondary">{open} open</Badge>
-        </Row>
+        <PageHeader>
+          <PageTitle>
+            Items <LiveStatus of={items} />
+          </PageTitle>
+          <PageDescription>Signed in as {viewer.name ?? viewer.principalType}</PageDescription>
+          <PageAction>
+            <Badge variant="secondary">{open} open</Badge>
+          </PageAction>
+        </PageHeader>
         <Card>
           <Stack>
             <AddItem />
             {loading && <Skeleton height={80} />}
-            {error && <Empty>{error.message}</Empty>}
+            {error && <Alert variant="destructive">{error.message}</Alert>}
             {!loading && !error && records.length === 0 && <Empty>No items yet. Add the first one above.</Empty>}
             {records.map((item) => (
               <Item key={item.id} item={item} />

@@ -17,8 +17,9 @@ const UI_CSS = join(PACKAGE, "../../apps/cloudflare/src/browser/ui-kit.css");
 
 const HEADERS = { ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp() };
 
-/** 3D is on a page of its own: without a graphics card, drawing it slows every other check. */
-export type GalleryPage = "" | "3d";
+/** What has a page of its own: 3D, as drawing it without a graphics card slows every other check, and the sidebar, which is around a whole page. */
+export type GalleryPage = "" | "3d" | "sidebar";
+const pageOf = (name: string): GalleryPage => (name === "3d" || name === "sidebar" ? name : "");
 
 export async function startGallery(port = 0): Promise<{ url(theme: ThemeName, page?: GalleryPage): string; close(): void }> {
   const { production } = JSON.parse(readFileSync(join(DIST, "manifest.json"), "utf8")) as RuntimeManifest;
@@ -48,8 +49,8 @@ ${themeMarkup(theme)}
     const send = (type: string, body: string | Uint8Array) => response.writeHead(200, { ...HEADERS, "Content-Type": type }).end(body);
     const [, kind, name = "", page = ""] = pathname.split("/");
     if (pathname === "/ui.css") return send("text/css", css.outputFiles[0]!.contents);
-    if (kind === "sandbox" && name in THEMES) return send("text/html", frame(name as ThemeName, page === "3d" ? page : ""));
-    if (kind === "" || (kind && kind in THEMES)) return response.writeHead(200, { "Content-Type": "text/html" }).end(shell((kind || "light") as ThemeName, name === "3d" ? name : ""));
+    if (kind === "sandbox" && name in THEMES) return send("text/html", frame(name as ThemeName, pageOf(page)));
+    if (kind === "" || (kind && kind in THEMES)) return response.writeHead(200, { "Content-Type": "text/html" }).end(shell((kind || "light") as ThemeName, pageOf(name)));
     if (kind === "files") {
       for (const dir of [BUILT, DIST]) {
         try {

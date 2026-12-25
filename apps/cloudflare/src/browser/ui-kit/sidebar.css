@@ -1,0 +1,219 @@
+/* The places of an app, beside its content. Without room for that (767 pixels, as in packages/react/src/components/sidebar.tsx), it is a panel. */
+
+.fl-sidebar-layout {
+  display: flex;
+  min-height: 100dvh;
+}
+
+.fl-sidebar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--fl-sidebar-width, 248px);
+  height: 100dvh;
+  border-right: 1px solid var(--border);
+  background: color-mix(in oklab, var(--card) 75%, transparent);
+  color: var(--card-foreground);
+  font-size: 13px;
+}
+
+.fl-sidebar-right {
+  order: 1;
+  border-width: 0 0 0 1px;
+}
+
+.fl-sidebar-inset {
+  flex: 1;
+  min-width: 0;
+}
+
+.fl-sidebar-header,
+.fl-sidebar-footer {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+
+.fl-sidebar-footer {
+  border-top: 1px solid var(--border);
+}
+
+.fl-sidebar-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 4px 12px 12px;
+  overflow-y: auto;
+}
+
+.fl-sidebar > .fl-sidebar-content:first-child {
+  padding-top: 12px;
+}
+
+.fl-sidebar-group {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fl-sidebar-group-label {
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.fl-sidebar-group-action {
+  position: absolute;
+  top: 0;
+  right: 4px;
+}
+
+.fl-sidebar-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fl-sidebar-menu-sub {
+  margin-left: 15px;
+  padding-left: 7px;
+  border-left: 1px solid var(--border);
+}
+
+.fl-sidebar-menu-item {
+  position: relative;
+}
+
+.fl-sidebar-menu-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  overflow: hidden;
+  background: transparent;
+  color: color-mix(in oklab, var(--foreground) 78%, transparent);
+  font: inherit;
+  line-height: 1.35;
+  text-align: left;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fl-sidebar-menu-button > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.fl-sidebar-menu-button > svg + span,
+.fl-sidebar-menu-button > span:last-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fl-sidebar-menu-item:has(> :is(.fl-sidebar-menu-badge, .fl-sidebar-menu-action)) > .fl-sidebar-menu-button {
+  padding-right: 34px;
+}
+
+.fl-sidebar-menu-button:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.fl-sidebar-menu-button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.fl-sidebar-menu-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.fl-sidebar-menu-button[aria-current] {
+  background: color-mix(in oklab, var(--primary) 14%, transparent);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.fl-sidebar-menu-badge {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  height: 30px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.fl-sidebar-menu-action {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+}
+
+/* As a panel, it has the panel's edges, and scrolls with it. */
+.fl-sidebar-sheet {
+  width: 300px;
+}
+
+.fl-sidebar-sheet .fl-dialog-content {
+  padding-inline: 0;
+}
+
+.fl-sidebar-sheet .fl-dialog-content::before,
+.fl-sidebar-sheet .fl-dialog-content::after {
+  content: none !important;
+}
+
+.fl-sidebar-sheet .fl-sidebar {
+  position: static;
+  flex: 1 0 auto;
+  width: 100%;
+  height: auto;
+  border: 0;
+  background: transparent;
+}
+
+.fl-sidebar-sheet .fl-sidebar-content {
+  overflow: visible;
+}
+
+@media (pointer: coarse) {
+  .fl-sidebar-menu-button,
+  .fl-sidebar-menu-badge {
+    min-height: 42px;
+  }
+
+  .fl-sidebar-menu-button {
+    font-size: 15px;
+  }
+
+  .fl-sidebar-menu-action {
+    top: 5px;
+  }
+}

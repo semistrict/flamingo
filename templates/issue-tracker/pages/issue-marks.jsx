@@ -1,6 +1,6 @@
 // The small signs an issue is recognized by, in the list, on the board and in its details.
-import { Badge } from "flamingo/react";
-import { initials, nextPriority, nextStatus, priorityOf, statusOf } from "./issues.js";
+import { Badge, UserAvatar } from "flamingo/react";
+import { nextPriority, nextStatus, priorityOf, statusOf } from "./issues.js";
 import { useWorkspace } from "./workspace.jsx";
 
 export const Dot = ({ color = "var(--primary)" }) => <span className="dot" style={{ background: color }} />;
@@ -49,14 +49,7 @@ export function LabelBadges({ issue }) {
   ));
 }
 
-export function Assignee({ issue }) {
-  const { assignee } = issue.data;
-  return (
-    <span className="avatar" title={assignee || "Unassigned"}>
-      {initials(assignee)}
-    </span>
-  );
-}
+export const Assignee = ({ issue }) => <UserAvatar of={issue.data.assignee} size="sm" />;
 
 /** Every label, to switch on and off. `value` is the ids of those that are on. */
 export function LabelPicker({ value, onChange }) {

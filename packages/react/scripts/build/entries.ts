@@ -11,7 +11,7 @@ export const KIT_ENTRIES = {
   "flamingo/table": "src/table/index.ts",
   "flamingo/csv": "src/csv/index.ts",
   "flamingo/command": "src/command/index.tsx",
-  "flamingo/combobox": "src/combobox/index.tsx",
+  "flamingo/combobox": "src/combobox/index.ts",
   "flamingo/calendar": "src/calendar/index.ts",
   "flamingo/editor": "src/editor/index.ts",
   "flamingo/sortable": "src/sortable/index.ts",

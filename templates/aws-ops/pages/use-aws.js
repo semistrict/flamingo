@@ -1,33 +1,21 @@
-import { useEffect, useState } from "react";
-import { useAction, useEnv, useLive, useSite } from "flamingo/react";
+import { useState } from "react";
+import { useAction, useApi, useEnv, useLive, useLoad } from "flamingo/react";
 
 /** The last snapshot of AWS, whether it is of your own account, and what the viewer can do about it. */
 export function useAws() {
-  const { site } = useSite();
-  const env = useEnv();
+  const { AWS_OPS } = useEnv();
+  const api = useApi("aws", { reason: "Sync AWS Lambda, EC2, and S3 inventory via keyless OIDC." });
   const snapshot = useLive("aws_meta").byId.get("latest")?.data;
-  const [access, setAccess] = useState({ canSync: false, needsGrant: false });
   const [chosenRegion, setRegion] = useState();
   const region = chosenRegion ?? snapshot?.region ?? "us-east-1";
 
-  const check = useAction(async () => {
-    const [apis, status] = await Promise.all([site.apis.list(), env.AWS_OPS?.status()]);
-    const aws = apis.find((api) => api.id === "aws");
-    setAccess({ canSync: Boolean(status?.canSync), needsGrant: Boolean(aws?.needsGrant) });
-  });
-  useEffect(() => {
-    check.run();
-  }, [env]);
-
-  const connect = useAction(async () => {
-    await site.apis.open("aws").requestAccess({ reason: "Sync AWS Lambda, EC2, and S3 inventory via keyless OIDC." });
-    await check.run();
-  });
+  // Asked again when the access changes.
+  const status = useLoad(AWS_OPS && [api.status?.grantState], () => AWS_OPS.status());
 
   const sync = useAction(
     async () => {
-      const result = await env.AWS_OPS.sync(region);
-      setAccess({ ...access, needsGrant: Boolean(result.needsConnection) });
+      const result = await AWS_OPS.sync(region);
+      if (result.needsConnection) api.reload();
       return result;
     },
     { success: describeSync },
@@ -35,12 +23,11 @@ export function useAws() {
 
   return {
     snapshot,
-    connected: Boolean(snapshot?.connected) && !access.needsGrant,
-    canSync: access.canSync,
+    api,
+    connected: Boolean(snapshot?.connected) && !api.status?.needsGrant,
+    canSync: Boolean(status.data?.canSync),
     region,
     setRegion,
-    check,
-    connect,
     sync,
   };
 }

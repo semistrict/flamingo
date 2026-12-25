@@ -15,7 +15,7 @@ import {
   useShortcuts,
 } from "../src/index.ts";
 import { Calendar, DatePicker, type DateRange } from "../src/calendar/index.ts";
-import { Combobox, ComboboxChip, ComboboxChips, ComboboxChipsInput, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxValue, useComboboxAnchor } from "../src/combobox/index.tsx";
+import { Combobox, ComboboxChip, ComboboxChips, ComboboxChipsInput, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxValue, useComboboxAnchor } from "../src/combobox/index.ts";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut } from "../src/command/index.tsx";
 import { DataTable } from "../src/table/index.ts";
 

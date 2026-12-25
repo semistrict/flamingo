@@ -29,7 +29,7 @@ export async function provisionMember(env: Env, member: VouchedMember, appOrigin
       appOrigin,
     }),
     // Only for the list of members: no reason to turn anyone away.
-    org.recordMember({ userId, roles: member.roles }).catch(() => {}),
+    org.recordMember({ userId, roles: member.roles, name: member.name }).catch(() => {}),
     user.upsertUser({
       userId,
       issuer: member.issuer,

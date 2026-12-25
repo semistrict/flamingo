@@ -1,10 +1,9 @@
-import { Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Tabs, TabsContent, TabsList, TabsTrigger, useViewer } from "flamingo/react";
+import { Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Tabs, TabsContent, TabsList, TabsTrigger } from "flamingo/react";
 import { DataTable } from "flamingo/table";
 import { SECTIONS } from "./sections.jsx";
 import { useInventory } from "./use-aws.js";
 
 export function Inventory() {
-  const viewer = useViewer();
   return (
     <Card>
       <Tabs defaultValue={SECTIONS[0].collection}>
@@ -21,7 +20,6 @@ export function Inventory() {
           </TabsContent>
         ))}
       </Tabs>
-      <p className="muted">Signed in as {viewer?.name ?? "a visitor"}</p>
     </Card>
   );
 }

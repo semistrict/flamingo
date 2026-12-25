@@ -34,3 +34,55 @@
   gap: var(--fl-gap, 16px);
   grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
 }
+
+/* The top of a page: what it is, and what one can do there at the right. */
+.fl-page-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+}
+
+.fl-page-header > :is(.fl-page-title, .fl-page-description) {
+  grid-column: 1;
+}
+
+.fl-page-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+}
+
+.fl-page-description {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.fl-page-action {
+  display: flex;
+  flex-wrap: wrap;
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .fl-page-header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fl-page-action {
+    grid-row: auto;
+    grid-column: 1;
+    justify-content: flex-start;
+    margin-top: 6px;
+  }
+}

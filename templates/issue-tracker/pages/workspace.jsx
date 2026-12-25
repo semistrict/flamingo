@@ -5,7 +5,7 @@ const WorkspaceContext = createContext(null);
 
 /**
  * What every part of the page works with: `teams`, `projects`, `cycles`, `labels` and `issues` (live),
- * `me` (the viewer's name), `tracker()` and `editIssue(issue, changes)`.
+ * `me` (the viewer), `tracker()` and `editIssue(issue, changes)`.
  */
 export const useWorkspace = () => use(WorkspaceContext);
 
@@ -26,6 +26,6 @@ export function Workspace({ children }) {
   };
   const edit = useAction((issue, changes) => tracker().issue(issue.data.identifier).edit(changes));
 
-  const workspace = { teams, projects, cycles, labels, issues, me: viewer.name ?? viewer.uid ?? "", tracker, editIssue: edit.run };
+  const workspace = { teams, projects, cycles, labels, issues, me: viewer, tracker, editIssue: edit.run };
   return <WorkspaceContext value={workspace}>{children}</WorkspaceContext>;
 }

@@ -17,6 +17,13 @@ import { RpcTarget } from "cloudflare:workers";
 
 type Status = "backlog" | "todo" | "in_progress" | "in_review" | "done" | "canceled";
 
+/** Someone in the organization: `{ $user: "caller" }` is you, `env.DB.people()` lists everyone. */
+interface Person {
+  $user: string;
+  /** Flamingo fills it in. */
+  name?: string;
+}
+
 /** An issue at a glance. */
 interface IssueSummary {
   identifier: string;
@@ -24,6 +31,7 @@ interface IssueSummary {
   status: Status;
   /** 1 (urgent) to 4 (low); 0: none. */
   priority: number;
+  /** Who it is for, by name. */
   assignee: string | null;
   estimate: number;
 }
@@ -49,8 +57,8 @@ interface NewIssue {
   status?: Status;
   /** 1 (urgent) to 4 (low); 0: none. */
   priority?: 0 | 1 | 2 | 3 | 4;
-  /** Who it is for, by name ("": nobody); you, if left out. */
-  assignee?: string;
+  /** Who it is for (`null`: nobody); you, if left out. Someone who is not in the organization has only a name. */
+  assignee?: Person | string | null;
   /** Points; `null`: not estimated. */
   estimate?: number | null;
   /** Label IDs. */
@@ -80,9 +88,26 @@ function nameOf(caller: FlamingoCaller): string {
   return caller.name ?? caller.uid ?? "Anonymous";
 }
 
-/** An agent's comments name the agent and the person it works for. */
-function authorOf(caller: FlamingoCaller): string {
-  return caller.agent ? `${caller.agent.name ?? "Agent"} for ${nameOf(caller)}` : nameOf(caller);
+/** Whoever calls, as an issue's assignee. A service is nobody in the organization, and has only a name. */
+function personOf(caller: FlamingoCaller): Person | string {
+  return caller.uid && caller.principalType !== "service" ? { $user: caller.uid } : nameOf(caller);
+}
+
+/** Whether an issue is the caller's. The samples' assignees are only names. */
+function isFor(caller: FlamingoCaller, assignee: unknown): boolean {
+  if (isPerson(assignee)) return assignee.$user === caller.uid;
+  return assignee === nameOf(caller);
+}
+
+function isPerson(value: unknown): value is Person {
+  return typeof (value as Person | null)?.$user === "string";
+}
+
+/** What Flamingo says of who wrote a comment, or the name that a sample has: "Coder for Ada". */
+function authorName(author: { name?: string; agentName?: string } | string | undefined): string {
+  if (typeof author === "string") return author;
+  const name = author?.name ?? "Anonymous";
+  return author?.agentName ? `${author.agentName} for ${name}` : name;
 }
 
 /**
@@ -107,8 +132,10 @@ function issueFields(changes: IssueChanges): Record<string, unknown> {
         text(key, value);
         break;
       case "assignee":
-        if (value !== null) text(key, value);
-        fields.assignee = typeof value === "string" ? value.trim() : "";
+        // Flamingo itself checks that a person belongs to the organization, and adds the name.
+        if (isPerson(value)) fields.assignee = { $user: value.$user };
+        else if (value === null || typeof value === "string") fields.assignee = value?.trim() || null;
+        else throw new Error('assignee is a person ({ $user: "usr_..." }), a name, or null for nobody');
         break;
       case "status":
         if (!OPEN.includes(value as Status) && !CLOSED.includes(value as Status)) {
@@ -166,7 +193,11 @@ class Issue extends RpcTarget {
   get status(): Status { return this.#data.status; }
   /** 1 (urgent) to 4 (low); 0: none. */
   get priority(): number { return this.#data.priority; }
-  get assignee(): string | null { return this.#data.assignee || null; }
+  /** Who it is for, by name. */
+  get assignee(): string | null {
+    const { assignee } = this.#record.data;
+    return (isPerson(assignee) ? (assignee.name ?? assignee.$user) : (assignee as string | null)) || null;
+  }
   get estimate(): number { return this.#data.estimate ?? 0; }
 
   /** Everything above in one plain object (one round trip, where each getter is one). */
@@ -180,9 +211,9 @@ class Issue extends RpcTarget {
     await this.edit({ status });
   }
 
-  /** Assign to someone by name, or to nobody (`null`). */
-  async assign(name: string | null): Promise<void> {
-    await this.edit({ assignee: name });
+  /** Assign to someone (`{ $user: "caller" }` is you), or to nobody (`null`). */
+  async assign(assignee: Person | string | null): Promise<void> {
+    await this.edit({ assignee });
   }
 
   /**
@@ -214,7 +245,7 @@ class Issue extends RpcTarget {
   /** Comment as yourself (an agent's comments name the agent and the person it works for). */
   async comment(body: string): Promise<void> {
     if (typeof body !== "string" || !body.trim()) throw new Error("a comment needs text");
-    await this.#env.DB.create(`${this.#record.path}/comments`, { author: authorOf(this.#env.CALLER), body: body.trim() });
+    await this.#env.DB.create(`${this.#record.path}/comments`, { author: { $actor: "caller" }, body: body.trim() });
   }
 
   /** The comments, oldest first. */
@@ -222,7 +253,7 @@ class Issue extends RpcTarget {
     const records = await all(this.#env.DB, { collection: `${this.#record.path}/comments` });
     return records
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .map((r) => ({ author: String(r.data.author ?? "Anonymous"), body: String(r.data.body), at: r.createdAt }));
+      .map((r) => ({ author: authorName(r.data.author as string | undefined), body: String(r.data.body), at: r.createdAt }));
   }
 
   get #data(): IssueSummary & { estimate?: number } {
@@ -231,7 +262,7 @@ class Issue extends RpcTarget {
 
   /** Throws unless the caller may move it to `status`: closing is for its assignee or a lead. */
   #mayMoveTo(status: Status): void {
-    if (CLOSED.includes(status) && !isLead(this.#env.CALLER) && this.assignee !== nameOf(this.#env.CALLER)) {
+    if (CLOSED.includes(status) && !isLead(this.#env.CALLER) && !isFor(this.#env.CALLER, this.#record.data.assignee)) {
       throw new Error(`${this.identifier} is assigned to ${this.assignee ?? "nobody"}: only they or a lead may close it`);
     }
   }
@@ -344,7 +375,7 @@ class Team extends RpcTarget {
     const record = await this.#env.DB.create("issues", {
       status: "todo",
       priority: 3,
-      assignee: nameOf(this.#env.CALLER),
+      assignee: personOf(this.#env.CALLER),
       projectId: "",
       cycleId: "",
       labels: [],
@@ -386,7 +417,7 @@ export default class Tracker {
   async mine(): Promise<Issue[]> {
     const records = await all(this.env.DB, {
       collection: "issues",
-      where: { assignee: nameOf(this.env.CALLER), status: { $in: OPEN } },
+      where: { assignee: { $in: [personOf(this.env.CALLER), nameOf(this.env.CALLER)] }, status: { $in: OPEN } },
       orderBy: [{ field: "priority" }],
     });
     return records.map((r) => new Issue(this.env, r));

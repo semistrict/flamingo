@@ -11,7 +11,7 @@ export function TaskCard({ task, onOpen }) {
   return (
     <button className="task" onClick={onOpen}>
       <h3>{title ?? task.id}</h3>
-      <p className="muted clamp">{withoutMarks(proof || body)}</p>
+      <p className="fl-muted clamp">{withoutMarks(proof || body)}</p>
       <Row gap="xs">
         <Badge variant="secondary">#{channelOf(task)}</Badge>
         {labels.map((label) => (

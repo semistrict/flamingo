@@ -1,6 +1,21 @@
 // The page shows the last snapshot, which the CLOUDFLARE binding took: it never talks to Cloudflare
 // itself, and there is no token to find in it. Every open page changes when anyone syncs.
-import { Badge, Button, Page, Row, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Stack } from "flamingo/react";
+import {
+  Alert,
+  Badge,
+  Button,
+  Page,
+  PageAction,
+  PageDescription,
+  PageHeader,
+  PageTitle,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Stack,
+} from "flamingo/react";
 import { Charts } from "./charts.jsx";
 import { Inventory } from "./inventory.jsx";
 import { Setup } from "./setup.jsx";
@@ -16,19 +31,16 @@ export default function App() {
     <Page>
       <title>Cloudflare Ops</title>
       <Stack gap="lg">
-        <Row between>
-          <div>
-            <Row gap="sm">
-              <h1>Cloudflare Ops</h1>
-              <Badge variant={connected ? "success" : "warning"}>{connected ? "Connected" : "Sample Snapshot"}</Badge>
-            </Row>
-            <p className="muted">
-              {snapshot?.lastSyncedAt
-                ? `Account ${snapshot.activeAccountName} · Last synced ${new Date(snapshot.lastSyncedAt).toLocaleString()} by ${snapshot.lastSyncedBy}`
-                : "No snapshots synced yet. Connect Cloudflare and click Sync to populate live inventory."}
-            </p>
-          </div>
-          <Row gap="sm">
+        <PageHeader>
+          <PageTitle>
+            Cloudflare Ops <Badge variant={connected ? "success" : "warning"}>{connected ? "Connected" : "Sample Snapshot"}</Badge>
+          </PageTitle>
+          <PageDescription>
+            {snapshot?.lastSyncedAt
+              ? `Account ${snapshot.activeAccountName} · Last synced ${new Date(snapshot.lastSyncedAt).toLocaleString()} by ${snapshot.lastSyncedBy}`
+              : "No snapshots synced yet. Connect Cloudflare and click Sync to populate live inventory."}
+          </PageDescription>
+          <PageAction>
             <Select disabled={!accounts.length} value={accountId ?? null} onValueChange={cloudflare.setAccountId}>
               <SelectTrigger size="sm" aria-label="Cloudflare account">
                 <SelectValue placeholder="Select account" />
@@ -44,14 +56,14 @@ export default function App() {
             <Button size="sm" disabled={!cloudflare.canSync || sync.pending} onClick={() => sync.run()}>
               {sync.pending ? "Syncing…" : "Sync from Cloudflare"}
             </Button>
-          </Row>
-        </Row>
+          </PageAction>
+        </PageHeader>
 
-        {!connected && <Setup cloudflare={cloudflare} />}
+        <Setup cloudflare={cloudflare} />
         {snapshot?.lastError && (
-          <div className="warning" role="status">
+          <Alert variant="warning" role="status">
             Partial sync notes: {snapshot.lastError}
-          </div>
+          </Alert>
         )}
         <Summary snapshot={snapshot} accountId={accountId} />
         <Charts accountId={accountId} />

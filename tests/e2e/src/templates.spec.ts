@@ -219,13 +219,21 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   await choose(drawer, "Priority", "Urgent");
   await expect(priority).toContainText("Urgent");
 
+  // It is assigned to whoever filed it, a person of the organization, and can be anyone's.
+  const assignee = drawer.getByRole("combobox", { name: "Assignee" });
+  await expect(assignee).toHaveValue("Owner");
+  await drawer.getByRole("button", { name: "Clear" }).click();
+  await expect(row("ENG-110").getByRole("img", { name: "Owner" })).toHaveCount(0);
+  await choose(drawer, "Assignee", "Owner");
+  await expect(row("ENG-110").getByRole("img", { name: "Owner" })).toBeVisible();
+
   // Comment: the binding signs it with who wrote it.
   await drawer.getByPlaceholder(/Write a comment/).fill("Filed from the page");
   await drawer.getByRole("button", { name: "Comment" }).click();
-  const comment = drawer.locator(".comment-card");
+  const comment = drawer.getByRole("article");
   await expect(comment).toHaveCount(1);
   await expect(comment).toContainText("Filed from the page");
-  await expect(comment.locator("strong")).toHaveText("Owner");
+  await expect(comment.locator(".fl-user-name")).toHaveText("Owner");
 
   // Moving from the row's status button advances it (in progress → in review).
   await row("ENG-110").locator(".status-btn").click();
@@ -350,7 +358,7 @@ test("templates/workspace-calendar: explains setup and renders a read-only agend
   const siteId = await installTemplate(org, "workspace-calendar", false);
   await page.setViewportSize({ width: 390, height: 820 });
   const { site, errors } = await openSite(page, org, siteId);
-  await expect(site.getByText(/A maintainer needs to approve/)).not.toContainText(siteId);
+  await expect(site.getByText(/has to allow it first/)).not.toContainText(siteId);
   await site.getByRole("button", { name: "Set up Google Calendar" }).click();
   await expect(page.locator("flamingo-access-modal")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
@@ -358,7 +366,7 @@ test("templates/workspace-calendar: explains setup and renders a read-only agend
   await expect(site.locator("#week li")).toHaveCount(7);
   await expect(site.getByRole("button", { name: "Connect Google Calendar" })).toBeHidden();
   await page.route("**/apis", route => route.fulfill({ json: { apis: [
-    { id: "agenda", auth: "oauth2", tokens: "viewer", connected: true, hosts: ["calendarmcp.googleapis.com"] },
+    { id: "agenda", auth: "oauth2", tokens: "viewer", connected: true, grantState: "ready", hosts: ["calendarmcp.googleapis.com"] },
   ] } }));
   // Until then the week is a sample, and says so.
   await expect(site.getByText("Sample", { exact: true })).toBeVisible();

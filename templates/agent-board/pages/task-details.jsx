@@ -1,25 +1,4 @@
-import { useState } from "react";
-import {
-  Badge,
-  Button,
-  Empty,
-  Field,
-  FieldLabel,
-  Markdown,
-  op,
-  RelativeTime,
-  Row,
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  Stack,
-  Textarea,
-  useAction,
-  useLive,
-  useSite,
-  useViewer,
-} from "flamingo/react";
+import { Badge, Comment, CommentForm, Empty, Markdown, op, Row, Sheet, SheetContent, SheetHeader, SheetTitle, Stack, useLive, useSite } from "flamingo/react";
 import Bot from "flamingo/icons/bot";
 import { channelOf, columnOf, useLease } from "./tasks.js";
 
@@ -81,14 +60,10 @@ function Details({ task, tasks }) {
 
 function Replies({ task }) {
   const { db } = useSite();
-  const viewer = useViewer();
   const path = `${task.path}/replies`;
   const replies = useLive(path, { limit: 200 });
-  const [text, setText] = useState("");
-  const send = useAction(async () => {
-    await db.collection(path).create({ kind: "comment", body: text, author: viewer?.name ?? "Someone", at: op.serverTimestamp() });
-    setText("");
-  });
+  // Flamingo itself writes down who that is, so nobody can answer in another's name.
+  const send = (body) => db.collection(path).create({ kind: "comment", body, author: { $actor: "caller" }, at: op.serverTimestamp() });
   const inOrder = replies.records.toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
   return (
@@ -97,33 +72,11 @@ function Replies({ task }) {
         <h2>Replies</h2>
         {!replies.loading && inOrder.length === 0 && <Empty>No one has said anything yet</Empty>}
         {inOrder.map(({ id, data, createdAt }) => (
-          <article key={id} className="reply">
-            <Row gap="xs">
-              <strong>{nameOf(data.author)}</strong>
-              {data.kind && data.kind !== "comment" && <Badge variant="secondary">{data.kind}</Badge>}
-              <span className="muted">
-                <RelativeTime at={createdAt} />
-              </span>
-            </Row>
-            <Markdown>{data.body}</Markdown>
-          </article>
+          <Comment key={id} by={authorOf(data)} at={createdAt} note={data.kind && data.kind !== "comment" && <Badge variant="secondary">{data.kind}</Badge>}>
+            {data.body}
+          </Comment>
         ))}
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            send.run();
-          }}
-        >
-          <Stack gap="sm">
-            <Field>
-              <FieldLabel>Reply</FieldLabel>
-              <Textarea rows={2} placeholder="An answer, or something the agent should know" value={text} onChange={(event) => setText(event.target.value)} />
-            </Field>
-            <Row>
-              <Button variant="outline" disabled={!text.trim() || send.pending}>Send</Button>
-            </Row>
-          </Stack>
-        </form>
+        <CommentForm aria-label="Reply" placeholder="An answer, or something the agent should know" send="Send" onSend={send} />
       </Stack>
     </section>
   );
@@ -133,4 +86,4 @@ function Replies({ task }) {
 const pathOf = (reference) => reference?.path ?? reference?.$ref ?? reference;
 
 /** Who wrote a reply. An agent's may have what Flamingo vouches for, from `{ "$identity": true }`: that has an ID and no name. */
-const nameOf = (author) => (typeof author === "string" ? author : (author?.agentId ?? author?.actorId ?? "Someone"));
+const authorOf = ({ author }) => author?.agentId ?? author?.actorId ?? author;

@@ -31,7 +31,7 @@ export function Repository() {
   });
   const [filing, setFiling] = useState(false);
   if (error) return <Problem error={error} />;
-  if (!data) return <><h1>{name}</h1><p className="muted">Loading…</p></>;
+  if (!data) return <><h1>{name}</h1><p className="fl-muted">Loading…</p></>;
 
   return (
     <>
@@ -58,8 +58,8 @@ function Header({ repo, onNewIssue }) {
         <h1>
           <a href={repo.html_url}>{repo.full_name}</a>
         </h1>
-        <p className="muted">{repo.description}</p>
-        <Row className="muted">
+        <p className="fl-muted">{repo.description}</p>
+        <Row className="fl-muted">
           <span>
             <Star /> {repo.stargazers_count}
           </span>
@@ -101,7 +101,7 @@ function Commits({ commits }) {
           </Row>
         </article>
       ))}
-      {commits.length === 0 && <p className="muted">No commits</p>}
+      {commits.length === 0 && <p className="fl-muted">No commits</p>}
     </Card>
   );
 }

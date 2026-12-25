@@ -101,7 +101,7 @@ it("stays small", () => {
   const { preload } = manifest.production;
   const react = preload.filter((file) => file.startsWith("react"));
   expect(kilobytes(react)).toBeLessThan(72);
-  expect(kilobytes(preload)).toBeLessThan(250);
+  expect(kilobytes(preload)).toBeLessThan(260);
 
   const later = (name: string) => {
     const loaded = preload.flatMap((file) => importsOf(file)).find(({ specifier }) => specifier.startsWith(`./${name}-`));

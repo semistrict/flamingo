@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Button, Input, Row, toast, useAction } from "flamingo/react";
+import { Button, Row, toast, useAction } from "flamingo/react";
+import { UserPicker } from "flamingo/combobox";
 import { Editor } from "flamingo/editor";
 import Trash from "flamingo/icons/trash-2";
 import X from "flamingo/icons/x";
@@ -19,7 +20,6 @@ export function IssueDetails({ issue, onClose }) {
   });
   const titleField = inputProps(useDraft(title ?? "", (text) => (text.trim() ? edit("title")(text.trim()) : true)));
   const descriptionField = useDraft(description ?? "", edit("description"));
-  const assigneeField = inputProps(useDraft(assignee ?? "", (text) => edit("assignee")(text.trim())));
 
   return (
     <aside className="details" aria-label="Issue details">
@@ -49,7 +49,7 @@ export function IssueDetails({ issue, onClose }) {
           <span>Priority</span>
           <IssueSelect field="priority" value={priority ?? 0} onChange={edit("priority")} />
           <span>Assignee</span>
-          <Input {...assigneeField} size="sm" aria-label="Assignee" placeholder="Unassigned" />
+          <UserPicker size="sm" aria-label="Assignee" placeholder="Unassigned" value={assignee} onValueChange={edit("assignee")} />
           <span>Project</span>
           <IssueSelect field="projectId" value={projectId ?? ""} onChange={edit("projectId")} />
           <span>Cycle</span>

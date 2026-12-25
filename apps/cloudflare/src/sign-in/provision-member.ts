@@ -20,9 +20,9 @@ export function clearProvisionedMembers(): void {
 }
 
 /** Whether it worked: no reason to turn anyone away, and an object on the code before a deploy cannot. */
-async function listInOrg(env: Env, { orgId, principalId, roles }: ProvisionedMember): Promise<boolean> {
+async function listInOrg(env: Env, { orgId, principalId, roles }: ProvisionedMember, name: string | null): Promise<boolean> {
   try {
-    await env.ORG_DO.getByName(doNames.org(orgId)).recordMember({ userId: principalId, roles });
+    await env.ORG_DO.getByName(doNames.org(orgId)).recordMember({ userId: principalId, roles, name });
     return true;
   } catch {
     return false;
@@ -57,7 +57,7 @@ export async function provisionMember(
   // Provisioning again is always safe, so an unreadable record is as good as none. An object still on
   // the code before a deploy, for one, has no such method.
   if (!(await stub.holdsIdentityFacts(facts).catch(() => false))) {
-    const [complete, inOrgList] = await Promise.all([provisionRest(), listed ? listInOrg(env, member) : true]);
+    const [complete, inOrgList] = await Promise.all([provisionRest(), listed ? listInOrg(env, member, typeof stated.name === "string" ? stated.name : null) : true]);
     await stub.upsertMember({ ...member, ...(complete && inOrgList ? { identityFacts: facts } : {}) });
   }
   if (knownFacts.size >= MAX_KNOWN_MEMBERS) knownFacts.clear();

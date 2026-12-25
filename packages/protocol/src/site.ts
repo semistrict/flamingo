@@ -296,6 +296,7 @@ export type SiteDatabaseRpcApi = Pick<
   | "delete"
   | "query"
   | "batch"
+  | "people"
   | "createAssetIntent"
   | "readAssetText"
   | "editAsset"

@@ -688,6 +688,22 @@ describe("rules evaluation", () => {
     );
   });
 
+  it("proves a list rule about a person from the query's filter on that person", () => {
+    const rules = rulesFor(`match /tasks/{taskId} { allow list: if resource.data.assignee['$user'] == request.auth.uid; }`);
+    const alice = member("usr_alice");
+    const list = (assignee: unknown) => () =>
+      rules.assertQueryAllowed({ auth: alice, scope: "tasks", collectionPath: "tasks", documents: [], query: { where: { assignee } } });
+    expect(list({ $user: "usr_alice" })).not.toThrow();
+    expect(list({ $eq: { $user: "usr_alice", name: "Alice" } })).not.toThrow();
+    expect(list({ $user: "usr_bob" })).toThrow("denied by rules");
+    expect(list({ $ne: { $user: "usr_bob" } })).toThrow("denied by rules");
+    // Of the person, only who they are is known: a rule about their name has no proof.
+    const named = rulesFor(`match /tasks/{taskId} { allow list: if !('name' in resource.data.assignee); }`);
+    expect(() =>
+      named.assertQueryAllowed({ auth: alice, scope: "tasks", collectionPath: "tasks", documents: [], query: { where: { assignee: { $user: "usr_alice" } } } }),
+    ).toThrow("denied by rules");
+  });
+
   it("requires static proof for wildcard-dependent rules instead of admitting unconstrained empty queries", () => {
     // Listing by document ID wildcard requires constraining `id` to the caller's uid.
     const own = rulesFor(`match /profiles/{uid} { allow list: if uid == request.auth.uid; }`);

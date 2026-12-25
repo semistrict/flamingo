@@ -3,7 +3,7 @@ import Kanban from "flamingo/icons/square-kanban";
 import List from "flamingo/icons/list";
 import Plus from "flamingo/icons/plus";
 import { Dot, Mark } from "./issue-marks.jsx";
-import { statusOf, VIEWS } from "./issues.js";
+import { assigneeName, statusOf, VIEWS } from "./issues.js";
 import { useWorkspace } from "./workspace.jsx";
 
 /** ⌘K: every command, view, project and issue, to find by typing and run with Enter. */
@@ -42,9 +42,10 @@ export function CommandPalette({ open, onOpenChange, display, onDisplay, onScope
         </CommandGroup>
         <CommandGroup heading="Issues">
           {issues.records.map((issue) => {
-            const { identifier, title, assignee } = issue.data;
+            const { identifier, title } = issue.data;
+            const assignee = assigneeName(issue);
             return (
-              <CommandItem key={issue.id} value={issue.id} keywords={[identifier, title, assignee ?? ""]} onSelect={does(() => onIssue(identifier))}>
+              <CommandItem key={issue.id} value={issue.id} keywords={[identifier, title, assignee]} onSelect={does(() => onIssue(identifier))}>
                 <Mark of={statusOf(issue)} />
                 <span className="issue-id">{identifier}</span>
                 <span className="issue-title">{title}</span>

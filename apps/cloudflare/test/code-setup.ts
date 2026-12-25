@@ -11,7 +11,8 @@ export async function setup(label: string, names: { owner: string; member: strin
   const memberId = createId("user");
   const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
   await orgStub.initOrg({ orgId, name: `Org ${label}`, opsLimit: 100_000 });
-  for (const principalId of [ownerId, memberId]) {
+  for (const [principalId, name] of [[ownerId, names.owner], [memberId, names.member]] as const) {
+    await orgStub.recordMember({ userId: principalId, roles: ["member"], name });
     await env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
       orgId,
       principalId,

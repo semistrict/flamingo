@@ -1,5 +1,6 @@
 import { FlamingoError } from "./errors.ts";
 import { MAX_IN_ITEMS, MAX_OR_BRANCHES } from "./limits.ts";
+import { isValueMarker } from "./references.ts";
 import type { FilterOperator } from "./types.ts";
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -51,7 +52,7 @@ export function queryWhereIssue(where: unknown, depth = 0): string | undefined {
       }
     } else if (field.startsWith("$")) {
       return `Unsupported query operator '${field}'`;
-    } else if (isObject(condition) && Object.keys(condition).some((key) => key.startsWith("$"))) {
+    } else if (isObject(condition) && !isValueMarker(condition) && Object.keys(condition).some((key) => key.startsWith("$"))) {
       for (const [op, value] of Object.entries(condition)) {
         const issue = operatorIssue(op as keyof FilterOperator, value);
         if (issue) return `${field}: ${issue}`;

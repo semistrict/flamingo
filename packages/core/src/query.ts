@@ -1,10 +1,13 @@
 import {
   getFieldValue,
+  isFilterOperators,
   normalizeComparable,
+  referenceTarget,
   validateQueryWhere,
   type LiveQueryEventType,
   type QueryWhere,
   type RecordEnvelope,
+  type ReferenceKind,
 } from "@flamingo/protocol";
 import { RulesTimestamp } from "./rules/values.ts";
 export { getDataFieldValue, getFieldValue, isSystemQueryField, normalizeComparable, sortRecords } from "@flamingo/protocol";
@@ -56,15 +59,13 @@ export function computeQueryHash(
   return `${prefix}:${canonicalizeValue(where ?? {}, false)}`;
 }
 
-type ComparableMarkerKind = "$ts" | "$ref" | "$siteRef" | null;
+type ComparableMarkerKind = "$ts" | ReferenceKind | null;
 
 function markerKind(v: unknown): ComparableMarkerKind {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
   const obj = v as Record<string, unknown>;
   if (typeof obj.$ts === "string" && obj.$ts.length > 0 && Object.keys(obj).length === 1) return "$ts";
-  if (typeof obj.$ref === "string" && obj.$ref.length > 0) return "$ref";
-  if (typeof obj.$siteRef === "string" && obj.$siteRef.length > 0) return "$siteRef";
-  return null;
+  return referenceTarget(v)?.kind ?? null;
 }
 
 function deepEquals(a: unknown, b: unknown): boolean {
@@ -79,12 +80,7 @@ function deepEquals(a: unknown, b: unknown): boolean {
     if (ta !== null && tb !== null) return ta.epochNanos === tb.epochNanos;
     return ta === null && tb === null && sa === sb;
   }
-  if (ka === "$ref") {
-    return (a as { $ref: string }).$ref === (b as { $ref: string }).$ref;
-  }
-  if (ka === "$siteRef") {
-    return (a as { $siteRef: string }).$siteRef === (b as { $siteRef: string }).$siteRef;
-  }
+  if (ka !== null) return referenceTarget(a)!.target === referenceTarget(b)!.target;
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
     return false;
@@ -119,14 +115,8 @@ function inRange(op: "$gt" | "$gte" | "$lt" | "$lte", actual: unknown, bound: un
   }
 }
 
-function isOperatorObject(v: unknown): v is Record<string, unknown> {
-  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
-  const keys = Object.keys(v as Record<string, unknown>);
-  return keys.length > 0 && keys.every((k) => k.startsWith("$"));
-}
-
 function matchesCondition(actual: unknown, condition: unknown): boolean {
-  if (!isOperatorObject(condition)) {
+  if (!isFilterOperators(condition)) {
     return deepEquals(actual, condition);
   }
   for (const [op, expected] of Object.entries(condition)) {

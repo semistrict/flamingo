@@ -26,6 +26,25 @@ export interface SiteRefMarker {
   linkedAt?: string;
 }
 
+/**
+ * A person of the organization, as a value: an assignee, an author, a reviewer.
+ * Write `{ $user: "usr_..." }`, or `{ $user: "caller" }` for whoever makes the write. DatabaseDO
+ * checks that the person belongs to the organization and adds their `name`. Who has left since stays
+ * in the records that name them.
+ */
+export interface UserMarker {
+  $user: string;
+  /** Their name when they were written there. Added by Flamingo. */
+  name?: string;
+}
+
+/** Someone in the organization, as pages may know them. */
+export interface Person {
+  /** Their user ID (`usr_...`), as in `{ $user: id }`, `ownerId` and `request.auth.uid`. */
+  id: string;
+  name: string;
+}
+
 /** Write-only sentinel instructing DatabaseDO to mint a cryptographically sealed+signed IdentityValue. */
 interface IdentityWriteOp {
   $identity: true;

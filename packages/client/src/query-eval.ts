@@ -1,6 +1,7 @@
 import {
   DEFAULT_LIVE_QUERY_LIMIT,
   getFieldValue,
+  isFilterOperators,
   normalizeComparable,
   validateKnownFields,
   validateLiveQueryLimit,
@@ -145,14 +146,8 @@ function compareValues(a: unknown, b: unknown): number {
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
-function isOperatorObject(v: unknown): v is Record<string, unknown> {
-  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
-  const keys = Object.keys(v as Record<string, unknown>);
-  return keys.length > 0 && keys.every((k) => k.startsWith("$"));
-}
-
 function matchesCondition(actual: unknown, condition: unknown): boolean {
-  if (!isOperatorObject(condition)) {
+  if (!isFilterOperators(condition)) {
     return deepEquals(actual, condition);
   }
   for (const [op, expected] of Object.entries(condition)) {

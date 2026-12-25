@@ -2,6 +2,7 @@ import {
   FlamingoError,
   MAX_QUERY_SCAN_BYTES,
   MAX_QUERY_SCAN_DOCUMENTS,
+  isFilterOperators,
   matchPathTemplate,
   normalizePath,
   validateQueryWhere,
@@ -21,7 +22,7 @@ import type { QuerySpan } from "./rules/engine.ts";
  * missed would escape the `allow list` check).
  */
 
-/** Index keys keep this many leading characters of a string (and of `$ref` / `$dbRef` targets). */
+/** Index keys keep this many leading characters of a string (and of a reference's target). */
 export const MAX_INDEXED_STRING_LENGTH = 512;
 /** Bump when index entries change shape: databases with older entries rebuild them before using them. */
 export const INDEX_FORMAT_VERSION = 4;
@@ -203,13 +204,7 @@ export function conjunctiveConditions(where: QueryWhere | undefined): Array<[fie
 /** Scalar equalities every match of `where` satisfies: `field: value` and `field: { $eq: value }`. */
 export function conjunctiveEqualities(where: QueryWhere | undefined): QueryEquality[] {
   return conjunctiveConditions(where).flatMap(([field, condition]) => {
-    const isOperators =
-      condition !== null &&
-      typeof condition === "object" &&
-      !Array.isArray(condition) &&
-      Object.keys(condition).length > 0 &&
-      Object.keys(condition).every((op) => op.startsWith("$"));
-    const value = asIndexScalar(isOperators ? (condition as { $eq?: unknown }).$eq : condition);
+    const value = asIndexScalar(isFilterOperators(condition) ? condition.$eq : condition);
     return value === null ? [] : [{ field, value }];
   });
 }

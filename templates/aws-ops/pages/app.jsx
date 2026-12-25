@@ -1,6 +1,21 @@
 // The page shows the last snapshot, which the AWS_OPS binding took: it never talks to AWS itself, and
 // there is no key to find in it. Every open page changes when anyone syncs.
-import { Badge, Button, Page, Row, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Stack } from "flamingo/react";
+import {
+  Alert,
+  Badge,
+  Button,
+  Page,
+  PageAction,
+  PageDescription,
+  PageHeader,
+  PageTitle,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Stack,
+} from "flamingo/react";
 import { Charts } from "./charts.jsx";
 import { Inventory } from "./inventory.jsx";
 import { Setup } from "./setup.jsx";
@@ -19,19 +34,16 @@ export default function App() {
     <Page>
       <title>AWS Ops</title>
       <Stack gap="lg">
-        <Row between>
-          <div>
-            <Row gap="sm">
-              <h1>Keyless AWS Ops</h1>
-              <Badge variant={connected ? "success" : "warning"}>{connected ? "OIDC Connected" : "Sample Snapshot"}</Badge>
-            </Row>
-            <p className="muted">
-              {snapshot?.lastSyncedAt
-                ? `${snapshot.accountLabel} · Updated ${new Date(snapshot.lastSyncedAt).toLocaleString()} (${snapshot.lastSyncedBy})`
-                : "Connect a keyless AWS IAM Role (OIDC) to sync live snapshots."}
-            </p>
-          </div>
-          <Row gap="sm">
+        <PageHeader>
+          <PageTitle>
+            Keyless AWS Ops <Badge variant={connected ? "success" : "warning"}>{connected ? "OIDC Connected" : "Sample Snapshot"}</Badge>
+          </PageTitle>
+          <PageDescription>
+            {snapshot?.lastSyncedAt
+              ? `${snapshot.accountLabel} · Updated ${new Date(snapshot.lastSyncedAt).toLocaleString()} (${snapshot.lastSyncedBy})`
+              : "Connect a keyless AWS IAM Role (OIDC) to sync live snapshots."}
+          </PageDescription>
+          <PageAction>
             <Select value={region} onValueChange={aws.setRegion}>
               <SelectTrigger size="sm" aria-label="AWS region">
                 <SelectValue />
@@ -47,14 +59,14 @@ export default function App() {
             <Button size="sm" disabled={!aws.canSync || aws.sync.pending} onClick={() => aws.sync.run()}>
               {aws.sync.pending ? "Syncing…" : "Sync from AWS"}
             </Button>
-          </Row>
-        </Row>
+          </PageAction>
+        </PageHeader>
 
-        {!connected && <Setup aws={aws} />}
+        <Setup aws={aws} />
         {snapshot?.lastError && (
-          <div className="warning" role="status">
+          <Alert variant="warning" role="status">
             Partial sync notes: {snapshot.lastError}
-          </div>
+          </Alert>
         )}
         <Summary snapshot={snapshot} />
         <Charts />

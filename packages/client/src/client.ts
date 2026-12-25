@@ -5,6 +5,7 @@ import {
   type SiteRpcApi,
   type EditRecordAssetResult,
   type IdentityValue,
+  type Person,
   type QueryResponse,
   type ReadRecordAssetResult,
 } from "@flamingo/protocol";
@@ -36,6 +37,7 @@ import {
 } from "./client/subscriptions.ts";
 import {
   siteRef,
+  userRef,
   op,
   ref,
   ts,
@@ -218,6 +220,14 @@ export class FlamingoClient {
     return runBatch(this.transport, this.ledger, operations, options);
   }
 
+  /**
+   * The people of the organization who have signed in to Flamingo, by name: whom a record can point
+   * at with `userRef(person)`. Guests cannot ask.
+   */
+  async people(): Promise<Person[]> {
+    return this.transport.withDatabase((db) => db.people());
+  }
+
   async verifyIdentity(identity: IdentityValue, expected?: { path?: string; field?: string }) {
     return this.transport.withDatabase((db) => db.verifyIdentity(identity, expected));
   }
@@ -247,6 +257,7 @@ export function createClient(config: FlamingoClientConfig): FlamingoClient {
   return new FlamingoClient(config);
 }
 
-export { Asset, AssetUpload, siteRef, op, ref, ts };
+export type { Person, PresenceAgentInfo, UserMarker } from "@flamingo/protocol";
+export { Asset, AssetUpload, siteRef, op, ref, ts, userRef };
 export type { SiteRpcApi, QueryOptions, StandardSchemaLike, SubscribeCallbacks, SubscribeOptions, SubscribeOverflowInfo };
 export { createId, FlamingoError, isFlamingoError, toFlamingoError } from "@flamingo/protocol";

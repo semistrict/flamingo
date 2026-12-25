@@ -5,7 +5,7 @@ export function Checklist() {
   const done = records.filter(({ data }) => data.done).length;
   return (
     <>
-      <p className="muted">
+      <p className="fl-muted">
         <Badge variant={records.length > 0 && done === records.length ? "success" : "secondary"}>
           {done} / {records.length}
         </Badge>{" "}

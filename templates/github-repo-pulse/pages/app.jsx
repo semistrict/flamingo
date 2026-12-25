@@ -1,4 +1,4 @@
-import { Badge, Button, Card, CardAction, CardDescription, CardHeader, CardTitle, Page, Row, Stack } from "flamingo/react";
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ConnectApi, Page, PageAction, PageDescription, PageHeader, PageTitle, Stack } from "flamingo/react";
 import RefreshCw from "flamingo/icons/refresh-cw";
 import { Activity } from "./activity.jsx";
 import { Charts } from "./charts.jsx";
@@ -9,50 +9,37 @@ import "./app.css";
 
 export default function App() {
   const pulse = usePulse();
-  const { connected, connect, name, activity } = pulse;
+  const { github, connected, name, activity } = pulse;
 
   return (
     <Page>
       <title>GitHub Repo Pulse</title>
       <Stack gap="lg">
-        <Row between>
-          <div>
-            <Row gap="sm">
-              <h1>GitHub Repo Pulse</h1>
-              <Status pulse={pulse} />
-            </Row>
-            <p className="muted">{describe(pulse)}</p>
-          </div>
-          <Row gap="sm">
-            {connected && <RepositoryPicker pulse={pulse} />}
-            {/* The activity is GitHub's: Flamingo cannot tell when it changes. A site's own records, with useLive(), need no such button. */}
-            {connected && (
+        <PageHeader>
+          <PageTitle>
+            GitHub Repo Pulse <Status pulse={pulse} />
+          </PageTitle>
+          <PageDescription>{describe(pulse)}</PageDescription>
+          {connected && (
+            <PageAction>
+              <RepositoryPicker pulse={pulse} />
+              {/* The activity is GitHub's: Flamingo cannot tell when it changes. A site's own records, with useLive(), need no such button. */}
               <Button variant="outline" disabled={activity.loading} onClick={activity.reload}>
                 <RefreshCw />
                 Reload from GitHub
               </Button>
-            )}
-          </Row>
-        </Row>
+            </PageAction>
+          )}
+        </PageHeader>
 
-        {!connected && (
-          <Card>
-            <CardHeader>
-              <CardTitle>See your own repositories</CardTitle>
-              <CardDescription>This repository is made up. Sign in to GitHub to look at any that you can read. Flamingo keeps your token: this page never sees it.</CardDescription>
-              <CardAction>
-                <Button disabled={connect.pending} onClick={() => connect.run()}>
-                  Connect GitHub
-                </Button>
-              </CardAction>
-            </CardHeader>
-          </Card>
-        )}
+        <ConnectApi api={github} name="GitHub" title="See your own repositories">
+          This repository is made up. Sign in to GitHub to look at any that you can read. Flamingo keeps your token: this page never sees it.
+        </ConnectApi>
         {activity.error && (
-          <div className="problem" role="alert">
-            <strong>GitHub did not answer for {name}</strong>
-            <p>{activity.error.message}</p>
-          </div>
+          <Alert variant="destructive">
+            <AlertTitle>GitHub did not answer for {name}</AlertTitle>
+            <AlertDescription>{activity.error.message}</AlertDescription>
+          </Alert>
         )}
         <Summary pulse={pulse} />
         <Charts weeks={pulse.weeks} issues={activity.error ? [] : activity.data?.issues} />

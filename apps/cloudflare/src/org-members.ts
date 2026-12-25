@@ -1,4 +1,4 @@
-import { doNames, type AuthContext, type OrgMember, type OrgMemberList } from "@flamingo/protocol";
+import { doNames, type AuthContext, type OrgMember, type OrgMemberList, type Person } from "@flamingo/protocol";
 import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "./bouncer.ts";
 import type { Env } from "./env.ts";
 import { getSignInProvider } from "./sign-in/index.ts";
@@ -44,6 +44,21 @@ export async function listOrgMembers(
 export async function describeOrgMembers(env: Env, origin: string, auth: AuthContext): Promise<OrgMemberList> {
   const { source, members } = await listOrgMembers(env, origin, auth.orgId, await viewerFromAuth(env, auth));
   return { count: members.length, source, members: members.map(({ userSub: _, ...member }) => member) };
+}
+
+/**
+ * The people a page or agent may name, as `auth` sees them: those who have signed in to Flamingo, and,
+ * where the sign-in provider lists members, still are one.
+ */
+export async function listPeople(env: Env, origin: string | undefined, auth: AuthContext): Promise<Person[]> {
+  const [people, viewer] = await Promise.all([
+    env.ORG_DO.getByName(doNames.org(auth.orgId)).people(),
+    origin === undefined ? null : viewerFromAuth(env, auth),
+  ]);
+  const directory = viewer && origin !== undefined ? await listDirectory(env, origin, viewer) : [];
+  if (directory.length === 0) return people;
+  const active = new Set(directory.filter(({ status }) => status === "active").map(({ userId }) => userId));
+  return people.filter(({ id }) => active.has(id) || id === auth.uid);
 }
 
 async function viewerFromAuth(env: Env, auth: AuthContext): Promise<MemberListViewer | null> {

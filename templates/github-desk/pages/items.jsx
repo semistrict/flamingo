@@ -19,7 +19,7 @@ export function ItemList({ Icon, title, items, total, repo }) {
         {items.map((item) => (
           <Item key={item.html_url} item={item} repo={repo} />
         ))}
-        {items.length === 0 && <p className="muted">Nothing here</p>}
+        {items.length === 0 && <p className="fl-muted">Nothing here</p>}
       </Card>
     </section>
   );
@@ -37,7 +37,7 @@ function Item({ item, repo }) {
     <article>
       <Row between nowrap>
         <a className="item-title" href={item.html_url}>
-          <Icon className={item.draft ? "muted" : "open"} /> {item.title}
+          <Icon className={item.draft ? "fl-muted" : "open"} /> {item.title}
         </a>
         <Button variant="ghost" size="icon-sm" aria-label={note ? "Edit the note" : "Add a note"} onClick={() => setEditing(true)}><StickyNote /></Button>
       </Row>

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Card, CardAction, CardContent, CardHeader, CardTitle, Empty, Row, Stack, Stat, Tabs, TabsList, TabsTrigger, useLive } from "flamingo/react";
+import { Alert, Button, Card, CardAction, CardContent, CardHeader, CardTitle, Empty, LiveStatus, PageAction, PageHeader, PageTitle, Stack, Stat, Tabs, TabsList, TabsTrigger, useLive } from "flamingo/react";
 import { Chart, Sparkline } from "flamingo/charts";
 import { DataTable } from "flamingo/table";
 import Upload from "flamingo/icons/upload";
@@ -27,16 +27,20 @@ export function Sales() {
   return (
     <Stack gap="lg">
       <title>Sales · Charts</title>
-      <Row between>
-        <h1>Monthly sales</h1>
-        <Button variant="outline" onClick={() => setImporting(true)}>
-          <Upload />
-          Import CSV
-        </Button>
-      </Row>
+      <PageHeader>
+        <PageTitle>
+          Monthly sales <LiveStatus of={sales} />
+        </PageTitle>
+        <PageAction>
+          <Button variant="outline" onClick={() => setImporting(true)}>
+            <Upload />
+            Import CSV
+          </Button>
+        </PageAction>
+      </PageHeader>
       <SalesImport open={importing} onClose={() => setImporting(false)} known={sales.byId} />
 
-      {sales.error && <Empty role="alert">Could not follow the sales: {sales.error.message}</Empty>}
+      {sales.error && <Alert variant="destructive">Could not follow the sales: {sales.error.message}</Alert>}
       {months?.length === 0 && <Empty>No sales yet. Import a CSV file with the columns month, online and retail.</Empty>}
       {months?.length !== 0 && !sales.error && (
         <>

@@ -8,6 +8,7 @@ export * from "./input.ts";
 export * from "./known-fields.ts";
 export * from "./limits.ts";
 export * from "./query-where.ts";
+export * from "./references.ts";
 export * from "./query-order.ts";
 export * from "./paths.ts";
 export * from "./rules-ast.ts";

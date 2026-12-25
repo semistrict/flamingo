@@ -266,6 +266,11 @@ export class EmulatedUserStore {
     });
 
     const orgStub = this.env.ORG_DO.getByName(doNames.org(org.orgId));
+    await (orgStub.recordMember as (input: unknown) => Promise<void>)({
+      userId,
+      roles: orgRoles.length > 0 ? orgRoles : ["member"],
+      name: spec.name,
+    });
     const scopes = scopesForOrgRoles(orgRoles);
     const roleChanged =
       !existing ||

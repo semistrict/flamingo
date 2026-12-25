@@ -1,5 +1,6 @@
 import {
   FilterOperatorSchema,
+  isFilterOperators,
   QueryWhereSchema,
   type AuthContext,
   type LiveQueryServerFrame,
@@ -57,11 +58,8 @@ export function validLiveFilter(where?: QueryWhere): boolean {
         }
       } else if (!field || field.startsWith("$")) {
         return false;
-      } else if (value && typeof value === "object" && !Array.isArray(value)) {
-        const keys = Object.keys(value);
-        if (keys.length && keys.every((key) => key.startsWith("$")) && !liveOperators.safeParse(value).success) {
-          return false;
-        }
+      } else if (isFilterOperators(value) && !liveOperators.safeParse(value).success) {
+        return false;
       }
     }
   }

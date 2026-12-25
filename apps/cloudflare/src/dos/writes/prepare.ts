@@ -23,6 +23,7 @@ import {
   resolveDbRefsForWrite,
   resolveInlineActorMarkers,
 } from "./markers.ts";
+import { resolveUsersForWrite } from "./user-markers.ts";
 import {
   PreparationDrift,
   type DatabaseWritesDependencies,
@@ -159,13 +160,10 @@ export async function prepareRecordWrite(
       }
     }
   }
-  const withDbRefs = await resolveDbRefsForWrite(
-    deps,
-    meta,
-    withActors,
-    nowIso,
-    existing ? existing.data : opts?._copy ? rawData : undefined,
-  );
+  // What the document held before this write, or where it was copied from, is not checked again.
+  const trusted = existing ? existing.data : opts?._copy ? rawData : undefined;
+  const withUsers = await resolveUsersForWrite(deps, meta, hydrated, withActors, trusted);
+  const withDbRefs = await resolveDbRefsForWrite(deps, meta, withUsers, nowIso, trusted);
   const identityResolved = await processIdentityFieldsForWrite(withDbRefs, {
     mintForField: (fieldPath) => deps.mintIdentityForCaller(meta, hydrated, docPath, fieldPath, true),
     verifyExisting: (candidate, fieldPath) => deps.verifyIdentityCandidate(meta, candidate, docPath, fieldPath),

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider } from "../src/router/index.ts";
+import { Sidebar, SidebarMenuButton, SidebarProvider } from "../src/components/sidebar.tsx";
+import { createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider, type AnyRouter } from "../src/router/index.ts";
 
 /** Outside a site's frame, where the address is the browser's own. `site-router.spec.ts` tests it in a site. */
 function makeRouter(start = "Start") {
@@ -18,7 +19,7 @@ function makeRouter(start = "Start") {
   return createRouter({ routeTree: root.addChildren([home, task]) });
 }
 
-const renderRouter = (router = makeRouter()) => act(async () => render(<RouterProvider router={router} />));
+const renderRouter = (router: AnyRouter = makeRouter()) => act(async () => render(<RouterProvider router={router} />));
 
 const follow = (name: string) => act(async () => void fireEvent.click(screen.getByRole("link", { name })));
 
@@ -48,5 +49,24 @@ describe("flamingo/router", () => {
     expect(await screen.findByText("There is no page here")).toBeTruthy();
     await follow("Go to the start");
     expect(await screen.findByRole("heading", { name: "Start" })).toBeTruthy();
+  });
+
+  it("marks where the viewer is in a sidebar of links", async () => {
+    const root = createRootRoute({
+      component: () => (
+        <SidebarProvider>
+          <Sidebar>
+            <SidebarMenuButton render={<Link to="/" />}>Inbox</SidebarMenuButton>
+            <SidebarMenuButton render={<Link to="/tasks/$id" params={{ id: "1" }} />}>Tasks</SidebarMenuButton>
+          </Sidebar>
+        </SidebarProvider>
+      ),
+    });
+    const pages = ["/", "/tasks/$id"].map((path) => createRoute({ getParentRoute: () => root, path }));
+    await renderRouter(createRouter({ routeTree: root.addChildren(pages) }));
+    const current = () => screen.getAllByRole("link").filter((link) => link.getAttribute("aria-current") === "page").map((link) => link.textContent);
+    expect(current()).toEqual(["Inbox"]);
+    await follow("Tasks");
+    expect(current()).toEqual(["Tasks"]);
   });
 });

@@ -1,4 +1,4 @@
-import { Badge, Button, Kbd, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsList, TabsTrigger } from "flamingo/react";
+import { Badge, Button, Kbd, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SidebarTrigger, Tabs, TabsList, TabsTrigger } from "flamingo/react";
 import Kanban from "flamingo/icons/square-kanban";
 import List from "flamingo/icons/list";
 import Plus from "flamingo/icons/plus";
@@ -17,6 +17,7 @@ export function Toolbar({ scope, count, filters, onFilters, display, onDisplay, 
 
   return (
     <header className="toolbar">
+      <SidebarTrigger aria-label="Views, teams and projects" />
       <h1 className="toolbar-title">
         {title} <Badge variant="secondary">{count}</Badge>
       </h1>

@@ -69,6 +69,40 @@ a.fl-badge:hover {
   border-color: color-mix(in oklab, var(--destructive) 34%, transparent);
 }
 
+/* Text that matters less than what it is beside. */
+.fl-muted {
+  color: var(--muted-foreground);
+  font-size: 0.9em;
+}
+
+p.fl-muted {
+  margin: 0;
+}
+
+/* Whether the page is up to date. */
+.fl-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.fl-live-status::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--warning);
+  content: "";
+}
+
+.fl-live-status[data-status="live"]::before { background: var(--success); }
+.fl-live-status[data-status="error"]::before { background: var(--destructive); }
+
 .fl-table-wrap {
   width: 100%;
   overflow-x: auto;

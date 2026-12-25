@@ -26,7 +26,7 @@ export function Inbox() {
   return (
     <>
       <h1>Inbox</h1>
-      <p className="muted">{found.loading ? "Searching GitHub…" : "Live from GitHub through Flamingo · notes are private to this database"}</p>
+      <p className="fl-muted">{found.loading ? "Searching GitHub…" : "Live from GitHub through Flamingo · notes are private to this database"}</p>
       {found.data?.map(({ items = [], total_count: total }, index) => (
         <ItemList key={index} Icon={SECTIONS[index].Icon} title={SECTIONS[index].title(login)} items={items} total={total} />
       ))}

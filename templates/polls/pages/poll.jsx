@@ -1,8 +1,7 @@
-import { Button, Card, CardContent, CardHeader, CardTitle, Row, Stack, useAction, useEnv } from "flamingo/react";
+import { Button, Card, CardContent, CardHeader, CardTitle, Row, Stack, useAction, useEnv, User } from "flamingo/react";
 import CircleCheck from "flamingo/icons/circle-check";
 import Clock from "flamingo/icons/clock";
 import Lock from "flamingo/icons/lock";
-import User from "flamingo/icons/user";
 import Vote from "flamingo/icons/vote";
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -37,13 +36,11 @@ export function Poll({ poll }) {
               />
             ))}
             <Row between>
-              <Row className="muted">
+              <Row className="fl-muted">
                 <span>
                   <Vote /> {poll.ballots} {poll.ballots === 1 ? "vote" : "votes"}
                 </span>
-                <span>
-                  <User /> opened by {poll.openedBy}
-                </span>
+                <User of={poll.openedBy} title="Opened it" />
                 {!poll.open && (
                   <span>
                     <Lock /> closed

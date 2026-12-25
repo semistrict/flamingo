@@ -16,6 +16,8 @@
 @import "./ui-kit/field.css";
 @import "./ui-kit/display.css";
 @import "./ui-kit/elements.css";
+@import "./ui-kit/alert.css";
+@import "./ui-kit/people.css";
 @import "./ui-kit/data-table.css";
 @import "./ui-kit/toggle.css";
 @import "./ui-kit/tabs.css";
@@ -28,6 +30,7 @@
 @import "./ui-kit/scene.css";
 @import "./ui-kit/dialog.css";
 @import "./ui-kit/sheet.css";
+@import "./ui-kit/sidebar.css";
 @import "./ui-kit/command.css";
 @import "./ui-kit/toast.css";
 @import "./ui-kit/code.css";

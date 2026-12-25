@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { Clock, FileEdit, FolderOpen, Link2, Lock } from "lucide-react";
+import { Clock, FileEdit, FolderOpen, Link2, Lock, User } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -195,6 +195,18 @@ export function FieldValueRenderer({
           <Link2 className="size-3 shrink-0" />
           <span>$siteRef · {typeof obj.name === "string" ? obj.name : obj.$siteRef}</span>
         </Link>
+      );
+    }
+    if (typeof obj.$user === "string") {
+      return (
+        <Badge
+          variant="outline"
+          className="gap-1 border-emerald-500/35 bg-emerald-500/10 font-mono text-[11px] text-emerald-800 dark:text-emerald-200"
+          title={`Person: ${obj.$user}`}
+        >
+          <User className="size-3 shrink-0" />
+          <span>$user · {typeof obj.name === "string" ? obj.name : obj.$user}</span>
+        </Badge>
       );
     }
     if (typeof obj.$ref === "string") {

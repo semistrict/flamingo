@@ -39,7 +39,10 @@ export const nextStatus = (issue) => WORKFLOW[(WORKFLOW.indexOf(issue.data.statu
 export const nextPriority = (issue) => PRIORITIES[(PRIORITIES.indexOf(priorityOf(issue)) + 1) % PRIORITIES.length].id;
 
 const ACTIVE = ["todo", "in_progress", "in_review"];
-const isFor = ({ data }, name) => name !== "" && (data.assignee ?? "").toLowerCase() === name.toLowerCase();
+
+/** Who an issue is for, by name. An assignee is a person (`{ $user, name }`), and in the samples only a name. */
+export const assigneeName = ({ data: { assignee } }) => (typeof assignee === "string" ? assignee : (assignee?.name ?? ""));
+const isFor = ({ data: { assignee } }, me) => (assignee?.$user ? assignee.$user === me.uid : Boolean(assignee) && assignee === me.name);
 
 export const VIEWS = [
   { id: "all", label: "All Issues", title: "All Issues", Icon: Layers, has: () => true },
@@ -48,7 +51,7 @@ export const VIEWS = [
   { id: "mine", label: "My Issues", title: "My Issues", Icon: CircleUser, has: (issue, me) => isFor(issue, me) },
 ];
 
-/** Whether `issue` is in `scope`, one of the sidebar's views, projects or cycles. `me` is the viewer's name. */
+/** Whether `issue` is in `scope`, one of the sidebar's views, projects or cycles. `me` is the viewer. */
 export function inScope(issue, { kind, id }, me) {
   if (kind === "project") return issue.data.projectId === id;
   if (kind === "cycle") return issue.data.cycleId === id;
@@ -75,19 +78,14 @@ export const NO_FILTERS = { search: "", priority: null, label: null, sort: "prio
 export function select(issues, { team, scope, me, filters: { search, priority, label, sort } }) {
   const words = search.trim().toLowerCase();
   const isShown = (issue) => {
-    const { teamId, labels = [], identifier, title, description, assignee } = issue.data;
+    const { teamId, labels = [], identifier, title, description } = issue.data;
     return (
       (team === null || teamId === team) &&
       inScope(issue, scope, me) &&
       (priority === null || priorityOf(issue).id === priority) &&
       (label === null || labels.includes(label)) &&
-      [identifier, title, description, assignee].join(" ").toLowerCase().includes(words)
+      [identifier, title, description, assigneeName(issue)].join(" ").toLowerCase().includes(words)
     );
   };
   return issues.filter(isShown).sort(COMPARE[sort]);
-}
-
-export function initials(name) {
-  const words = name?.trim() ? name.trim().split(/\s+/) : ["?"];
-  return words.slice(0, 2).map((word) => word[0].toUpperCase()).join("");
 }

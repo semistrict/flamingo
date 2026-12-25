@@ -101,6 +101,9 @@ describe("templates/issue-tracker: people (the page) and agents work the tracker
       found: expect.arrayContaining(["ENG-101", "ENG-104"]),
     });
     expect((await t.readDoc("issues/iss_eng_105"))!.data).toMatchObject({ status: "in_progress" });
+    // An issue one files is one's own: it points at the person, not only at a name.
+    const filed = await t.run(t.member, `export default async (env) => (await env.TRACKER.issue("ENG-110")).id`);
+    expect((await t.readDoc(`issues/${filed.result}`))!.data).toMatchObject({ assignee: { $user: t.member.uid, name: "Devon Patel" } });
     expect((await t.readDoc("teams/eng"))!.data).toMatchObject({ nextNumber: 111 });
   });
 
@@ -135,12 +138,12 @@ describe("templates/issue-tracker: people (the page) and agents work the tracker
     expect((await failure(page.TRACKER.issue("ENG-103").edit({ priority: 9 }))).message).toContain("priority is 1 (urgent) to 4 (low)");
 
     // Filing: the binding mints the number (pipelined: file, then its id and identifier).
-    const filed = page.TRACKER.team("ENG").file("Page-filed issue", { assignee: "", priority: 0, estimate: null, labels: ["lbl_ui"] });
+    const filed = page.TRACKER.team("ENG").file("Page-filed issue", { assignee: null, priority: 0, estimate: null, labels: ["lbl_ui"] });
     const [id, identifier] = await Promise.all([filed.id, filed.identifier]);
     expect(identifier).toBe("ENG-110");
     expect((await t.readDoc(`issues/${id}`))!.data).toMatchObject({
       title: "Page-filed issue",
-      assignee: "",
+      assignee: null,
       priority: 0,
       number: 110,
       reporter: "Devon Patel",
@@ -175,6 +178,15 @@ describe("templates/issue-tracker: people (the page) and agents work the tracker
       code: "CODE_ERROR",
       message: expect.stringContaining("ENG-102 is assigned to Maya Chen: only they or a lead may close it"),
     });
+
+    // An issue assigned to Devon is Devon's to close, and among Devon's, whether by person or by name.
+    await t.run(t.owner, `export default (env) => env.TRACKER.issue("ENG-102").assign({ $user: ${JSON.stringify(t.member.uid)} })`);
+    const { result: own } = await t.run(t.member, `export default async (env) => Promise.all((await env.TRACKER.mine()).map((issue) => issue.identifier))`);
+    expect([...(own as string[])].sort()).toEqual(["ENG-102", "ENG-105"]);
+    expect(await failure(t.run(t.owner, `export default (env) => env.TRACKER.issue("ENG-102").assign({ $user: "usr_nobody" })`))).toMatchObject({
+      message: expect.stringContaining("No person 'usr_nobody' has signed in to this organization."),
+    });
+    await t.run(t.owner, `export default (env) => env.TRACKER.issue("ENG-102").assign("Maya Chen")`);
 
     // Maya, an owner, leads: she closes anyone's issue, and carries the cycle's open issues over.
     await t.run(t.owner, `export default (env) => env.TRACKER.issue("ENG-104").move("canceled")`);

@@ -1,4 +1,4 @@
-import { FlamingoError, type FlamingoClient, type FlamingoSite, type LiveQueryState, type PresenceRoomState } from "@flamingo/client";
+import { FlamingoError, type FlamingoClient, type FlamingoSite, type LiveQueryState, type Person, type PresenceRoomState, type SiteApiStatus } from "@flamingo/client";
 
 type Listener<T> = (state: T) => void;
 
@@ -158,7 +158,25 @@ export function fakeSite() {
   };
   let location = locationOf("/");
   let env: () => Promise<unknown> = async () => new FakeEnv();
+  let people: () => Promise<Person[]> = async () => [];
+  let api: Partial<SiteApiStatus> | null = null;
+  /** What was asked of the outside API. */
+  const asked: unknown[] = [];
   const site = {
+    apis: {
+      open: (id: string) => ({
+        status: async () => (api?.id === id ? api : null),
+        requestAccess: async (options: unknown) => {
+          asked.push(options);
+          if (api) api = { ...api, grantState: "ready" };
+          return api;
+        },
+        disconnect: async () => {
+          if (api) api = { ...api, grantState: "needs_connect" };
+        },
+        fetch: async (input: string) => new Response(input),
+      }),
+    },
     viewer: { uid: "usr_1", name: "Ada", principalType: "user" },
     get location() {
       return { ...location };
@@ -178,21 +196,33 @@ export function fakeSite() {
     collectionGroup: (name: string) => ({ live: (options: unknown) => queries.live(`group:${name}`, options) }),
     liveTree: (prefix: string, options: unknown) => queries.live(`tree:${prefix}`, options),
     env: () => env(),
+    people: () => people(),
     presence(name: string, options: unknown) {
       const room = new FakeRoom(name, options);
       rooms.push(room);
+      fake.onRoom(room);
       return room;
     },
   };
-  return {
+  const fake = {
     client: { db: db as unknown as FlamingoClient, site: site as unknown as FlamingoSite },
     queries,
     rooms,
+    /** For a site where others are. */
+    onRoom: (_room: FakeRoom): void => {},
     navigations,
+    asked,
+    setApi(next: Partial<SiteApiStatus>) {
+      api = next;
+    },
     setEnv(next: () => Promise<unknown>) {
       env = next;
     },
+    setPeople(next: () => Promise<Person[]>) {
+      people = next;
+    },
   };
+  return fake;
 }
 
 export type FakeSite = ReturnType<typeof fakeSite>;

@@ -1,34 +1,22 @@
-import { useEffect, useState } from "react";
-import { useAction, useEnv, useLive, useSite } from "flamingo/react";
+import { useState } from "react";
+import { useAction, useApi, useEnv, useLive, useLoad } from "flamingo/react";
 
 /** The last snapshot, whether it is of your own accounts, which of them is shown, and what the viewer can do. */
 export function useCloudflare() {
-  const { site } = useSite();
-  const env = useEnv();
+  const { CLOUDFLARE } = useEnv();
+  const api = useApi("cloudflare", { reason: "Sync Cloudflare accounts, zones, Workers, D1, and R2 inventory." });
   const snapshot = useLive("cf_meta").byId.get("latest")?.data;
   const accounts = useLive("cf_accounts").records;
-  const [access, setAccess] = useState({ canSync: false, needsGrant: false });
   const [chosenAccountId, setAccountId] = useState();
   const accountId = chosenAccountId ?? snapshot?.activeAccountId ?? accounts[0]?.data.accountId;
 
-  const check = useAction(async () => {
-    const [apis, status] = await Promise.all([site.apis.list(), env.CLOUDFLARE?.status()]);
-    const cloudflare = apis.find((api) => api.id === "cloudflare");
-    setAccess({ canSync: Boolean(status?.canSync), needsGrant: Boolean(cloudflare?.needsGrant) });
-  });
-  useEffect(() => {
-    check.run();
-  }, [env]);
-
-  const connect = useAction(async () => {
-    await site.apis.open("cloudflare").requestAccess({ reason: "Sync Cloudflare accounts, zones, Workers, D1, and R2 inventory." });
-    await check.run();
-  });
+  // Asked again when the access changes.
+  const status = useLoad(CLOUDFLARE && [api.status?.grantState], () => CLOUDFLARE.status());
 
   const sync = useAction(
     async () => {
-      const result = await env.CLOUDFLARE.sync(accountId);
-      setAccess({ ...access, needsGrant: Boolean(result.needsConnection) });
+      const result = await CLOUDFLARE.sync(accountId);
+      if (result.needsConnection) api.reload();
       if (result.accountId) setAccountId(result.accountId);
       return result;
     },
@@ -37,13 +25,12 @@ export function useCloudflare() {
 
   return {
     snapshot,
-    connected: Boolean(snapshot?.connected) && !access.needsGrant,
-    canSync: access.canSync,
+    api,
+    connected: Boolean(snapshot?.connected) && !api.status?.needsGrant,
+    canSync: Boolean(status.data?.canSync),
     accounts,
     accountId,
     setAccountId,
-    check,
-    connect,
     sync,
   };
 }

@@ -34,7 +34,7 @@ export function NewIssue({ repo, onCreated, onClose }) {
           <Input aria-label="Issue title" placeholder="Issue title" value={title} onChange={(event) => setTitle(event.target.value)} />
           <Editor aria-label="Description" placeholder="Describe it…" value={body} onChange={setBody} />
           <DialogFooter>
-            <span className="muted posted">Posted to GitHub as you</span>
+            <span className="fl-muted posted">Posted to GitHub as you</span>
             <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
             <Button disabled={!title.trim() || create.pending}>Create issue</Button>
           </DialogFooter>

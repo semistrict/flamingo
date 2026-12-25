@@ -15,6 +15,7 @@ import type {
   EditRecordAssetResult,
   IdentityValue,
   OrgDefaultSiteAccess,
+  Person,
   QueryRequest,
   QueryRequestInput,
   QueryResponse,
@@ -175,6 +176,8 @@ export interface SiteRpcApi {
     operations: BatchOperation[],
     opts?: { idempotencyKey?: string; clientMutationId?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }>;
+  /** The organization's people who have signed in to Flamingo, by name: whom a `$user` value can point at. Guests cannot ask. */
+  people(): Promise<Person[]>;
   createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse>;
   readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult>;
   editAsset(input: EditRecordAssetInput): Promise<EditRecordAssetResult>;

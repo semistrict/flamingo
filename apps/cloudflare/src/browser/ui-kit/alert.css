@@ -1,0 +1,79 @@
+/* Something to know that stays on the page. An icon, if there is one, has a column of its own. */
+
+.fl-alert {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--card-foreground);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Only words, with a link or bold text among them: these are a sentence. */
+.fl-alert:not(:has(> :is(.fl-alert-title, .fl-alert-description, .fl-alert-action, svg))) {
+  display: block;
+}
+
+.fl-alert:has(> svg) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.fl-alert > svg {
+  grid-row: 1 / span 2;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+}
+
+.fl-alert > :is(.fl-alert-title, .fl-alert-description) {
+  grid-column: 1;
+}
+
+.fl-alert:has(> svg) > :is(.fl-alert-title, .fl-alert-description) {
+  grid-column: 2;
+}
+
+.fl-alert-title {
+  font-weight: 600;
+}
+
+.fl-alert-description {
+  color: var(--muted-foreground);
+}
+
+.fl-alert-description > p {
+  margin: 0;
+}
+
+.fl-alert-action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  grid-row: 1 / span 2;
+  grid-column: -2;
+  align-self: center;
+}
+
+.fl-alert-success { --fl-alert-color: var(--success); background: var(--success-surface); }
+.fl-alert-warning { --fl-alert-color: var(--warning); background: var(--warning-surface); }
+.fl-alert-info { --fl-alert-color: var(--info); background: var(--info-surface); }
+.fl-alert-destructive { --fl-alert-color: var(--destructive); background: var(--destructive-surface); }
+
+:is(.fl-alert-success, .fl-alert-warning, .fl-alert-info, .fl-alert-destructive) {
+  border-color: color-mix(in oklab, var(--fl-alert-color) 34%, transparent);
+  color: var(--foreground);
+
+  > svg {
+    color: var(--fl-alert-color);
+  }
+
+  > .fl-alert-description {
+    color: color-mix(in oklab, var(--foreground) 82%, transparent);
+  }
+}

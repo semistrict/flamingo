@@ -1,5 +1,3 @@
-h1 { margin: 0; font-size: 1.35rem; font-weight: 650; letter-spacing: -0.02em; }
-.muted { margin: 4px 0 0; font-size: 0.85rem; color: var(--muted-foreground); }
 .numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
 .charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
 @media (max-width: 800px) { .charts { grid-template-columns: minmax(0, 1fr); } }

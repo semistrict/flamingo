@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -7,8 +8,10 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-  Empty,
-  Row,
+  PageAction,
+  PageDescription,
+  PageHeader,
+  PageTitle,
   Skeleton,
   Stack,
   Stat,
@@ -40,18 +43,18 @@ export function Earthquakes() {
   return (
     <Stack gap="lg">
       <title>Earthquakes · Charts</title>
-      <Row between>
-        <div>
-          <h1>Earthquakes this week</h1>
-          <p className="muted">Magnitude 2.5 and more, from the U.S. Geological Survey</p>
-        </div>
+      <PageHeader>
+        <PageTitle>Earthquakes this week</PageTitle>
+        <PageDescription>Magnitude 2.5 and more, from the U.S. Geological Survey</PageDescription>
         {/* The feed is outside Flamingo, which cannot tell when it changes. The site's own records, as in sales.jsx, need no such button. */}
-        <Button variant="outline" disabled={loading} onClick={reload}>
-          <RefreshCw />
-          Reload from USGS
-        </Button>
-      </Row>
-      {error && <Empty role="alert">Could not load the earthquakes: {error.message}</Empty>}
+        <PageAction>
+          <Button variant="outline" disabled={loading} onClick={reload}>
+            <RefreshCw />
+            Reload from USGS
+          </Button>
+        </PageAction>
+      </PageHeader>
+      {error && <Alert variant="destructive">Could not load the earthquakes: {error.message}</Alert>}
       {!error && (
         <>
           <Numbers quakes={data?.quakes} />
@@ -73,7 +76,7 @@ export function Earthquakes() {
               </CardHeader>
               <CardContent>
                 <Chart data={data && byDay(data.quakes)} x="day" y={STRENGTHS.map(({ name }) => name)} stacked height={360} aria-label="Earthquakes by day and magnitude" />
-                {data && <p className="muted">Days by UTC, up to {data.until.toLocaleString()}. The first and the last are not whole.</p>}
+                {data && <p className="fl-muted">Days by UTC, up to {data.until.toLocaleString()}. The first and the last are not whole.</p>}
               </CardContent>
             </Card>
           </div>

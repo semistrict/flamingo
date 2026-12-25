@@ -41,8 +41,8 @@
   gap: 8px;
 }
 
-/* A card that is only a header has no line in it. */
-.fl-card-header:last-child {
+/* A card that is only a header has no line in it, and one without content has only its footer's. */
+.fl-card-header:is(:last-child, :has(+ .fl-card-footer)) {
   border-bottom: 0;
 }
 

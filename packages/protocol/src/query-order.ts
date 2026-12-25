@@ -1,3 +1,4 @@
+import { referenceTarget } from "./references.ts";
 import type { OrderByClause, QueryRequest, RecordEnvelope } from "./types.ts";
 
 const SYSTEM_FIELDS = new Set(["id", "path", "collection", "version", "createdAt", "updatedAt", "ownerId", "sessionId"]);
@@ -28,7 +29,7 @@ export function getDataFieldValue(data: object, fieldPath: string): unknown {
 
 /**
  * The value equality and ordering compare: timestamps as epoch milliseconds (or their text when
- * unparseable), `$ref` / `$siteRef` markers as their target.
+ * unparseable), references (`$ref`, `$siteRef`, `$user`) as their target.
  */
 export function normalizeComparable(v: unknown): unknown {
   if (v !== null && typeof v === "object" && !Array.isArray(v)) {
@@ -37,8 +38,7 @@ export function normalizeComparable(v: unknown): unknown {
       const ms = Date.parse(obj.$ts);
       return Number.isFinite(ms) ? ms : obj.$ts;
     }
-    if (typeof obj.$ref === "string" && obj.$ref.length > 0) return obj.$ref;
-    if (typeof obj.$siteRef === "string" && obj.$siteRef.length > 0) return obj.$siteRef;
+    return referenceTarget(v)?.target ?? v;
   }
   return v;
 }

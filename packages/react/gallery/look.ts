@@ -107,6 +107,10 @@ async function popups(theme: ThemeName, width: number): Promise<void> {
   await settled();
   await shot("combobox");
   await page.keyboard.press("Escape");
+  await frame.getByRole("combobox", { name: "Owner" }).click();
+  await settled();
+  await shot("people");
+  await page.keyboard.press("Escape");
   await frame.getByRole("button", { name: /^Starts/ }).click();
   await settled();
   await shot("calendar");
@@ -258,6 +262,31 @@ async function scenesIn(theme: ThemeName, width: number): Promise<void> {
   await page.close();
 }
 
+/** The page with a sidebar: beside the content, or as a panel where there is no room, which closes behind what one chooses. */
+async function sidebar(theme: ThemeName, width: number): Promise<void> {
+  const { page, frame } = await openPage(theme, { width, height: 800 }, "sidebar", (frame) => frame.getByRole("heading", { name: "Inbox" }).waitFor());
+  const narrow = width < 768;
+  const place = frame.getByRole("link", { name: "Archive" });
+  const report = (problem: string) => void problems.push(`sidebar ${theme} ${width}: ${problem}`);
+  if ((await place.count()) !== (narrow ? 0 : 1)) report("it is not there from the start only where there is room");
+  if (narrow) {
+    await frame.getByRole("button", { name: "Sidebar" }).click();
+    await place.waitFor();
+    await frame.waitForFunction(() => document.querySelector(".fl-dialog:not([data-starting-style])")?.getAnimations().length === 0);
+  }
+  await page.screenshot({ path: join(outdir!, `${theme}-${width}-sidebar.png`) });
+  await place.click();
+  await frame.getByRole("heading", { name: "Archive" }).waitFor().catch(() => report("a click does not go there"));
+  if (narrow) await place.waitFor({ state: "detached" }).catch(() => report("it stays open"));
+  else {
+    await frame.getByRole("button", { name: "Sidebar" }).click();
+    await place.waitFor({ state: "detached" }).catch(() => report("its button does not hide it"));
+  }
+  const overflow = await frame.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  if (overflow > 0) report(`the page is ${overflow} pixels wider than the window`);
+  await page.close();
+}
+
 /** The editor, as people write: with Markdown's own marks, by paste, and with its buttons. */
 async function writing(): Promise<void> {
   const { page, frame } = await open("light", 1200, 900);
@@ -401,6 +430,7 @@ const themes = Object.keys(THEMES) as ThemeName[];
 await scenes();
 for (const theme of themes) await scenesIn(theme, theme.startsWith("custom") ? 390 : 1200);
 await Promise.all([keyboard(), writing(), sorting(), touch(), popups("light", 390), popups("dark", 1200), popups("custom-light", 1200), popups("custom-dark", 390)]);
+await Promise.all([sidebar("light", 1200), sidebar("dark", 700), sidebar("custom-light", 390), sidebar("custom-dark", 1200)]);
 await Promise.all(themes.map((theme) => everything(theme, 390)));
 await Promise.all(themes.map((theme) => everything(theme, 1200)));
 await browser.close();

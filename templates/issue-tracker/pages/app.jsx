@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Button, Empty, Kbd, useShortcuts } from "flamingo/react";
+import { Alert, AlertAction, Button, Empty, Kbd, SidebarInset, SidebarProvider, useShortcuts } from "flamingo/react";
 import { createRootRoute, createRoute, createRouter, RouterProvider, useNavigate, useParams } from "flamingo/router";
 import { CommandPalette } from "./command-palette.jsx";
 import { IssueBoard } from "./issue-board.jsx";
@@ -7,7 +7,7 @@ import { IssueDetails } from "./issue-details.jsx";
 import { IssueList } from "./issue-list.jsx";
 import { nextPriority, nextStatus, NO_FILTERS, select } from "./issues.js";
 import { NewIssue } from "./new-issue.jsx";
-import { Sidebar } from "./sidebar.jsx";
+import { Places } from "./sidebar.jsx";
 import { Toolbar } from "./toolbar.jsx";
 import { useWorkspace, Workspace } from "./workspace.jsx";
 import "./app.css";
@@ -80,17 +80,19 @@ function Tracker() {
 
   const Issues = display === "list" ? IssueList : IssueBoard;
   return (
-    <div className="shell">
-      <Sidebar team={team} onTeam={setTeam} scope={scope} onScope={setScope} onCreate={() => setCreating("todo")} onCommand={() => setCommanding(true)} />
-      <main className="main">
+    <SidebarProvider>
+      <Places team={team} onTeam={setTeam} scope={scope} onScope={setScope} onCreate={() => setCreating("todo")} onCommand={() => setCommanding(true)} />
+      <SidebarInset className="main">
         <Toolbar scope={scope} count={shown.length} filters={filters} onFilters={setFilters} display={display} onDisplay={setDisplay} onCreate={() => setCreating("todo")} searchRef={search} />
         <div className="content">
           <div className="issues">
             {issues.error ? (
-              <Empty className="notice">
-                <p>{issues.error.message}</p>
-                <Button variant="outline" size="sm" onClick={issues.resync}>Retry</Button>
-              </Empty>
+              <Alert variant="destructive" className="notice">
+                {issues.error.message}
+                <AlertAction>
+                  <Button variant="outline" size="sm" onClick={issues.resync}>Retry</Button>
+                </AlertAction>
+              </Alert>
             ) : (
               <Issues issues={shown} selectedKey={selectedKey} onOpen={open} onCreate={setCreating} searching={filters.search !== ""} />
             )}
@@ -100,9 +102,9 @@ function Tracker() {
           </div>
           {opened && <IssueDetails key={opened.id} issue={opened} onClose={close} />}
         </div>
-      </main>
+      </SidebarInset>
       {creating && <NewIssue team={team} status={creating} onCreated={open} onClose={() => setCreating(null)} />}
       <CommandPalette open={commanding} onOpenChange={setCommanding} display={display} onDisplay={toggleDisplay} onScope={setScope} onIssue={open} onCreate={() => setCreating("todo")} />
-    </div>
+    </SidebarProvider>
   );
 }

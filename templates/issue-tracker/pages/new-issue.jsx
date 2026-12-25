@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle, Input, Row, toast, useAction } from "flamingo/react";
+import { UserPicker } from "flamingo/combobox";
 import { Editor } from "flamingo/editor";
 import { IssueSelect } from "./issue-fields.jsx";
 import { LabelPicker } from "./issue-marks.jsx";
@@ -9,7 +10,7 @@ export function NewIssue({ team, status, onCreated, onClose }) {
   const { teams, me, tracker } = useWorkspace();
   const [teamId, setTeamId] = useState(team ?? teams.records[0]?.id ?? null);
   const [title, setTitle] = useState("");
-  const [fields, setFields] = useState({ description: "", status, priority: 2, projectId: "", cycleId: "", assignee: me, labels: [], estimate: null });
+  const [fields, setFields] = useState({ description: "", status, priority: 2, projectId: "", cycleId: "", assignee: { $user: me.uid, name: me.name }, labels: [], estimate: null });
   const set = (field) => (value) => setFields({ ...fields, [field]: value });
 
   const create = useAction(async (event) => {
@@ -39,7 +40,7 @@ export function NewIssue({ team, status, onCreated, onClose }) {
             {["status", "priority", "projectId", "cycleId"].map((field) => (
               <IssueSelect key={field} field={field} value={fields[field]} onChange={set(field)} />
             ))}
-            <Input size="sm" className="new-assignee" aria-label="Assignee" placeholder="Assignee" value={fields.assignee} onChange={(event) => set("assignee")(event.target.value)} />
+            <UserPicker size="sm" className="new-assignee" aria-label="Assignee" placeholder="Unassigned" value={fields.assignee} onValueChange={set("assignee")} />
           </Row>
           <LabelPicker value={fields.labels} onChange={set("labels")} />
           <DialogFooter>

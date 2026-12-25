@@ -1,8 +1,10 @@
+import { Alert, AlertDescription, AlertTitle } from "flamingo/react";
+
 export function Problem({ title = "Something went wrong", error }) {
   return (
-    <div role="alert">
-      <h1>{title}</h1>
-      <p className="muted">{error.message}</p>
-    </div>
+    <Alert variant="destructive">
+      <AlertTitle>{title}</AlertTitle>
+      <AlertDescription>{error.message}</AlertDescription>
+    </Alert>
   );
 }

@@ -43,7 +43,7 @@ import {
 import type { CreateDeviceLoginInput } from "./org-oauth/types.ts";
 import { OrgQuotaStore, QUOTA_TABLES_SQL, type QuotaUsageEvent } from "./org-quota.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
-import { ORG_MEMBERS_TABLE_SQL, OrgMemberStore, type KnownOrgMember } from "./org-members.ts";
+import { ORG_MEMBERS_COLUMN_MIGRATIONS, ORG_MEMBERS_TABLE_SQL, OrgMemberStore, type KnownOrgMember } from "./org-members.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
 import { TEMPLATES } from "@flamingo/templates";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
@@ -64,6 +64,7 @@ import {
   type OrgDefaultSiteAccess,
   type OrgThemeInput,
   type OrgThemeRecord,
+  type Person,
   type PrincipalType,
   type QuotaLease,
   type OrgOverview,
@@ -154,7 +155,10 @@ export class OrgDO extends FlamingoDurableObject {
         this.folders.revokeDeletedTeamSync(teamId);
       },
     });
-    this.members = new OrgMemberStore(ctx.storage.sql);
+    this.members = new OrgMemberStore({
+      sql: ctx.storage.sql,
+      readProfile: (userId) => this.env.USER_DO.getByName(doNames.user(userId)).getUser(),
+    });
     this.slugs = new OrgSlugStore(ctx.storage.sql);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId);
     this.folders = new OrgFoldersStore({
@@ -311,6 +315,7 @@ export class OrgDO extends FlamingoDurableObject {
         `);
         addMissingColumns(this.ctx.storage.sql, [
           ...ORG_META_COLUMN_MIGRATIONS,
+          ...ORG_MEMBERS_COLUMN_MIGRATIONS,
           ...DATABASE_COLUMN_MIGRATIONS,
           ...SITE_COLUMN_MIGRATIONS,
           ...OAUTH_COLUMN_MIGRATIONS,
@@ -340,6 +345,11 @@ export class OrgDO extends FlamingoDurableObject {
   /** People who have signed in as members of this organization. */
   async listKnownMembers(): Promise<KnownOrgMember[]> {
     return this.members.listSync();
+  }
+
+  /** The same people by name, or those of them that `ids` lists. */
+  async people(ids?: readonly string[]): Promise<Person[]> {
+    return this.members.people(ids);
   }
 
   async getWorkloadIdentityIssuer(requestOrigin?: string): Promise<string | null> {

@@ -15,7 +15,7 @@ export function Activity({ repo }) {
         <Pulse /> Activity
       </h2>
       <Card>
-        <p className="muted">{weeks ? `${weeks.reduce((sum, week) => sum + week.total, 0)} commits in the last year` : "GitHub is computing activity…"}</p>
+        <p className="fl-muted">{weeks ? `${weeks.reduce((sum, week) => sum + week.total, 0)} commits in the last year` : "GitHub is computing activity…"}</p>
         <Chart
           data={weeks?.map(({ week, total }) => ({ week: new Date(week * 1000), total }))}
           x="week"

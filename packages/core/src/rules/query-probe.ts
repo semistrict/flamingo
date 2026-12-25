@@ -1,4 +1,4 @@
-import { isSystemQueryField, type QueryWhere } from "@flamingo/protocol";
+import { isFilterOperators, isSystemQueryField, referenceTarget, type QueryWhere } from "@flamingo/protocol";
 import {
   fromJson,
   rulesEquals,
@@ -40,12 +40,6 @@ function isTimestampMarker(value: unknown): value is { $ts: string } {
   return keys.length === 1 && typeof value.$ts === "string";
 }
 
-function isOperatorObject(value: unknown): value is Record<string, unknown> {
-  if (!isPlainObject(value)) return false;
-  const keys = Object.keys(value);
-  return keys.length > 0 && keys.every((k) => k.startsWith("$"));
-}
-
 function isExactEqualityValue(value: unknown): boolean {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
@@ -82,14 +76,20 @@ function intersectFieldValues(a: FieldValues, b: FieldValues): FieldValues | nul
 }
 
 /**
+ * The one reference (`$user`, `$ref`, `$siteRef`) every document matching `condition` holds, as what
+ * is known of that marker: its target, and not what else it carries.
+ */
+function extractReference(condition: unknown): { part: string; values: FieldValues } | null {
+  const reference = referenceTarget(isFilterOperators(condition) ? condition.$eq : condition);
+  return reference && { part: reference.kind, values: dedupeValues([reference.target])! };
+}
+
+/**
  * Extract ONLY exact equality constraints guaranteed to hold on every document matching `condition`.
  * Range, prefix, inequality, existence, and array membership operators return `null` (unconstrained).
  */
 function extractExactCondition(condition: unknown): FieldValues | null {
-  if (isTimestampMarker(condition)) {
-    return dedupeValues([condition]);
-  }
-  if (!isOperatorObject(condition)) {
+  if (!isFilterOperators(condition)) {
     return isExactEqualityValue(condition) ? dedupeValues([condition]) : null;
   }
   let result: FieldValues | null = null;
@@ -159,6 +159,11 @@ function extractBranches(where: QueryWhere | undefined, depth = 0): BranchConstr
     const exact = extractExactCondition(condition);
     if (exact) {
       branches = branches.map((b) => constrainBranch(b, key, exact));
+      continue;
+    }
+    const reference = extractReference(condition);
+    if (reference) {
+      branches = branches.map((b) => constrainBranch(b, `${key}.${reference.part}`, reference.values));
     }
   }
 

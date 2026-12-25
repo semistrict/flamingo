@@ -103,6 +103,7 @@ import {
   useAction,
   useLive,
 } from "../src/index.ts";
+import { Flamingo } from "./flamingo.tsx";
 import { DIAGRAMS, MARKDOWN, SOURCE } from "./samples.ts";
 import { Sorting } from "./sorting.tsx";
 import { Writing } from "./writing.tsx";
@@ -129,6 +130,7 @@ export function App() {
           <a href="/tasks/42">Task 42</a>
         </Row>
         <Numbers />
+        <Flamingo />
         <Charts />
         <Data />
         <Writing />
