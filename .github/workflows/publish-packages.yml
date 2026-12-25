@@ -1,0 +1,83 @@
+name: Publish packages
+
+# Publishes to npm the packages whose version is not there yet: raising the version on main is what
+# releases them (docs/mcp.md). The Deploy workflow calls this one as its last job, so what is
+# published is the commit just tested and deployed, and never two at a time.
+#
+# npm trusts the workflow that calls, so each package's trusted publisher is deploy.yml.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  unpublished:
+    name: Find new versions
+    runs-on: ubuntu-latest
+    outputs:
+      archives: ${{ steps.find.outputs.archives }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # In the order to publish them: `flamingo eject` writes flamingo-react into projects at the
+      # CLI's own version, so it has to be there before the CLI is.
+      - id: find
+        name: Compare versions with npm
+        run: |
+          archives=""
+          while read -r name directory archive; do
+            version=$(jq -r .version "$directory/package.json")
+            status=$(curl -s --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$name/$version")
+            echo "$name@$version: $status"
+            case "$status" in
+              200) ;;
+              404) archives="$archives $directory/$archive" ;;
+              *) echo "::error::npm answered $status for $name@$version"; exit 1 ;;
+            esac
+          done <<'PACKAGES'
+          @semistrict/flamingo-react packages/react dist-package
+          @semistrict/flamingo-client packages/client dist-package
+          @semistrict/flamingo packages/cli dist/flamingo.tgz
+          PACKAGES
+          echo "archives=$archives" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish to npm
+    needs: unpublished
+    if: needs.unpublished.outputs.archives != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          # Its npm is new enough for trusted publishing.
+          node-version: "24"
+          cache: pnpm
+      - uses: ./.github/actions/code-compiler
+      - run: pnpm install --frozen-lockfile
+
+      # The sources' own tests have passed: the deploy waited for them.
+      - run: pnpm --filter @flamingo/react build
+      - run: pnpm --filter @flamingo/client build
+      - run: pnpm --filter @flamingo/client test:package
+      - run: pnpm build:cli
+      - run: pnpm --filter @flamingo/cli test:package
+
+      # npm lists a version some minutes after it was published, and a job run again has the list of
+      # the first time. So a version that npm says it has already is no failure.
+      - name: Publish
+        shell: bash # with pipefail, which the default shell lacks
+        env:
+          ARCHIVES: ${{ needs.unpublished.outputs.archives }}
+        run: |
+          for archive in $ARCHIVES; do
+            if ! pnpm publish "./$archive" --access public --no-git-checks 2>&1 | tee publish.log; then
+              grep -q "cannot publish over the previously published version" publish.log || exit 1
+              echo "$archive is on npm already"
+            fi
+          done

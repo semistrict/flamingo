@@ -50,8 +50,10 @@ jobs:
       - name: Test
         run: pnpm test
 
-      - name: Verify the packaged CLI
+      - name: Verify the packaged client and CLI
         run: |
+          pnpm --filter @flamingo/client build
+          pnpm --filter @flamingo/client test:package
           pnpm build:cli
           pnpm --filter @flamingo/cli test:package
 
