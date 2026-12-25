@@ -40,7 +40,7 @@ export function sandboxCsp(embed = false): string {
   return [
     `sandbox ${SITE_SANDBOX_FLAGS}`,
     "default-src 'none'",
-    // 'self' covers the page's own files, /npm/* libraries and /__flamingo/client.js.
+    // 'self' covers the page's own files, Google Fonts from /fonts/ and Flamingo's from /__flamingo/.
     "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",

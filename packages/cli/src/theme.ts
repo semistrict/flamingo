@@ -115,7 +115,7 @@ export async function loadOrgThemeDir(targetPath: string): Promise<LoadedOrgThem
     const where = issue?.path?.length ? `${issue.path.join(".")}: ` : "";
     throw new FlamingoError("INVALID_QUERY", `Invalid org theme: ${where}${issue?.message ?? parsed.error.message}`, {
       details: { issues: parsed.error.issues },
-      hint: "Check OrgThemeInput fields (appearance, colors, darkColors, lightColors, fonts, radius, stylesheets, customCss, guidelines).",
+      hint: "Check OrgThemeInput fields (appearance, colors, darkColors, lightColors, fonts, radius, customCss, guidelines).",
     });
   }
 

@@ -7,7 +7,6 @@ export type SiteThemeMode = "inherit" | "flamingo" | "none";
 export const MAX_ORG_THEME_CUSTOM_CSS_BYTES = 64 * 1024;
 export const MAX_ORG_THEME_GUIDELINES_CHARS = 4_000;
 export const MAX_ORG_THEME_GOOGLE_FONTS = 6;
-export const MAX_ORG_THEME_STYLESHEETS = 6;
 
 /** CSS variable names injected onto `:root` for every hosted site. */
 export const THEME_COLOR_TOKENS = {
@@ -246,7 +245,7 @@ export const SITE_AUTHORING_HINT =
 
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [
-  "Git-deployed hosted sites automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org stylesheets/customCss, and a base sheet setting page background, text, font, and focus ring.",
+  "Git-deployed hosted sites automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org `customCss`, and a base sheet setting page background, text, font, and focus ring.",
   "Write pages in React as `site/app.jsx`, with no package.json and no build, and use the components of `flamingo/react` (`Page`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Dialog`, `Menu`, `Popover`, `Tooltip`, `Badge`, `Stat`, `Empty`, `Skeleton`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`) instead of native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS. A static HTML page links `/__flamingo/ui.css` and uses its classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-btn`, `.fl-input`, `.fl-badge`, `.fl-table`).",
   SITE_PACKAGES_HINT,
   "Leave `html`, `body`, and outer page wrappers with a transparent/unset background — no page background color and no unnecessary outer card or border wrapping the whole page — so pages blend seamlessly with the org's theme and custom styles (gradients, patterns, textures, light/dark modes).",
@@ -262,19 +261,6 @@ export const SITE_THEME_GUIDE = [
 
 const SAFE_RADIUS_RE = /^(?:0|(?:0?\.[0-9]+|[0-9]+(?:\.[0-9]+)?)(?:px|rem|em|%))$/;
 const GOOGLE_FONT_SPEC_RE = /^[A-Za-z0-9 +:@;,._-]{1,120}$/;
-const NPM_STYLESHEET_PATH_RE =
-  /^\/npm\/(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*@[\w.^~+-]+\/[\w@.+~-][\w@./+~-]*\.css$/i;
-
-const NpmStylesheetPathSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(256)
-  .refine(
-    (v) => NPM_STYLESHEET_PATH_RE.test(v) && !v.includes("..") && !v.includes("//"),
-    "Stylesheet must be a version-pinned /npm/<pkg>@<ver>/<file>.css path (e.g. '/npm/@scope/tokens@1.0.0/tokens.css').",
-  );
-
 const CssColorSchema = z
   .string()
   .trim()
@@ -341,7 +327,6 @@ export const OrgThemeInputSchema = z
       .max(32)
       .refine((v) => SAFE_RADIUS_RE.test(v), "radius must be a CSS length such as '0.625rem', '8px', or '0'.")
       .optional(),
-    stylesheets: z.array(NpmStylesheetPathSchema).max(MAX_ORG_THEME_STYLESHEETS).optional(),
     customCss: CustomCssSchema.optional(),
     guidelines: z.string().trim().max(MAX_ORG_THEME_GUIDELINES_CHARS).optional(),
   })
@@ -370,7 +355,6 @@ export interface ResolvedOrgTheme {
     light: Record<string, string>;
   };
   fontsUrl: string | null;
-  stylesheets: string[];
   guidelines: string | null;
   guide: string;
   uiKit: FlamingoUiKitInfo;
@@ -422,7 +406,6 @@ export function resolveOrgTheme(record: OrgThemeRecord | null): ResolvedOrgTheme
       light: buildVariables(FLAMINGO_DEFAULT_LIGHT_COLORS, config?.colors, config?.lightColors, config),
     },
     fontsUrl: googleFontsUrlForTheme(config),
-    stylesheets: config?.stylesheets ? [...config.stylesheets] : [],
     guidelines: config?.guidelines?.trim() ? config.guidelines.trim() : null,
     guide: SITE_THEME_GUIDE,
     uiKit: FLAMINGO_UI_KIT,
@@ -468,9 +451,9 @@ function buildExplicitColorOverrides(overrides: ThemeColorOverrides | undefined)
 function renderThemeVariablesCss(resolved: ResolvedOrgTheme, theme: OrgThemeInput | null): string {
   const defaultDark = buildVariables(FLAMINGO_DEFAULT_DARK_COLORS, undefined, undefined, null);
   const defaultLight = buildVariables(FLAMINGO_DEFAULT_LIGHT_COLORS, undefined, undefined, null);
-  // Base Flamingo defaults use zero-specificity `:where(...)` selectors so org token stylesheets
-  // (`/npm/.../*.css`) and `customCss` (`:root { --primary: ... }`) always win — even when the
-  // shell sets `data-flamingo-appearance="dark"|"light"` on `<html>`.
+  // Base Flamingo defaults use zero-specificity `:where(...)` selectors so that an org's
+  // `customCss` (`:root { --primary: ... }`) always wins — even when the shell sets
+  // `data-flamingo-appearance="dark"|"light"` on `<html>`.
   let css: string;
   if (resolved.appearance === "light") {
     css = formatRootRule("light", defaultLight, ":where(:root)");
@@ -546,16 +529,9 @@ function safeInlineStyleCss(css: string): string {
   return css.replace(/<\/style/gi, "<\\/style");
 }
 
-function renderThemeStylesheetLinks(theme: OrgThemeInput | null): string[] {
-  const parts: string[] = [];
+function renderThemeFontsLink(theme: OrgThemeInput | null): string {
   const fontsUrl = googleFontsUrlForTheme(theme);
-  if (fontsUrl) {
-    parts.push(`<link rel="stylesheet" href="${fontsUrl}">`);
-  }
-  for (const sheet of theme?.stylesheets ?? []) {
-    parts.push(`<link rel="stylesheet" href="${sheet}">`);
-  }
-  return parts;
+  return fontsUrl ? `<link rel="stylesheet" href="${fontsUrl}">` : "";
 }
 
 /** Render the `<style>` CSS body for a hosted site page. */
@@ -571,19 +547,17 @@ export function renderSiteThemeCss(record: OrgThemeRecord | null, mode: SiteThem
   return css;
 }
 
-/** Render `<link>` (Google Fonts + org `/npm/` token sheets) + `<style id="flamingo-theme">` for `<head>`. */
+/** Render `<link>` (Google Fonts) + `<style id="flamingo-theme">` for `<head>`. */
 export function renderSiteThemeHeadMarkup(record: OrgThemeRecord | null, mode: SiteThemeMode = "inherit"): string {
   if (mode === "none") return "";
   const effectiveRecord = mode === "flamingo" ? null : record;
   const css = renderSiteThemeCss(effectiveRecord, mode);
   if (!css) return "";
-  const parts = renderThemeStylesheetLinks(effectiveRecord?.theme ?? null);
-  parts.push(`<style id="flamingo-theme">${css}</style>`);
-  return parts.join("");
+  return `${renderThemeFontsLink(effectiveRecord?.theme ?? null)}<style id="flamingo-theme">${css}</style>`;
 }
 
 /**
- * Render `:root` CSS variables, Google Fonts, and org `/npm/` token stylesheets for the outer
+ * Render `:root` CSS variables and Google Fonts for the outer
  * Flamingo shell (`/sites/...`) so the top bar and built-in overlays inherit the org's theme
  * without executing arbitrary page `customCss` rules in the authenticated shell.
  */
@@ -595,9 +569,7 @@ export function renderShellThemeHeadMarkup(record: OrgThemeRecord | null, mode: 
   if (Object.keys(safeCustomRootVars).length > 0) {
     css += formatRootRule(null, safeCustomRootVars, ":root");
   }
-  const parts = renderThemeStylesheetLinks(effectiveRecord?.theme ?? null);
-  parts.push(`<style id="flamingo-shell-theme">${css}</style>`);
-  return parts.join("");
+  return `${renderThemeFontsLink(effectiveRecord?.theme ?? null)}<style id="flamingo-shell-theme">${css}</style>`;
 }
 
 /** Background CSS value for the outer shell page (`/sites/...`) to avoid flashes before iframe paint. */

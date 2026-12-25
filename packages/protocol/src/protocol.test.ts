@@ -239,30 +239,25 @@ describe("@flamingo/protocol", () => {
     expect(shellMarkup).not.toContain(".acme-badge");
     expect(renderShellThemeHeadMarkup(custom, "flamingo")).not.toContain("#2563eb");
 
-    // #16595 & #16596: /npm/<pkg>@<ver>/<file>.css token stylesheets and customCss :root vars beat
-    // zero-specificity :where(...) defaults in both site and shell, while rejecting non-/npm/ paths.
-    const tokenSheetTheme = {
+    // #16595 & #16596: customCss :root vars beat the zero-specificity :where(...) defaults in both
+    // site and shell. A theme has no stylesheets besides it, which pages could not load.
+    const tokenTheme = {
       theme: OrgThemeInputSchema.parse({
         appearance: "system",
-        stylesheets: ["/npm/@langchain/macaw@1.2.3/tokens.css"],
         customCss: ":root { --primary: #0ea5e9; }\n.only-in-page { color: red; }",
       }),
       version: 4,
       updatedAt: "2026-12-06T00:00:00.000Z",
       updatedBy: "usr_admin",
     };
-    const tokenSiteHead = renderSiteThemeHeadMarkup(tokenSheetTheme, "inherit");
-    expect(tokenSiteHead).toContain('<link rel="stylesheet" href="/npm/@langchain/macaw@1.2.3/tokens.css">');
+    const tokenSiteHead = renderSiteThemeHeadMarkup(tokenTheme, "inherit");
+    expect(tokenSiteHead).toContain(":root { --primary: #0ea5e9; }");
     expect(tokenSiteHead).not.toContain(':root[data-flamingo-appearance="dark"]{color-scheme:dark;');
     expect(tokenSiteHead).toContain(':where(:root[data-flamingo-appearance="dark"]){color-scheme:dark;');
-    const tokenShellHead = renderShellThemeHeadMarkup(tokenSheetTheme, "inherit");
-    expect(tokenShellHead).toContain('<link rel="stylesheet" href="/npm/@langchain/macaw@1.2.3/tokens.css">');
+    const tokenShellHead = renderShellThemeHeadMarkup(tokenTheme, "inherit");
     expect(tokenShellHead).toContain("--primary:#0ea5e9;");
     expect(tokenShellHead).not.toContain(".only-in-page");
     expect(OrgThemeInputSchema.safeParse({ stylesheets: ["https://evil.test/tokens.css"] }).success).toBe(false);
-    expect(OrgThemeInputSchema.safeParse({ stylesheets: ["/npm/pkg/tokens.css"] }).success).toBe(false);
-    expect(OrgThemeInputSchema.safeParse({ stylesheets: ["/npm/pkg@1.0.0/../evil.css"] }).success).toBe(false);
-    expect(OrgThemeInputSchema.safeParse({ stylesheets: ["/npm/pkg@1.0.0/index.js"] }).success).toBe(false);
 
     // Pinning a page to Flamingo defaults ignores org overrides.
     const pinnedCss = renderSiteThemeCss(custom, "flamingo");

@@ -450,7 +450,7 @@ export async function previewPage(
       pushFailedRequest({
         url: reqUrl,
         method: req.method(),
-        reason: "Blocked by Flamingo sandbox: use /npm/ for packages, /fonts/ for Google Fonts, or site.fetch() for outside APIs.",
+        reason: "Blocked by Flamingo sandbox: import the site's own files or 'flamingo/react', load Google Fonts from /fonts/, and call outside APIs with site.fetch(). For npm packages, run 'npx @semistrict/flamingo eject'.",
       });
       void req.abort("blockedbyclient").catch(() => {});
     });

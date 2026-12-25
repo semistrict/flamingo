@@ -72,7 +72,7 @@ Alongside `src/api/`, top-level Worker adapters and extracted seams live in:
 - `src/trusted-issuers/` (apps that vouch for their own users: assertions, keys, provisioning, the JWT bearer grant) and `src/identity-ids.ts` (ids derived from an issuer).
 - `src/workload-identity.ts` (short-lived RS256 OIDC workload identity token issuer for keyless AWS/cloud federation) and `src/lib/startup-secrets.ts` (fail-closed startup validation of deployment secrets and forbidden dev defaults).
 - `src/server/inspector-query.ts` (extracted server-side Inspector cursor pagination, search, and query-explain shaping used by `src/server/inspector-fns.ts`) and `src/server/inspector-git.ts` (what the Source tab shows: file views and unified diffs, worked out in the Worker).
-- `src/code/` (Dynamic Worker Loader isolate runner & bindings harness) and `src/sites/` (hosted site shell/sandbox serving, Connections Hub API broker, `oidc-discovery.ts` OIDC/RFC 8414 metadata discovery, `/npm/` & `/fonts/` proxies, and headless Chromium `site_preview`).
+- `src/code/` (Dynamic Worker Loader isolate runner & bindings harness) and `src/sites/` (hosted site shell/sandbox serving, Connections Hub API broker, `oidc-discovery.ts` OIDC/RFC 8414 metadata discovery, the `/fonts/` proxy, and headless Chromium `site_preview`).
 
 ### Console UI (`apps/cloudflare/src/components/`) & Hosted-Page UI Kit (`apps/cloudflare/src/browser/`)
 

@@ -38,7 +38,7 @@ Stateless Edge Worker (native fetch + capnweb /rpc + createMcpHandler /mcp + /si
   ├── /v1/orgs/:org/sites/:site/builds/*: Uploads of site builds, for what a site serves that is not in Git (see Site Builds below)
   ├── /sites/:orgId/:siteId/*: Hosted site shell (holds the viewer's session) framing the site's static files in an opaque-origin, network-less sandbox (`/sandbox/<sealed token>/*`); the page reaches its site's database via a Cap'n Web MessagePort bridge to the shell -> `root.site()`
   ├── <any site address>?flamingo_embed=1: the same page inside another app: a cookie-less shell (`src/browser/embed.ts`) whose viewer the app vouches for (`src/embed/`, `src/trusted-issuers/`, docs/auth-and-sessions.md), relaying WebMCP tools and prompts over the app's MessagePort (`packages/protocol/src/embed.ts`)
-  ├── /npm/*, /fonts/*: jsDelivr npm and Google Fonts proxies for sandboxed pages; /__flamingo/{shell,client,ui}.js browser bundles
+  ├── /fonts/*: Google Fonts proxy for sandboxed pages; /__flamingo/{shell,client,ui}.js browser bundles
   ├── /v1/orgs/:org/sites/:site/apis/*: Outside API proxy (`apis/*.jsonc`, `$secret` credentials, OAuth connections) + /oauth/apis/callback
   ├── Verifies OAuth 2.1 tokens (`flgo_<orgId>_...`), API keys (`flg_<orgId>_...`), or OIDC/JWKS JWTs (`jose`)
   ├── Resolves membership via Workers RPC -> MemberDO.getByName("mem:<orgId>:<principalId>")

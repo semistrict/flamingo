@@ -85,14 +85,8 @@ function cleanColorMap(map: ThemeColorOverrides): ThemeColorOverrides {
   return out;
 }
 
-/**
- * Build the PUT `/api/console/org/theme` payload from the form state while
- * preserving fields not edited in the form (such as CLI/MCP `stylesheets`).
- */
-export function buildOrgThemePayload(
-  draft: OrgThemeFormDraft,
-  existingConfig: OrgThemeInput | null | undefined,
-): OrgThemeInput {
+/** Build the PUT `/api/console/org/theme` payload from the form state. */
+export function buildOrgThemePayload(draft: OrgThemeFormDraft): OrgThemeInput {
   const cleanDark = cleanColorMap(draft.darkColors);
   const cleanLight = cleanColorMap(draft.lightColors);
   const gFonts = draft.googleFonts
@@ -115,9 +109,6 @@ export function buildOrgThemePayload(
   }
   if (Object.keys(fonts).length > 0) payload.fonts = fonts;
   if (draft.radius.trim()) payload.radius = draft.radius.trim();
-  if (existingConfig?.stylesheets && existingConfig.stylesheets.length > 0) {
-    payload.stylesheets = [...existingConfig.stylesheets];
-  }
   if (draft.guidelines.trim()) payload.guidelines = draft.guidelines.trim();
   if (draft.customCss.trim()) payload.customCss = draft.customCss;
   return payload;
