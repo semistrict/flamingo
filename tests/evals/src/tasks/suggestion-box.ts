@@ -9,7 +9,6 @@ const PAGE = `<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Suggestion box</title>
   <link rel="stylesheet" href="/__flamingo/ui.css" />
-  <script type="module" src="/__flamingo/ui.js"></script>
 </head>
 <body>
   <main class="fl-page fl-stack">
