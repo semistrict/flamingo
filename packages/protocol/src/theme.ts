@@ -174,10 +174,11 @@ export interface FlamingoUiKitInfo {
 export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
   react: "flamingo/react",
   components: [
-    "Page", "Stack", "Row", "Card", "Table", "Tabs",
+    "Page", "PageHeader", "Sidebar", "Stack", "Row", "Card", "Table", "Tabs",
     "Button", "Field", "Input", "Textarea", "Select", "Switch", "Checkbox",
     "Dialog", "Sheet", "DropdownMenu", "Popover", "Tooltip", "toast", "confirm",
-    "Badge", "Stat", "Empty", "Skeleton", "Kbd", "RelativeTime",
+    "User", "WhoIsHere", "Comment", "CommentForm",
+    "Alert", "LiveStatus", "ConnectApi", "Badge", "Stat", "Empty", "Skeleton", "Kbd", "RelativeTime",
     "Markdown", "Code", "Diagram",
   ],
   packages: {
@@ -186,7 +187,7 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
     "flamingo/table": "DataTable: many records to sort, search, filter, select, page through and export. Table of flamingo/react is for a few plain rows.",
     "flamingo/csv": "parseCsv(text) and toCsv(rows): do not split or join lines yourself.",
     "flamingo/command": "A command palette (mod+k): CommandDialog, CommandInput, CommandList, CommandItem, … as in shadcn/ui.",
-    "flamingo/combobox": "A choice among many, found by typing, one or several: Combobox, ComboboxInput, ComboboxItem, … as in shadcn/ui.",
+    "flamingo/combobox": "A choice among many, found by typing, one or several: Combobox, ComboboxInput, ComboboxItem, … as in shadcn/ui. UserPicker chooses people of the organization.",
     "flamingo/calendar": "DatePicker for a day in a form (a text such as 2026-03-05), and Calendar for a month in the page, or a range.",
     "flamingo/editor": "Editor: a field for text with headings, lists, tasks and links, as people see it. Its value is Markdown, which Markdown shows. For plain text, use Textarea.",
     "flamingo/sortable": "Board (cards in columns) and SortableList, dragged into order by mouse, finger or keyboard, and rankBetween() for the field that keeps the order.",
@@ -207,6 +208,10 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
       ".fl-card-footer",
       ".fl-kpi",
       ".fl-empty",
+      ".fl-page-header",
+      ".fl-page-title",
+      ".fl-page-description",
+      ".fl-page-action",
     ],
     controls: [
       ".fl-btn",
@@ -222,6 +227,8 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
       ".fl-field",
     ],
     display: [
+      ".fl-muted",
+      ".fl-alert",
       ".fl-badge",
       ".fl-badge-primary",
       ".fl-badge-success",
@@ -237,19 +244,26 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
   },
 };
 
+/** Colleagues are in every app, and are easily made up as names. */
+const SITE_PEOPLE_HINT =
+  "Store a person (assignee, reviewer, author) as `{ $user: id }` or `{ $user: 'caller' }`, never as a name or an email address: `<UserPicker value={…} onValueChange={…} />` of `flamingo/combobox` gives that from the organization's people, and `<User of={…} />` of `flamingo/react` shows it. `<Comment>` and `<CommentForm>` are for comments, `<WhoIsHere />` for who else has the page open.";
+
 /** What agents would otherwise draw by hand, or look for in npm. */
 const SITE_PACKAGES_HINT =
   "An app with several pages uses `flamingo/router`, which is TanStack Router with routes written in code; one page that keeps a choice in its address needs only `useLocation()`. Charts come from `flamingo/charts` (`<Chart type=\"line\" data={rows} x=\"month\" y=\"total\" aria-label=\"…\" />`), and icons from `flamingo/icons/<name>`, named as on lucide.dev/icons: do not draw them yourself. `flamingo/table` has a `DataTable` for records to sort, search, filter and export; `flamingo/csv` reads and writes CSV; `flamingo/command` is a command palette, `flamingo/combobox` a choice found by typing, and `flamingo/calendar` a `DatePicker` and a `Calendar`. `flamingo/editor` has an `Editor` for text that people format, stored as Markdown. `flamingo/sortable` has a `Board` (cards in columns) and a `SortableList` that people drag into order. `flamingo/3d` shows 3D models and scenes (`<Scene aria-label=\"…\"><Model src={chair} /></Scene>`). A guide, a report or another long text is a document in MDX, `site/app.mdx` in place of `app.jsx`: Markdown with your components in it. A page loads only the packages it imports.";
 
 export const SITE_AUTHORING_HINT =
   "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Write a page in React as `site/app.jsx`: there is no package.json and no build, and `flamingo/react` has hooks for live data (`useLive`, `useAction`) and components in the org's theme (`Page`, `Card`, `Button`, `Input`, `Select`, `Dialog`, `DropdownMenu`, `Tabs`, `Table`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`), with the parts and props of shadcn/ui's Base UI components, which you should prefer over raw `<select>`, `window.confirm()`, or hand-rolled CSS; `docs_get` or `flamingo docs` with `react` describes them. " +
+  SITE_PEOPLE_HINT +
+  " " +
   SITE_PACKAGES_HINT +
   " A static `index.html` can use the `fl-` classes of `/__flamingo/ui.css` instead. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary). Look at the page with `flamingo dev` (or `flamingo dev preview` for a screenshot) before you deploy it, then deploy site files, `flamingo.jsonc`, and `flamingo.rules` via Git (`flamingo deploy` or `git push`).";
 
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [
   "Git-deployed hosted sites automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org `customCss`, and a base sheet setting page background, text, font, and focus ring.",
-  "Write pages in React as `site/app.jsx`, with no package.json and no build, and use the components of `flamingo/react` (`Page`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Dialog`, `DropdownMenu`, `Popover`, `Tooltip`, `Badge`, `Stat`, `Empty`, `Skeleton`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`; their parts and props are those of shadcn/ui's Base UI components: `CardHeader`, `DialogContent`, `onValueChange`, `render`) instead of native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS. A static HTML page links `/__flamingo/ui.css` and uses its classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-btn`, `.fl-input`, `.fl-badge`, `.fl-table`).",
+  "Write pages in React as `site/app.jsx`, with no package.json and no build, and use the components of `flamingo/react` (`Page`, `PageHeader`, `Sidebar`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Dialog`, `DropdownMenu`, `Popover`, `Tooltip`, `Alert`, `LiveStatus`, `ConnectApi`, `Badge`, `Stat`, `Empty`, `Skeleton`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`; their parts and props are those of shadcn/ui's Base UI components: `CardHeader`, `DialogContent`, `onValueChange`, `render`) instead of native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS. A static HTML page links `/__flamingo/ui.css` and uses its classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-alert`, `.fl-muted`, `.fl-btn`, `.fl-input`, `.fl-badge`, `.fl-table`).",
+  SITE_PEOPLE_HINT,
   SITE_PACKAGES_HINT,
   "Leave `html`, `body`, and outer page wrappers with a transparent/unset background — no page background color and no unnecessary outer card or border wrapping the whole page — so pages blend seamlessly with the org's theme and custom styles (gradients, patterns, textures, light/dark modes).",
   "Use fluid responsive widths across desktop and mobile (~390px). Style inner boxes that need their own surface with semantic tokens (`var(--card)`, `var(--muted)`, `var(--popover)`), `1px solid var(--border)`, `16px` padding, and `var(--radius)` corners.",

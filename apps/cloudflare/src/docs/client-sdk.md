@@ -96,7 +96,7 @@ const allNotes = db.collectionGroup("notes");
 ## Queries, Batches & Operators
 
 ```ts
-import { op, ref, siteRef } from "@semistrict/flamingo-client";
+import { op, ref, siteRef, userRef } from "@semistrict/flamingo-client";
 
 // Query with filters, ordering, and cursor pagination (default limit 25, max 100)
 const res = await tasks.query({
@@ -115,6 +115,7 @@ await db.batch([
     status: "open",
     votes: 0,
     project: ref("projects/prj_1", { onDelete: "cascade" }),
+    assignee: userRef("caller"), // or an ID, site.viewer, or one of `await db.people()`
     linkedAnalytics: siteRef("site_analytics", { path: "reports/weekly" }),
   }),
   tasks.opUpdate("tsk_1", {

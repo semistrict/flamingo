@@ -6,7 +6,7 @@
 
 ### Direct Client (`createClient`)
 ```ts
-import { createClient, Asset, op, ref, siteRef } from '@semistrict/flamingo-client';
+import { createClient, Asset, op, ref, siteRef, userRef } from '@semistrict/flamingo-client';
 
 const db = createClient({
   url: 'https://api.flamingo.dev',
@@ -89,6 +89,8 @@ const created = await tasks.create(
     // SDK handles intent -> direct R2 PUT (or <1MB proxy) -> record commit automatically
     specFile: Asset.fromFile(file),
     parentGoal: ref('goals/rec_01J8A', { onDelete: 'cascade' }),
+    // A person of the organization: an ID, 'caller', site.viewer, or one of `await db.people()`
+    assignee: userRef('caller'),
     analyticsSite: siteRef('site_01J9Z', { path: 'reports/q4' }),
   },
   { idempotencyKey: 'create-q4-chart-task' }

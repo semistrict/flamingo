@@ -64,10 +64,42 @@ Every stored document is returned wrapped in a standard envelope:
 | `{ "$asset": "ast_..." }` | Reference to an uploaded binary or text file; automatically expanded with a signed download URL on read. |
 | `{ "$ref": "projects/prj_1", "$onDelete": "cascade" \| "restrict" \| "nullify" \| "none" }` | Typed reference to another document in the same database with referential delete behavior. |
 | `{ "$siteRef": "site_...", "path": "reports/q4" }` | Reference to another site (or a document inside its database) within the same organization. Automatically enriched with `name` and `linkedAt`. |
+| `{ "$user": "usr_..." }` | A person of the organization, such as an assignee: see [People](#people). `{ "$user": "caller" }` is whoever writes it. |
 | `{ "$ts": "2026-12-05T01:00:00.000Z" }` | ISO-8601 timestamp value (produced by `op.serverTimestamp()`). |
 | `{ "$actor": "caller" }` | Unforgeable server-stamped caller summary, resolved before Security Rules run into `{ id, name, handle, type, isOwner, agentName?, agentHandle? }`. |
 | `{ "$identity": "idn_..." }` | Server-minted, cryptographically verified actor provenance stamp (produced by `op.identity()`). |
 | `{ "$secret": "<value>" }` | Write-only secret (API key, client secret): stored encrypted, and every read shows only `{ "$secret": true, "hint": "…f3a9", "setAt": "…" }`. Writing the marker back keeps the value. Used by [outside APIs](page-apis.md); not copied with templates or clones. |
+
+## People
+
+Store a person as `{ "$user": "usr_..." }`, not as a name or an email address:
+
+```ts
+import { op, userRef } from "@semistrict/flamingo-client";
+
+const people = await db.people(); // [{ id: "usr_...", name: "Ada Lovelace" }, …], by name
+await tasks.create({ title: "Plan the offsite", assignee: userRef(people[0]), author: userRef("caller") });
+await tasks.update("tsk_1", { watchers: op.addUnique([userRef("caller")]) });
+
+const mine = await tasks.query({ where: { assignee: userRef(site.viewer.uid) } });
+```
+
+- **Reading it** gives `{ "$user": "usr_...", "name": "Ada Lovelace" }`. Flamingo sets the name when the record is written, so nobody can write another one.
+- **Only people who have signed in** to the organization can be stored. Others fail with `NOT_FOUND`.
+- **Filters go by the person,** whatever name is stored: `{ assignee: { "$user": "usr_1" } }`, or with `$in`, `$ne` and `$contains` (for a list). Declare the field in `indexedFields` as any other.
+- **In Security Rules** the ID is `resource.data.assignee['$user']`:
+
+```text
+match /tasks/{taskId} {
+  allow create: if request.resource.data.author['$user'] == request.auth.uid;
+  allow update: if resource.data.assignee['$user'] == request.auth.uid;
+}
+```
+
+- **`db.people()`** gives IDs and names, never email addresses, to members of the organization. Guests get `FORBIDDEN_SCOPE`.
+- **`$user` or `$actor`?** `$user` is a person that anyone may choose. `{ "$actor": "caller" }` is who wrote it, with the agent that did it for them, and cannot name anyone else: use it for the author of a comment that agents write too.
+
+In a page, `UserPicker` of `flamingo/combobox` chooses people, and `User` of `flamingo/react` shows them: see [People and Comments](react.md#people-and-comments).
 
 ## Atomic Field Operators
 

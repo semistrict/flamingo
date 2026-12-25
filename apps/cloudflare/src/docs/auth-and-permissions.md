@@ -116,7 +116,7 @@ match /tasks/{taskId} {
   // The creator or the assignee may edit; only moderators may change `approved`.
   allow update: if isOrgMember()
     && (resource.flamingo.owner_id == request.auth.uid
-      || resource.data.assigneeId == request.auth.uid)
+      || resource.data.assignee['$user'] == request.auth.uid)
     && (hasRole('moderator')
       || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approved']));
   allow delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
@@ -136,6 +136,8 @@ match /mod:notes/{noteId} {
 | Direct human action only (block coding/runtime agents) | `request.auth.token.flamingo.actor_agent == null` |
 | Named coding or runtime agent only | `request.auth.token.flamingo.actor_agent != null && request.auth.token.flamingo.actor_agent.named == true` |
 | Only the document's creator | `resource.flamingo.owner_id == request.auth.uid` |
+| Only the [person](data-model.md#people) in a field, such as an assignee | `resource.data.assignee['$user'] == request.auth.uid` |
+| Authors who cannot be made up | `request.resource.data.author['$user'] == request.auth.uid` |
 | A role | `'editor' in request.auth.token.flamingo.roles` |
 | Only an `AgentSession`'s agent and participants (path `{sessionId}`) | `request.auth.token.flamingo.session.id == sessionId` |
 | Each user owns `users/{userId}/...` | `request.auth.uid == userId` |

@@ -186,7 +186,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     name: "records_mutate",
     title: "Mutate Records",
     description:
-      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref. Not idempotent by default: pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries can duplicate created records or double-apply `$inc`).",
+      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref. A person (assignee, author) is `{ $user: 'usr_...' }` or `{ $user: 'caller' }`, never a name. Not idempotent by default: pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries can duplicate created records or double-apply `$inc`).",
     requiredScopes: ["data:write"],
     input: z.object({
       siteId,

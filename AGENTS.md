@@ -57,7 +57,7 @@ Flamingo is an agent-native, reactive site + document BaaS built as a TypeScript
 Read only the doc matching the branch you are working on:
 
 - **DO topology, routing, PITR, Alarms, or adapter seams** → [docs/architecture.md](docs/architecture.md)
-- **Collections, nested paths, `$asset`/`$ref`/`$siteRef`/`$ts` markers, atomic ops, queries, opt-in indexing, the query scan cap, or idempotency** → [docs/data-model.md](docs/data-model.md)
+- **Collections, nested paths, `$asset`/`$ref`/`$siteRef`/`$user`/`$ts` markers, atomic ops, queries, opt-in indexing, the query scan cap, or idempotency** → [docs/data-model.md](docs/data-model.md)
 - **OIDC/JWKS user delegation, `UserDO`/`MemberDO`, first-class `Agent`/`AgentSession`, or Security Rules (`request.auth`, `resource`, rules are not filters)** → [docs/auth-and-sessions.md](docs/auth-and-sessions.md)
 - **R2 object-storage assets, Worker-signed upload/download URLs (multipart above 32 MiB), `<1MB` proxy uploads, ref-counting, orphan GC, or the `AssetStore` seam and per-object encryption keys** → [docs/assets.md](docs/assets.md), `apps/cloudflare/src/dos/database-objects.ts`, `apps/cloudflare/src/asset-store.ts`
 - **LiveQuery WebSockets, DO hibernation, `queryHash`, or 5-event delivery** → [docs/realtime.md](docs/realtime.md)

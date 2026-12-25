@@ -172,6 +172,8 @@ Everything runs as the person looking at the page, under the site's [Security Ru
 | `useWatch(key, watch)` | What a binding pushes to a callback: `useWatch("polls", (push) => env.POLLS.watch(push))` |
 | `usePresence(room)` | Who else is here now, and what they share |
 | `useViewer()` | Who is looking at the page: `{ uid, name, principalType }` |
+| `usePeople()` | Everyone in the organization who has signed in: `{ people: [{ id, name }], loading, error }`. See [People and Comments](#people-and-comments) |
+| `useApi(id, { reason })` | An outside API and whether the viewer can use it: see [Outside APIs](#outside-apis) |
 | `useLocation()` | The address within the site: `path`, `params`, `hash`, `state` |
 | `useShortcuts({ c: create })` | Keys that work anywhere on the page |
 | `useNow()` | The time, again every half minute |
@@ -195,10 +197,11 @@ All of them come from `flamingo/react`: there are no files to add, and no Tailwi
 
 | | |
 | :--- | :--- |
-| Layout | `Page`, `Stack` and `Row` (`gap="xs"` to `"lg"`; `between`, `nowrap`), `Card` (`CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter`), `Table` (`TableHeader`, `TableBody`, `TableRow`, `TableHead`, `TableCell`), `Tabs` (`TabsList`, `TabsTrigger`, `TabsContent`), `Separator` |
+| Layout | `Page`, `PageHeader` (`PageTitle`, `PageDescription`, `PageAction`), `Sidebar` ([below](#a-sidebar)), `Stack` and `Row` (`gap="xs"` to `"lg"`; `between`, `nowrap`), `Card` (`CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter`), `Table` (`TableHeader`, `TableBody`, `TableRow`, `TableHead`, `TableCell`), `Tabs` (`TabsList`, `TabsTrigger`, `TabsContent`), `Separator` |
 | Controls | `Button` (`variant`: `"outline"`, `"secondary"`, `"ghost"`, `"destructive"`, `"link"`, or none for the main one; `size`: `"sm"`, `"lg"`, `"icon"`), `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Label`, and `Field` (`FieldLabel`, `FieldDescription`, `FieldError`) around a control |
 | Popups | `Dialog` and `Sheet` (`…Trigger`, `…Content`, `…Header`, `…Title`, `…Footer`, `…Close`), `DropdownMenu` (`…Trigger`, `…Content`, `…Item`, `…Separator`), `Popover`, `Tooltip`, and the functions `toast("Saved")`, `toast.error("Not sent", { description })` and `await confirm({ title, destructive: true })` |
-| Display | `Badge` (`variant`: also `"success"`, `"warning"`, `"info"`), `Stat` (`label`, `value`, `delta`), `Empty` (a text, or `EmptyHeader`, `EmptyTitle`, `EmptyContent`), `Skeleton`, `Kbd`, `RelativeTime` (`at`) |
+| People | `User`, `UserAvatar`, `WhoIsHere`, `Comment`, `CommentForm`, and `UserPicker` from `flamingo/combobox`: [below](#people-and-comments). `Avatar` (`AvatarImage`, `AvatarFallback`) for the picture of something else |
+| Display | `Alert` (`variant`: `"destructive"`, `"success"`, `"warning"`, `"info"`; `AlertTitle`, `AlertDescription`, `AlertAction`) for what stays on the page, `LiveStatus` (`of={tasks}`, what `useLive()` gave) for whether it is up to date, `Badge` (`variant`: also `"success"`, `"warning"`, `"info"`), `Stat` (`label`, `value`, `delta`), `Empty` (a text, or `EmptyHeader`, `EmptyTitle`, `EmptyContent`), `Skeleton`, `Kbd`, `RelativeTime` (`at`) |
 | Text | `Markdown`, `Code` (`lang`, `file`, `mark="2,4-6"`), `Diagram` |
 
 ```jsx
@@ -253,6 +256,7 @@ const add = useAction(async (event) => {
 - **A `Select`** shows the label of what is chosen by itself, and an item's value may also be a number or null. If your `SelectItem`s are in a component of your own, give the select `items={[{ value, label }]}` too.
 - **`Button`** in a form sends it, as in HTML: add `type="button"` to one that does not. `DialogClose` needs none.
 - Every component takes `className` and `style`. For looks of your own, use the theme's variables, such as `var(--card)` and `var(--muted-foreground)`: see [Styling & Themes](hosted-sites.md#9-consistent-styling-organization-themes). Classes of Tailwind do nothing here.
+- **Secondary text** has a class: `<p className="fl-muted">Due on Friday</p>`.
 - `<Markdown>{comment.body}</Markdown>` is safe for what others wrote.
 
 Do not build a phone version of your own: on a phone, dialogs and sheets come up from the bottom and can be swiped away, and controls are of a size for fingers.
@@ -274,6 +278,77 @@ flowchart LR
 
 `Code` has a button to copy it. `Diagram` is written in Mermaid's language. Both take the theme's colors.
 
+## People and Comments
+
+A person in a record is `{ $user: id }`, which `UserPicker` gives, and which `User` shows. Do not store names or email addresses: see [People](data-model.md#people).
+
+```jsx
+import { Comment, CommentForm, User, WhoIsHere } from "flamingo/react";
+import { UserPicker } from "flamingo/combobox";
+
+const tasks = useLive("tasks", { where: { assignee: { $user: viewer.uid } } });
+
+<PageHeader>
+  <PageTitle>My tasks <LiveStatus of={tasks} /></PageTitle>
+  <PageAction><WhoIsHere /></PageAction>
+</PageHeader>
+
+<Field>
+  <FieldLabel>Assignee</FieldLabel>
+  <UserPicker value={data.assignee} onValueChange={(assignee) => save({ assignee })} placeholder="Unassigned" />
+</Field>
+<User of={data.assignee} none="Unassigned" />
+
+{comments.records.map(({ id, data, createdAt }) => <Comment key={id} by={data.author} at={createdAt}>{data.body}</Comment>)}
+<CommentForm onSend={(body) => db.collection(`tasks/${id}/comments`).create({ body, author: { $actor: "caller" } })} />
+```
+
+- **`UserPicker`** finds everyone in the organization by name, the viewer first, and gives `null` for nobody. With `multiple` it takes and gives a list.
+- **`User`** takes a `{ $user }`, a `{ $actor: "caller" }` as it reads back (it shows the agent too), a user ID such as `record.ownerId`, or a name. `UserAvatar` is the round picture alone.
+- **`WhoIsHere`** shows who else has the same thing open: `<WhoIsHere room={`tasks/${id}`} />`. For what they do there, such as a cursor, use `usePresence()`.
+- **`Comment`** shows a text as Markdown, safely. `note` is a badge beside the name, and `action` a button at the right. `CommentForm` empties itself once `onSend` is done, and keeps the text if it fails.
+- **`usePeople()`** is for a list of your own. Guests of the organization cannot ask who is in it.
+
+## A Sidebar
+
+```jsx
+<SidebarProvider>
+  <Sidebar aria-label="Projects">
+    <SidebarContent>
+      <SidebarGroup>
+        <SidebarGroupLabel>Projects</SidebarGroupLabel>
+        <SidebarMenu>
+          {projects.records.map(({ id, data }) => (
+            <SidebarMenuItem key={id}>
+              <SidebarMenuButton render={<Link to="/projects/$id" params={{ id }} />}><Folder /> <span>{data.name}</span></SidebarMenuButton>
+              <SidebarMenuBadge>{data.open}</SidebarMenuBadge>
+            </SidebarMenuItem>
+          ))}
+        </SidebarMenu>
+      </SidebarGroup>
+    </SidebarContent>
+  </Sidebar>
+  <SidebarInset>
+    <PageHeader><PageTitle><SidebarTrigger /> Projects</PageTitle></PageHeader>
+  </SidebarInset>
+</SidebarProvider>
+```
+
+The parts are shadcn/ui's. On a phone it is a panel that `SidebarTrigger` opens, and that closes when something in it is chosen: always show a trigger.
+A `Link` of `flamingo/router` marks the current page by itself. For a button or a plain link, say `isActive={id === chosen}`.
+
+## Outside APIs
+
+```jsx
+const github = useApi("github", { reason: "To list your repositories" });
+const repos = useLoad(github.ready ? "repos" : null, async () => (await github.fetch("https://api.github.com/user/repos")).json());
+
+<ConnectApi api={github} title="See your own repositories">Sign in to GitHub to look at any that you can read.</ConnectApi>
+```
+
+- **`useApi(id)`** is about `apis/<id>.jsonc`: `ready`, `needsApproval`, `loading`, `error`, `fetch`, and the actions `connect` and `disconnect`. See [outside APIs](page-apis.md).
+- **`ConnectApi`** says what is missing and has the button for it, whether that is a sign-in or an approval. It is gone once the viewer can use the API.
+
 ## More Built-in Packages
 
 A page loads one of these only when the app imports it, so import what suits the job, and leave out what the page does not use.
@@ -286,7 +361,7 @@ A page loads one of these only when the app imports it, so import what suits the
 | `flamingo/table` | [Many records](#tables-of-records) to sort, search, filter, select, page through and export |
 | `flamingo/csv` | [Reading and writing CSV files](#csv-files): do not split lines yourself |
 | `flamingo/command` | [A command palette](#finding-by-typing) (⌘K) |
-| `flamingo/combobox` | [A choice among many](#finding-by-typing), found by typing; one or several. For a few, use `Select` |
+| `flamingo/combobox` | [A choice among many](#finding-by-typing), found by typing; one or several. For a few, use `Select`. Its `UserPicker` chooses [people](#people-and-comments) |
 | `flamingo/calendar` | [A day or a range of days](#days): `DatePicker` and `Calendar` |
 | `flamingo/editor` | [Text that people format](#formatted-text): headings, lists, tasks, links. For plain text, use `Textarea` |
 | `flamingo/sortable` | [Dragging into order](#dragging-into-order): `Board`, cards in columns, and `SortableList` |

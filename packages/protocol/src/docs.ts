@@ -117,7 +117,7 @@ export const DOCS = [
     title: "Data, Nested Collections & Queries",
     section: "Core Building Blocks",
     description:
-      "Schemaless nested paths, collection-group queries, filter operators, atomic ops, $ref, $siteRef, and idempotency.",
+      "Schemaless nested paths, collection-group queries, filter operators, atomic ops, $ref, $siteRef, people ($user), and idempotency.",
   },
   {
     slug: "assets",

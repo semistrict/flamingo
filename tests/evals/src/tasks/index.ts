@@ -16,6 +16,7 @@ import { shiftHandover } from "./shift-handover.ts";
 import { stockCheck } from "./stock-check.ts";
 import { suggestionBox } from "./suggestion-box.ts";
 import { supportLoad } from "./support-load.ts";
+import { teamChores } from "./team-chores.ts";
 
 export const TASKS: readonly EvalTask[] = [
   openDealsReport,
@@ -35,4 +36,5 @@ export const TASKS: readonly EvalTask[] = [
   partLibrary,
   meetingNotes,
   hiringBoard,
+  teamChores,
 ];

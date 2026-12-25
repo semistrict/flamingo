@@ -22,7 +22,7 @@ export const ORG_INBOX_COMMANDS = [
       "Read organization-level information (choose `section`, default `'overview'`):",
       "`connections` — open the signed-in organization connection manager to register service keys or OAuth apps, manage maintainers and approve site requests;",
       "`overview` — compact summary of accessible sites, shared folders, active quotas, registered agents, and IdPs (call this first to discover site/folder IDs);",
-      "`members` — the people in the organization, with their count, names, emails and roles; `source` says whether that is everyone (`directory`) or only those who have signed in to Flamingo so far (`sign_ins`);",
+      "`members` — the people in the organization, with their count, IDs, names, emails and roles (in a record, write one as `{ $user: id }`); `source` says whether that is everyone (`directory`) or only those who have signed in to Flamingo so far (`sign_ins`);",
       "`teams` — list organization teams or supply `teamId` to see a team’s members and site roles;",
       "`workspace` — the signed-in user's starred sites, recently opened sites, recently edited sites, and unread inbox count;",
       "`theme` — resolved `:root` CSS variables, appearance, fonts, org design guidelines, and hosted-site layout rules (call before authoring hosted sites);",

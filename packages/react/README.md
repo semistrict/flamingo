@@ -53,6 +53,8 @@ A site served by Flamingo needs no build and no installation: `flamingo/react` a
 | `useLocation()` | the address within the site, rendering again when it changes. Plain `<a href="/tasks/42">` links move within the app. For several pages, use `flamingo/router` |
 | `useLive(collection, options)` | the records of a collection, kept up to date. `null` waits until there is a collection. Options may be written inline: only a change in what they say asks again |
 | `useLiveAll(queries)` | several live queries as one; the list may change |
+| `usePeople()` | everyone in the organization who has signed in: `people` (`{ id, name }`), `loading`, `error`, `reload()`. Asked for once, however many components use it |
+| `useApi(id, { reason })` | one of the outside APIs, whether the viewer can use it (`ready`, `needsApproval`), its `fetch()`, and the actions `connect` and `disconnect` |
 | `usePresence(room, options)` | who else is here now, and what they share |
 | `useEnv()` | the site's bindings (`bindings/*.ts`), whose methods you call. After a lost connection the component renders with a new `env` |
 | `useWatch(key, (push) => env.POLLS.watch(push))` | what a binding pushes to a callback: `data`, `error` and `loading`. It follows again after a lost connection, and is closed with the component |
@@ -68,16 +70,34 @@ Their parts, names and props are those of [shadcn/ui](https://ui.shadcn.com/docs
 `<Card><CardHeader><CardTitle>…`, `<DialogTrigger render={<Button />}>`, `onValueChange`. A prop that is another
 library's, or one of an earlier version, is reported in the console with what to write.
 
-- **Layout:** `Page`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Separator`
+- **People:** `User`, `UserAvatar`, `WhoIsHere`, `Comment`, `CommentForm`, `Avatar`, and `UserPicker` of `flamingo/combobox`
+- **Layout:** `Page`, `PageHeader`, `Sidebar`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Separator`
 - **Controls:** `Button`, `Field`, `Label`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`
 - **Popups:** `Dialog`, `Sheet` (a panel at the side), `DropdownMenu`, `Popover`, `Tooltip`, and the functions `toast()`, with [Sonner](https://sonner.emilkowal.ski)'s options, and `confirm()`
-- **Display:** `Badge`, `Stat`, `Empty`, `Skeleton`, `Kbd`, `RelativeTime`
+- **Display:** `Alert`, `LiveStatus`, `ConnectApi`, `Badge`, `Stat`, `Empty`, `Skeleton`, `Kbd`, `RelativeTime`
 - **Text:** `Markdown` (with the HTML that READMEs use, and safe for what others wrote), `Code`, `Diagram` (Mermaid). Each loads what it needs when it is first shown.
 
 All of them work with a finger as well as with a mouse. On a phone, dialogs and sheets come from the bottom edge and can be
 swiped away, and controls are as large as a phone's own.
 
 Their looks are the `fl-` classes of `/__flamingo/ui.css`, which `className` and `style` add to.
+
+### People
+
+```tsx
+import { UserPicker } from "flamingo/combobox";
+import { Comment, CommentForm, User, WhoIsHere } from "flamingo/react";
+
+<UserPicker aria-label="Assignee" value={task.data.assignee} onValueChange={(assignee) => save({ assignee })} />
+<User of={task.data.assignee} none="Unassigned" />
+<WhoIsHere room={`tasks/${task.id}`} />
+
+{comments.records.map(({ id, data, createdAt }) => <Comment key={id} by={data.author} at={createdAt}>{data.body}</Comment>)}
+<CommentForm onSend={(body) => add({ body, author: { $user: "caller" } })} />
+```
+
+A person in a record is `{ $user: id }`, to which the server adds the name. `User` and `Comment` also take an
+`$actor`, a user ID such as `record.ownerId`, or only a name. Of a mere ID they ask for the name, once for the whole page.
 
 ## Charts
 

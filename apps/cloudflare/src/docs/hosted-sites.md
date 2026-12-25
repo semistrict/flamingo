@@ -260,9 +260,9 @@ A plain HTML page links it:
 
 The classes read the theme's `:root` variables and leave outer page wrappers transparent, so an organization's theme shines through:
 
-- **Layout & surfaces:** `.fl-page`, `.fl-stack` (`.fl-stack-xs`, `.fl-stack-sm`, `.fl-stack-lg`), `.fl-row` (`.fl-row-sm`, `.fl-row-between`, `.fl-row-nowrap`), `.fl-grid`, `.fl-card` (`.fl-card-header`, `.fl-card-body`, `.fl-card-footer`, `.fl-card-title`, `.fl-card-description`), `.fl-kpi` (`.fl-kpi-label`, `.fl-kpi-value`, `.fl-kpi-delta`), `.fl-empty`.
+- **Layout & surfaces:** `.fl-page`, `.fl-stack` (`.fl-stack-xs`, `.fl-stack-sm`, `.fl-stack-lg`), `.fl-row` (`.fl-row-sm`, `.fl-row-between`, `.fl-row-nowrap`), `.fl-grid`, `.fl-card` (`.fl-card-header`, `.fl-card-body`, `.fl-card-footer`, `.fl-card-title`, `.fl-card-description`), `.fl-kpi` (`.fl-kpi-label`, `.fl-kpi-value`, `.fl-kpi-delta`), `.fl-empty`, `.fl-page-header` (`.fl-page-title`, `.fl-page-description`, `.fl-page-action`).
 - **Controls:** `.fl-btn` (`.fl-btn-primary`, `.fl-btn-secondary`, `.fl-btn-ghost`, `.fl-btn-destructive`, `.fl-btn-sm`, `.fl-btn-lg`, `.fl-btn-icon`), `.fl-input` (`.fl-input-sm`), `.fl-textarea`, `.fl-label`, `.fl-field` (`.fl-field-hint`, `.fl-field-error`).
-- **Display:** `.fl-badge` (`.fl-badge-primary`, `.fl-badge-success`, `.fl-badge-warning`, `.fl-badge-info`, `.fl-badge-destructive`), `.fl-table` (inside `.fl-table-wrap`), `.fl-divider`, `.fl-kbd`, `.fl-skeleton`.
+- **Display:** `.fl-muted` for secondary text, `.fl-alert` (`.fl-alert-success`, `.fl-alert-warning`, `.fl-alert-info`, `.fl-alert-destructive`), `.fl-badge` (`.fl-badge-primary`, `.fl-badge-success`, `.fl-badge-warning`, `.fl-badge-info`, `.fl-badge-destructive`), `.fl-table` (inside `.fl-table-wrap`), `.fl-divider`, `.fl-kbd`, `.fl-skeleton`.
 
 ### 9. Consistent Styling & Organization Themes
 

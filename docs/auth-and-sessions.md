@@ -263,7 +263,7 @@ match /sessions/{sessionId}/tasks/{taskId} {
   allow read, create: if inSession(sessionId);
   allow update: if (inSession(sessionId)
       || resource.flamingo.owner_id == request.auth.uid
-      || resource.data.assigneeId == request.auth.uid)
+      || resource.data.assignee['$user'] == request.auth.uid)
     && (hasRole('moderator')
       || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approved']));
   allow delete: if signedIn() && resource.flamingo.owner_id == request.auth.uid;
@@ -299,6 +299,7 @@ match /audit/{entryId} {
 | :--- | :--- |
 | Signed-in org member | `request.auth.token.flamingo.org_member == true` |
 | Record creator | `resource.flamingo.owner_id == request.auth.uid` |
+| Person in a field (`$user`) | `resource.data.assignee['$user'] == request.auth.uid` |
 | Role | `'editor' in request.auth.token.flamingo.roles` |
 | AgentSession from path `{sessionId}` | `request.auth.token.flamingo.session.id == sessionId` |
 | Caller's own subtree `{userId}` | `request.auth.uid == userId` |
