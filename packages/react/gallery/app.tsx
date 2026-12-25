@@ -524,6 +524,15 @@ function Tasks() {
           <Button variant="outline" size="sm">Write the first</Button>
         </EmptyContent>
       </Empty>
+      <Empty data-testid="empty-sentence">
+        Nothing matches. Press <Kbd>C</Kbd> or <a href="#new">write the first</a>.
+        <Button variant="outline" size="sm">Clear the filters</Button>
+      </Empty>
+      <Empty data-testid="empty-stack">
+        <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
+        Nothing new
+        <Button variant="outline" size="sm">Look again</Button>
+      </Empty>
     </Stack>
   );
 }

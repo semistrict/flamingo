@@ -142,6 +142,26 @@
   margin-top: 6px;
 }
 
+/* A sentence with a key, a link or bold text in it: these stay in its line, and only what is a block gets a line of its own. */
+:is(.fl-empty, .fl-empty .fl-empty-header, .fl-empty .fl-empty-content):has(> :is(a:not(.fl-btn), abbr, b, code, em, kbd, mark, strong, time)) {
+  display: block;
+  align-content: center;
+
+  > :is(svg, img, button, .fl-btn, .fl-empty-media) {
+    display: flex;
+    width: fit-content;
+    margin-inline: auto;
+  }
+
+  > :is(svg, img, button, .fl-btn, p, div):not(:first-child) {
+    margin-block-start: 8px;
+  }
+
+  > :is(svg, img, button, .fl-btn, p, div):not(:last-child) {
+    margin-block-end: 8px;
+  }
+}
+
 .fl-empty-title {
   color: var(--foreground);
   font-size: 14px;

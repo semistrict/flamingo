@@ -49,6 +49,7 @@ async function everything(theme: ThemeName, width: number): Promise<void> {
   await frame.locator(".hljs-keyword").first().waitFor();
   const overflow = await frame.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   if (overflow > 0) problems.push(`${theme} ${width}: the page is ${overflow} pixels wider than the window`);
+  await emptyStates(frame, `${theme} ${width}`);
   const height = await frame.evaluate(() => document.documentElement.scrollHeight);
   await page.setViewportSize({ width, height });
   // Painted at its new height, which Chrome does a few frames later.
@@ -56,6 +57,16 @@ async function everything(theme: ThemeName, width: number): Promise<void> {
   await frame.evaluate(() => new Promise((painted) => requestAnimationFrame(() => setTimeout(painted, 200))));
   await page.screenshot({ path: join(outdir!, `${theme}-${width}.png`) });
   await page.close();
+}
+
+/** A key and a link stay in the sentence they are in, and an icon, a text and a button are below each other. */
+async function emptyStates(frame: Frame, where: string): Promise<void> {
+  const middles = (id: string, parts: string) =>
+    frame.getByTestId(id).locator(parts).evaluateAll((parts) => parts.map((part) => part.getBoundingClientRect()).map(({ top, height }) => top + height / 2));
+  const [key, link, clear] = await middles("empty-sentence", ":scope > *");
+  if (Math.abs(key! - link!) > 4 || clear! < link! + 20) problems.push(`${where}: an empty state breaks its sentence apart`);
+  const [icon, again] = await middles("empty-stack", ":scope > *");
+  if (again! < icon! + 40) problems.push(`${where}: an empty state's icon, text and button are not below each other`);
 }
 
 /** Each popup, opened, in one theme and width. */
