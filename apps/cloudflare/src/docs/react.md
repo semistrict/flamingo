@@ -52,6 +52,7 @@ Save a file, and the page reloads.
 - **You can import** `react`, `react-dom`, `flamingo/react`, the other [built-in packages](#charts-and-icons), and the site's own files by relative path (`./parts/row`, with or without the extension).
 - **TypeScript** works in `.ts` and `.tsx` files. Types are removed, not checked. The CLI sets up your editor to know the types of `flamingo/react`.
 - **Stylesheets:** `import "./app.css"` adds one to the page. Flamingo's own comes first, so yours can change it.
+- **Text** of more than a few paragraphs belongs in a document, `./rules.mdx`: see [Documents](#documents).
 - **Images and other files:** `import logo from "./logo.svg"` gives a URL for `<img src={logo} />`.
 - **Title and meta tags:** write `<title>` and `<meta>` in the JSX, anywhere.
 - **Types of a binding:** `import type { Polls } from "../bindings/polls"` is fine. The binding itself runs on the server; call it with `useEnv()`.
@@ -172,6 +173,35 @@ import Rocket from "flamingo/icons/rocket";
 - **While the data loads,** pass `undefined`: `data={tasks.loading ? undefined : rows}`. The chart shows that it is loading.
 - **Any other chart** (scatter plot, histogram, heatmap, tree, flow): `<Plot definition={defineChart({ marks, scales })} />`, with the marks and scales of [TanStack Charts](https://tanstack.com/charts), which `flamingo/charts` exports.
 - **An icon** has the size and the color of the text around it. One without words needs a name: `<Button icon={<Trash2 />} label="Delete" />`.
+
+## Documents
+
+A guide, a report, a handbook or an article is Markdown, and with MDX it can have live components in it.
+Name the page `app.mdx` instead of `app.jsx`, and the whole site is that document:
+
+```mdx
+import { OnCall } from "./on-call";
+import { Chart } from "flamingo/charts";
+
+# On call
+
+<OnCall />
+
+See [rolling back](#rolling-back).
+
+## Rolling back
+
+| Level | Whom to call |
+| --- | --- |
+| SEV1 | The head of engineering |
+```
+
+- **What is live** goes in a component of its own, in a `.jsx` file beside it: `on-call.jsx` exports `OnCall`, which calls `useLive()`. The text stays Markdown that anyone can edit.
+- **In an app,** import a document as a component: `import Rules from "./rules.mdx"`, then `<Rules />`.
+- **Tables, task lists, footnotes** and code with its colors work, a `mermaid` fence is drawn as a diagram, and every heading can be linked to (`#rolling-back`).
+- **`{` and `<` are code in MDX:** write `\{` and `\<` where you mean the characters, except in code.
+- **How it looks** comes from `flamingo/mdx`, which you do not import: Flamingo does.
+- **Text from the database** is for `<Markdown>` of `flamingo/react`, which also makes what others wrote safe to show.
 
 ## Growing Out of It
 
