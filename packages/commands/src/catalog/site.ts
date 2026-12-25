@@ -15,7 +15,7 @@ export const SITE_COMMANDS = [
     title: "Inspect Site",
     description: [
       "Read a site's metadata, Git repo status, or control-plane audit log (choose `section`, default `'summary'`):",
-      "`summary` — name, folder, database collections with document counts and timestamps, deployed routes, installed API IDs, asset count/bytes, rules version, and template status;",
+      "`summary` — name, folder, database collections with document counts and timestamps, deployed routes, installed API IDs, asset count/bytes, and rules version;",
       "`git` — hosted Git remote URL, HEAD, refs, object count, and last deployed commit SHA;",
       "`audit_log` — sharded control-plane audit log (newest first: create/rename/move, rules, roles, checkpoints/rollbacks, Git deploys, API changes; excludes ordinary record CRUD).",
     ].join(" "),
