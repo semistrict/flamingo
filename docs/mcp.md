@@ -82,7 +82,16 @@ The CLI discovers server commands from the public `GET /v1/commands?schemas=1` c
 
 CLI authentication is OAuth 2.1 like every other `/mcp` client: `npx @semistrict/flamingo login` discovers the authorization server from the protected resource metadata, registers the CLI (RFC 7591), runs authorization code + PKCE through a `127.0.0.1` loopback redirect, and stores tokens (refreshed automatically) in `~/.config/flamingo/credentials.json` (mode `0600`; `$FLAMINGO_CONFIG_DIR` or `$XDG_CONFIG_HOME` override). When the browser is on another machine, `login --device` uses [device login](auth-and-sessions.md) instead, whose codes and tokens Flamingo issues itself. For unattended AI coding agents with no browser session, `npx @semistrict/flamingo login --temporary` provisions an instant temporary workspace (default 60 minutes, bounded quotas) and prints a single-use **Claim URL** a human can open to take permanent ownership of the same workspace without losing any work. Headless callers pass an access token with `--token` / `FLAMINGO_TOKEN` (e.g. from the `client_credentials` grant).
 
-`pnpm build:cli` bundles the Node.js entrypoint, dependencies, and embedded guides into `packages/cli/dist/flamingo.tgz`. To release, bump the version in `packages/cli/package.json` and push a matching `cli-vX.Y.Z` tag. For automated releases, configure `semistrict/flamingo` and workflow `release-cli.yml` as the trusted publisher for `@semistrict/flamingo` in the registry. To publish the tested archive manually, run `pnpm publish ./packages/cli/dist/flamingo.tgz --access public`.
+`pnpm build:cli` bundles the Node.js entrypoint, dependencies, and embedded guides into `packages/cli/dist/flamingo.tgz`.
+
+A release publishes two npm packages at the same version: `@semistrict/flamingo-react` (`packages/react/dist-package`), then `@semistrict/flamingo`, whose `eject` writes the first into projects.
+
+1. Deploy the server first: a new CLI may write settings into `flamingo.jsonc` that an older server refuses.
+2. Set the new version in both `packages/cli/package.json` and `packages/react/package.json` (a CLI test compares them).
+3. Push a matching `cli-vX.Y.Z` tag, which runs `release-cli.yml`.
+
+The workflow has to be the trusted publisher of both packages in the registry (repository `semistrict/flamingo`, workflow `release-cli.yml`).
+To publish by hand, run `pnpm publish <path> --access public` for `./packages/react/dist-package` and then for `./packages/cli/dist/flamingo.tgz`.
 
 ## Agent Workflow Pattern (Recommended Loop)
 
