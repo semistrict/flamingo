@@ -238,6 +238,8 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
     expect(shell.uploads).toEqual([{ filename: "a.bin", mimeType: "application/octet-stream", bytes: [1, 2, 3] }]);
     await db.collection("notes").create({ file: Asset.fromBlob(new Blob([new Uint8Array([4, 5])]), "b.bin") });
     expect(shell.uploads[1]).toEqual({ filename: "b.bin", mimeType: "application/octet-stream", bytes: [4, 5], blob: true });
+    await db.collection("notes").create({ file: Asset.fromFile(new File([new Uint8Array([6])], "chosen.png", { type: "image/png" })) });
+    expect(shell.uploads[2]).toEqual({ filename: "chosen.png", mimeType: "image/png", bytes: [6], blob: true });
 
     const snapshots: Array<{ titles: unknown[]; seq: number }> = [];
     const unsubscribe = await new Promise<() => void>((resolve) => {

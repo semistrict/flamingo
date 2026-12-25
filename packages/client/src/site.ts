@@ -180,7 +180,9 @@ export class BridgeTransport implements FlamingoTransport {
   async uploadAsset(data: UploadBody, filename: string, mimeType: string): Promise<{ $asset: string }> {
     try {
       // A Blob crosses the MessagePort as a stream; the shell uploads it (in parts when large).
-      return await this.bridge.uploadAsset(data, filename, mimeType);
+      // Cap'n Web knows no File, which is what a file field gives. A Blob of it copies nothing.
+      const body = data instanceof File ? new Blob([data], { type: data.type }) : data;
+      return await this.bridge.uploadAsset(body, filename, mimeType);
     } catch (err) {
       throw normalizeRpcError(err);
     }
