@@ -41,7 +41,7 @@ A site served by Flamingo needs no build and no installation: `flamingo/react` a
 
 | Hook | Gives |
 | --- | --- |
-| `useSite()` | the site: `db`, `location`, `navigate()` |
+| `useSite()` | `db`, the site's database, and `site`: `site.navigate("/tasks/42")`, `site.download(text, "tasks.csv")`, `site.viewer` |
 | `useViewer()` | who is looking at the page |
 | `useLocation()` | the address within the site, rendering again when it changes. Plain `<a href="/tasks/42">` links move within the app |
 | `useLive(collection, options)` | the records of a collection, kept up to date. `null` waits until there is a collection. Options may be written inline: only a change in what they say asks again |
@@ -110,7 +110,7 @@ import { DataTable } from "flamingo/table";
   ]}
   search="Search orders"
   defaultSort={{ id: "data.total", desc: true }}
-  onRowClick={(order) => navigate(`/orders/${order.id}`)}
+  onRowClick={(order) => site.navigate(`/orders/${order.id}`)}
   actions={(chosen, clear) => <Button onClick={() => archive.run(chosen).then(clear)}>Archive</Button>}
   exportAs="orders.csv"
 />

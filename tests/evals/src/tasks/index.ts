@@ -1,12 +1,15 @@
 import type { EvalTask } from "../task.ts";
 import { collabBoard } from "./collab-board.ts";
 import { guestbook } from "./guestbook.ts";
+import { handbookSearch } from "./handbook-search.ts";
+import { laptopRegister } from "./laptop-register.ts";
 import { onCallGuide } from "./on-call-guide.ts";
 import { openDealsReport } from "./open-deals-report.ts";
 import { ordersLookup } from "./orders-lookup.ts";
 import { ownNotes } from "./own-notes.ts";
 import { privateSalaries } from "./private-salaries.ts";
 import { renameField } from "./rename-field.ts";
+import { shiftHandover } from "./shift-handover.ts";
 import { stockCheck } from "./stock-check.ts";
 import { suggestionBox } from "./suggestion-box.ts";
 import { supportLoad } from "./support-load.ts";
@@ -23,4 +26,7 @@ export const TASKS: readonly EvalTask[] = [
   supportLoad,
   stockCheck,
   onCallGuide,
+  laptopRegister,
+  shiftHandover,
+  handbookSearch,
 ];
