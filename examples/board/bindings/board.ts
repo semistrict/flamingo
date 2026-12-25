@@ -220,7 +220,6 @@ interface MessageDoc {
   threadIn: string | null;
   replyTo: string | null;
   sort: string;
-  day: string;
   at: string;
   author: StoredActor;
   by: string;
@@ -673,7 +672,6 @@ class Store {
         threadIn: root ? null : channelId,
         replyTo: root ? (draft.replyTo ?? root.id) : null,
         sort: id,
-        day: at.slice(0, 10),
         at,
         author,
         by: author.key,
@@ -698,9 +696,6 @@ class Store {
       );
       if (task) operations.push({ op: "create", collection: "tasks", id, data: { ...task } });
       if (keyPath) operations.push({ op: "create", collection: "keys", id: keyPath, data: { message: id, text: content.text } });
-      if (!(await this.get(`days/${message.day}`))) {
-        operations.push({ op: "create", collection: "days", id: message.day, data: { day: message.day } });
-      }
       if (root) {
         operations.push({
           op: "update",
@@ -1132,7 +1127,7 @@ class Message extends RpcTarget {
 
   async #newerThan(root: Stored<MessageDoc>, after: string, reader: StoredActor): Promise<Stored<MessageDoc> | undefined> {
     if (root.data.lastSort <= after) return undefined;
-    const thread = await this.#self.store.all<MessageDoc>({ collection: "messages", where: { root: root.id } });
+    const thread = await this.#self.store.all<MessageDoc>({ collection: "messages", where: { root: root.id }, orderBy: [{ field: "sort", dir: "asc" }] });
     return thread.find(({ id, data }) => id > after && data.by !== reader.key);
   }
 
@@ -1808,32 +1803,28 @@ async function messageMatcher(
 async function findMessages(store: Store, filter: MessageFilter, names: Map<string, string>): Promise<Array<Stored<MessageDoc>>> {
   const limit = Math.min(100, Math.max(1, filter.limit ?? 30));
   const matches = await messageMatcher(store, filter, names);
-  // A thread or a channel is read on its own; the whole board day by day, latest first.
-  let scopes: Array<Record<string, string>>;
+  let where: Record<string, unknown> = {};
   const channel = filter.channel?.endsWith("/") ? undefined : filter.channel;
-  if (filter.thread !== undefined) scopes = [{ root: filter.thread }];
+  if (filter.thread !== undefined) where = { root: filter.thread };
   else if (channel !== undefined) {
     const id = [...names].find(([, name]) => name === channel)?.[0];
-    scopes = id ? [{ channel: id }] : [];
-  } else {
-    const days = await store.all<{ day: string }>({ collection: "days", orderBy: [{ field: "day", dir: "desc" }] });
-    scopes = days.map(({ data }) => ({ day: data.day }));
+    if (!id) return [];
+    where = { channel: id };
   }
+  if (filter.after !== undefined) where = { ...where, sort: { $gt: filter.after } };
   const found: Array<Stored<MessageDoc>> = [];
-  for (const where of scopes) {
-    let cursor: string | null = null;
-    do {
-      const page: { records: FlamingoRecord[]; nextCursor: string | null } = await store.db.query({
-        collection: "messages", where, orderBy: [{ field: "sort", dir: "desc" }], limit: 100, cursor,
-      });
-      cursor = page.nextCursor;
-      for (const message of page.records as unknown as Array<Stored<MessageDoc>>) {
-        if (filter.after !== undefined && message.id <= filter.after) return found.reverse();
-        if (await matches(message)) found.push(message);
-        if (found.length === limit) return found.reverse();
-      }
-    } while (cursor);
-  }
+  let cursor: string | null = null;
+  // Latest first, page by page, until there are enough.
+  do {
+    const page: { records: FlamingoRecord[]; nextCursor: string | null } = await store.db.query({
+      collection: "messages", where, orderBy: [{ field: "sort", dir: "desc" }], limit: 100, cursor,
+    });
+    cursor = page.nextCursor;
+    for (const message of page.records as unknown as Array<Stored<MessageDoc>>) {
+      if (await matches(message)) found.push(message);
+      if (found.length === limit) return found.reverse();
+    }
+  } while (cursor);
   return found.reverse();
 }
 
@@ -1842,25 +1833,19 @@ async function onNewMessages(
   store: Store,
   where: Record<string, string>,
   onMessage: (message: Stored<MessageDoc>) => void | Promise<void>,
-): Promise<Pick<FlamingoWatch, "close">> {
+): Promise<FlamingoWatch> {
   const since = newId();
   const seen = new Set<string>();
-  const follow = (scope: Record<string, string>) =>
-    store.db.watch({ collection: "messages", where: scope, orderBy: [{ field: "sort", dir: "desc" }], limit: 100 }, async (event) => {
-      if (event.type === "error") return console.warn("stopped following messages:", event.message);
-      if (event.type === "update" || event.type === "delete" || event.type === "leave") return;
-      const records = event.type === "snapshot" ? [...event.records].reverse() : [event.record];
-      for (const record of records as unknown as Array<Stored<MessageDoc>>) {
-        if (record.id.slice(0, 10) < since.slice(0, 10) || seen.has(record.id)) continue;
-        seen.add(record.id);
-        await onMessage(record);
-      }
-    });
-  // A query reads only so many documents: without a scope, today's and, for a wait over midnight, tomorrow's.
-  const day = (offset: number) => ({ day: new Date(Date.now() + offset * UNITS.d!).toISOString().slice(0, 10) });
-  const scopes = Object.keys(where).length ? [where] : [day(0), day(1)];
-  const watches = await Promise.all(scopes.map(follow));
-  return { close: () => watches.forEach((watch) => watch.close()) };
+  return store.db.watch({ collection: "messages", where, orderBy: [{ field: "sort", dir: "desc" }], limit: 100 }, async (event) => {
+    if (event.type === "error") return console.warn("stopped following messages:", event.message);
+    if (event.type === "update" || event.type === "delete" || event.type === "leave") return;
+    const records = event.type === "snapshot" ? [...event.records].reverse() : [event.record];
+    for (const record of records as unknown as Array<Stored<MessageDoc>>) {
+      if (record.id.slice(0, 10) < since.slice(0, 10) || seen.has(record.id)) continue;
+      seen.add(record.id);
+      await onMessage(record);
+    }
+  });
 }
 
 async function findTasks(store: Store, filter: TaskFilter, names: ReadonlyMap<string, string>): Promise<Array<Stored<TaskDoc>>> {
@@ -1940,7 +1925,6 @@ async function planTasks(self: Self, tasks: PlannedTask[]): Promise<Record<strin
   return settle(async () => {
     const now = Date.now();
     const at = new Date(now).toISOString();
-    const day = at.slice(0, 10);
     const ids = new Map(ordered.map((task, i) => [task.key, newId(now + i)]));
     const operations: FlamingoBatchOperation[] = [];
     const notices: FlamingoBatchOperation[] = [];
@@ -1961,7 +1945,7 @@ async function planTasks(self: Self, tasks: PlannedTask[]): Promise<Record<strin
       const needs = [...new Set((task.needs ?? []).map((need) => ids.get(need) ?? need))];
       const doc = newTask({ id, channel, text: contents[i]!.text, by, assignee: task.assignee ?? null, needs, waiting, at });
       const message: MessageDoc = {
-        channel, root: id, threadIn: channel, replyTo: null, sort: id, day, at, author: by, by: by.key, ...contents[i]!,
+        channel, root: id, threadIn: channel, replyTo: null, sort: id, at, author: by, by: by.key, ...contents[i]!,
         reactions: {}, attachments: [], revision: 1, editedAt: null, deletedAt: null, schedule: null,
         replies: 0, lastSort: id, lastAt: at, lastBy: by.name, followers: [by.key], task: doc.state,
       };
@@ -1975,7 +1959,6 @@ async function planTasks(self: Self, tasks: PlannedTask[]): Promise<Record<strin
       const threads = ordered.filter((task) => channels.get(channelName(task.channel)) === id).length;
       operations.push({ op: "update", path: `channels/${id}`, data: { threads: { $inc: threads }, lastAt: at } });
     }
-    if (!(await store.get(`days/${day}`))) operations.push({ op: "create", collection: "days", id: day, data: { day } });
     await store.commit(operations, notices);
     return Object.fromEntries(ids);
   });

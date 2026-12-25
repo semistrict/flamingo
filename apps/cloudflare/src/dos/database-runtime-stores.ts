@@ -136,8 +136,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     expandRecordAssets: (record, auth, origin) => assetsStore.expandRecordAssets(record, auth, origin),
     queryPageSync: (hydrated, req, onRead) => queryRunner.queryPageSync(hydrated, req, onRead),
     finishQueryPage: (hydrated, req, page, origin) => queryRunner.finishQueryPage(hydrated, req, page, origin),
-    findAuthorizedQueryMatchesSync: (hydrated, req, onRead) =>
-      queryRunner.findAuthorizedQueryMatchesSync(hydrated, req, onRead),
+    leadingMatchesSync: (hydrated, req, onRead) => queryRunner.leadingMatchesSync(hydrated, req, onRead),
   });
 
   const sessions = new DatabaseSessionsStore({

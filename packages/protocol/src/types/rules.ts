@@ -12,11 +12,21 @@ const CompositeIndexFieldSchema = z.object({
   dir: z.enum(["asc", "desc"]).default("asc"),
 });
 
+/** Most fields one ordered index may list. */
+export const MAX_INDEX_FIELDS = 6;
+
+/**
+ * An ordered index over the documents of a collection: queries that filter by equality on its
+ * leading fields and order by its remaining ones read their results in order, and stop at their
+ * limit.
+ */
 export const CompositeIndexSpecSchema = z.object({
   name: z.string().min(1),
+  /** A collection path, e.g. `tasks` or `channels/{channelId}/messages`; for a collection group, its name. */
   collection: z.string().min(1),
+  /** Serve queries over every collection named `collection`, instead of those over one. */
   collectionGroup: z.boolean().default(false),
-  fields: z.array(CompositeIndexFieldSchema).min(2).max(6),
+  fields: z.array(CompositeIndexFieldSchema).min(1).max(MAX_INDEX_FIELDS),
 });
 export type CompositeIndexSpec = z.infer<typeof CompositeIndexSpecSchema>;
 
@@ -63,7 +73,7 @@ export const RulesSourceSchema = z
 /**
  * Everything a site enforces about its database (loaded from Git):
  * - `rules`: Security Rules source text (`match /users/{userId} { ... }`).
- * - `indexes`: composite indexes.
+ * - `indexes`: ordered indexes, which let queries read only the page they return.
  * - `indexedFields`: opt-in equality indexes, which let queries skip scanning.
  * - `fullTextFields` / `vectorFields`: opt-in full-text and vector search indexes.
  */

@@ -111,13 +111,13 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 400,
     retryable: false,
     defaultHint:
-      "Declare details.suggestedIndexedFields in flamingo.jsonc (`indexedFields`) and deploy via Git (`flamingo deploy` or `git push`), or add an equality filter on one of details.indexableFields, or query a narrower (sub)collection.",
+      "Add details.suggestedIndex to `indexes` in flamingo.jsonc (the query then reads only the page it returns), or details.suggestedIndexedFields to `indexedFields`, and deploy via Git (`flamingo deploy` or `git push`), or add an equality filter on one of details.indexableFields, or query a narrower (sub)collection.",
   },
   INDEX_REBUILDING: {
     status: 503,
     retryable: true,
     defaultHint:
-      "The database is rebuilding its indexes after a change to its indexed, full-text or vector fields, and this query cannot be answered completely until that finishes. Retry with backoff; it usually takes seconds to minutes.",
+      "The database is rebuilding its indexes after a change to its ordered, equality, full-text or vector fields, and this query cannot be answered completely until that finishes. Retry with backoff; it usually takes seconds to minutes.",
   },
   DOCUMENT_TOO_LARGE: {
     status: 413,

@@ -1,6 +1,5 @@
 import {
-  orderedRecords,
-  queryOrder,
+  sortRecords,
   type AuthContext,
   type LiveQueryServerFrame,
   type OrderByClause,
@@ -87,22 +86,43 @@ export function isLiveSubMemberSync(
   return Boolean(row);
 }
 
-/** Use the same index, scan budgets and ordering as the initial snapshot. */
-export function listCandidateRecordsForSubSync(
+/**
+ * The first `limit` documents a subscription's filter matches that `accept` takes, with the same
+ * indexes, scan limits and order as the initial snapshot.
+ */
+export function firstAcceptedForSubSync(
   ctx: LiveQueryContext,
   sub: Pick<DepSubRow, "collection_path" | "collection_group" | "recursive">,
   filter: Pick<QueryRequest, "where" | "orderBy">,
+  limit: number,
+  accept: (record: RecordEnvelope) => boolean,
 ): RecordEnvelope[] {
+  const accepted: RecordEnvelope[] = [];
+  if (limit <= 0) return accepted;
   const scope = queryScopeOf({
     collection: sub.collection_path,
     collectionGroup: sub.collection_group === 1,
     recursive: sub.recursive === 1,
   });
-  const { candidates } = ctx.deps.query.candidatesSync(scope, filter);
-  const matched = candidates
-    .map((rec) => ctx.deps.hydrateLiveParticipants(rec))
-    .filter((rec) => matchesWhere(rec, filter.where));
-  return orderedRecords(matched, queryOrder(filter)).map(({ record }) => record);
+  const matches = (candidates: readonly RecordEnvelope[]) =>
+    candidates.map((rec) => ctx.deps.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, filter.where));
+  /** Whether `limit` is reached. */
+  const take = (records: Iterable<RecordEnvelope>) => {
+    for (const rec of records) {
+      if (accept(rec)) accepted.push(rec);
+      if (accepted.length >= limit) return true;
+    }
+    return false;
+  };
+
+  const ordered = ctx.deps.query.orderedCandidatesSync(scope, filter);
+  if (!ordered) {
+    take(sortRecords(matches(ctx.deps.query.candidatesSync(scope, filter).candidates), filter.orderBy));
+    return accepted;
+  }
+  for (const batch of ordered.batchesSync(limit)) if (take(matches(batch))) return accepted;
+  ordered.assertAllRead();
+  return accepted;
 }
 
 export function isListAllowed(

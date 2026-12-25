@@ -14,6 +14,7 @@ import { DatabaseKeyring } from "./database-keyring.ts";
 import { DatabaseLogStore } from "./database-logs.ts";
 import { DatabaseObjects } from "./database-objects.ts";
 import { IndexRebuild } from "./index-rebuild.ts";
+import { OrderedIndex } from "./ordered-index.ts";
 import { DatabaseQuery } from "./database-query.ts";
 import { PageApiStore } from "./page-apis.ts";
 import { PageViews } from "./page-views.ts";
@@ -101,7 +102,8 @@ export function createDatabaseCoreStores(hooks: DatabaseCoreStoreHooks): Databas
     rules: () => hooks.loadRulesBundleSync(),
     ftsAvailable: () => hooks.ftsAvailable(),
   };
-  const indexes = new DatabaseIndexes(indexDeps);
+  const ordered = new OrderedIndex(indexDeps);
+  const indexes = new DatabaseIndexes({ ...indexDeps, ordered });
   const indexRebuild = new IndexRebuild({
     meta,
     transactionSync: storage.transactionSync,
@@ -114,6 +116,7 @@ export function createDatabaseCoreStores(hooks: DatabaseCoreStoreHooks): Databas
   const query = new DatabaseQuery({
     ...indexDeps,
     records,
+    ordered,
     indexesCurrentSync: () => hooks.scheduleReindexUnless(indexRebuild.currentSync()),
     fullTextCurrentSync: () => hooks.scheduleReindexUnless(indexRebuild.fullTextCurrentSync()),
   });

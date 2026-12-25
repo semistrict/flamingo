@@ -167,7 +167,8 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
     "  // Equality-indexed fields (nothing is indexed unless declared; queries read at most 5000 documents):",
     '  // "indexedFields": [{ "match": "tasks/{taskId}", "fields": ["status"] }],',
     "  // Composite, full-text, or vector index specs:",
-    '  // "indexes": [],',
+    '  // Ordered indexes: a query they serve reads only the page it returns, however long the list:',
+    '  // "indexes": [{ "name": "latest", "collection": "tasks", "fields": [{ "field": "createdAt", "dir": "desc" }] }],',
     ...(withSite
       ? [
           '  "site": {',

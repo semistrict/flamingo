@@ -7,6 +7,7 @@ import { CHECKPOINT_COLUMN_MIGRATIONS, CHECKPOINTS_TABLES_SQL } from "./database
 import { GIT_TABLES_SQL } from "./database-git.ts";
 import { IDEMPOTENCY_TABLE_SQL } from "./database-idempotency.ts";
 import { FULL_TEXT_TABLE_SQL, INDEX_TABLES_SQL, VECTOR_TABLES_SQL } from "./database-indexes.ts";
+import { ORDERED_INDEX_TABLES_SQL } from "./ordered-index.ts";
 import { KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { KEY_TABLES_SQL } from "./database-keyring.ts";
 import { META_TABLE_SQL, USAGE_OUTBOX_TABLE_SQL } from "./database-lifecycle.ts";
@@ -58,6 +59,7 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
     ${RULES_TABLES_SQL}
 
     ${INDEX_TABLES_SQL}
+    ${ORDERED_INDEX_TABLES_SQL}
 
     ${ASSET_TABLES_SQL}
 

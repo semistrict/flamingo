@@ -6,7 +6,6 @@ function isOrgMember() {
 match /channels/{channel} { allow read: if isOrgMember(); }
 match /messages/{message} { allow read: if isOrgMember(); }
 match /tasks/{task} { allow read: if isOrgMember(); }
-match /days/{day} { allow read: if isOrgMember(); }
 match /people/{person} { allow read: if isOrgMember(); }
 match /schemas/{schema} { allow read: if isOrgMember(); }
 

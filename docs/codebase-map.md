@@ -34,7 +34,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `member-do.ts`, `member-workspace.ts`, `provider-accounts.ts`, `session-threads.ts` | Per-org member state: personal inbox & starred/recent workspace state, encrypted personal OAuth provider accounts & consents, and active agent thread sessions |
 | `database-do.ts` | Core per-database actor orchestrating records, Security Rules, LiveQuery WebSocket hibernation, assets, checkpoints, and usage |
 | `database-query.ts` | Extracted query execution planner: collection/group/subtree scoping, index candidate selection, FTS5 full-text & vector scoring, and scan-budget enforcement |
-| `database-indexes.ts`, `index-rebuild.ts` | Extracted opt-in equality/composite/full-text/vector index maintenance, reference integrity tracking, and background index rebuild state machine |
+| `database-indexes.ts`, `ordered-index.ts`, `index-rebuild.ts` | Extracted opt-in equality/ordered/full-text/vector index maintenance, reference integrity tracking, and background index rebuild state machine |
 | `record-store.ts`, `data-codec.ts`, `record-cipher.ts` | Plain-text SQLite `_records` storage and column codec (with legacy envelope opening support) |
 | `database-keyring.ts`, `database-key-material.ts`, `secret-store.ts` | Platform-wrapped database data keys and write-only `$secret` sealing/redaction |
 | `database-objects.ts`, `asset-uploads.ts` | R2 `$asset` lifecycle, ref-counting, per-object SSE-C key derivation, and single/multipart upload coordination |

@@ -24,6 +24,7 @@ import {
   matchesWhere,
   selectRecordFields,
   toBase64Url,
+  type QueryScope,
 } from "@flamingo/core";
 import type { DatabaseAssetsStore } from "./database-assets.ts";
 import type { DatabaseLiveQuery } from "./database-live-query.ts";
@@ -45,9 +46,12 @@ export interface QueryPage {
   indexUsed: string;
 }
 
+/** What a query matches, and how its rules see it. */
+type MatchQuery = Pick<QueryRequest, "collection" | "collectionGroup" | "recursive" | "where" | "search" | "vector" | "orderBy" | "limit">;
+
 export interface DatabaseQueryRunnerDependencies {
   /** Candidate planner/scanner for collection, group, subtree, FTS, and vector queries. */
-  query: Pick<DatabaseQuery, "candidatesSync">;
+  query: Pick<DatabaseQuery, "candidatesSync" | "orderedCandidatesSync">;
   /** Assets sub-store for expanding `$asset` download URLs on returned documents. */
   assetsStore: Pick<DatabaseAssetsStore, "expandRecordAssets">;
   /** Security Rules sub-store for per-path `get` and `list` authorization. */
@@ -144,15 +148,9 @@ export class DatabaseQueryRunner {
 
     const order = queryOrder(queryReq);
     const boundary = queryReq.cursor == null ? null : decodeQueryCursor(queryReq.cursor, order);
-    const { matched, scoreByPath, rowsScanned, bytesScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(
-      hydrated,
-      queryReq,
-    );
-    const scored = matched.map((rec) => {
-      const score = scoreByPath.get(rec.path);
-      return score !== undefined ? { ...rec, score } : rec;
-    });
-    const ordered = orderedRecords(scored, order, boundary);
+    const { scope, check } = this.authorizeQuerySync(hydrated, queryReq);
+    const { matched, rowsScanned, bytesScanned, indexUsed } = this.matchesSync(scope, queryReq, check);
+    const ordered = orderedRecords(matched, order, boundary);
     const filtered = ordered.filter(({ record }) => matchesFreeTextRecord(record, needle));
     const pageSlice = filtered.slice(0, limit).map(({ record }) => record);
     const nextCursor = filtered.length > limit ? encodeQueryCursor(filtered[limit - 1]!.key, order) : null;
@@ -175,19 +173,43 @@ export class DatabaseQueryRunner {
     const { limit } = req;
     const order = queryOrder(req);
     const boundary = req.cursor == null ? null : decodeQueryCursor(req.cursor, order);
-    const { matched, scoreByPath, rowsScanned, bytesScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(
-      hydrated,
-      req,
-      onRead,
-    );
+    const page = (matches: ReturnType<typeof orderedRecords>) => ({
+      pageSlice: matches.slice(0, limit).map(({ record }) => record),
+      nextCursor: matches.length > limit ? encodeQueryCursor(matches[limit - 1]!.key, order) : null,
+    });
+
+    const { scope, check } = this.authorizeQuerySync(hydrated, req, onRead);
+    const candidates = this.deps.query.orderedCandidatesSync(scope, req, boundary);
+    if (candidates) {
+      const matched: RecordEnvelope[] = [];
+      for (const batch of candidates.batchesSync(limit + 1)) {
+        matched.push(...check(batch));
+        if (matched.length > limit) break;
+      }
+      if (matched.length <= limit) candidates.assertAllRead();
+      const { rowsScanned, bytesScanned, indexUsed } = candidates;
+      return { ...page(orderedRecords(matched, order)), rulesChecked: matched.length, rowsScanned, bytesScanned, indexUsed };
+    }
+
+    const { matched, scoreByPath, rowsScanned, bytesScanned, indexUsed } = this.matchesSync(scope, req, check);
     const scored = matched.map((rec) => {
       const score = scoreByPath.get(rec.path);
       return score !== undefined ? { ...rec, score } : rec;
     });
-    const ordered = orderedRecords(scored, order, boundary);
-    const pageSlice = ordered.slice(0, limit).map(({ record }) => record);
-    const nextCursor = ordered.length > limit ? encodeQueryCursor(ordered[limit - 1]!.key, order) : null;
-    return { pageSlice, nextCursor, rulesChecked: matched.length, rowsScanned, bytesScanned, indexUsed };
+    return { ...page(orderedRecords(scored, order, boundary)), rulesChecked: matched.length, rowsScanned, bytesScanned, indexUsed };
+  }
+
+  /**
+   * The documents a query matches, as many as the scan limits let it read: all of them, or the
+   * first in its order when an ordered index serves it.
+   */
+  leadingMatchesSync(hydrated: AuthContext, req: MatchQuery, onRead?: (docPath: string) => void): RecordEnvelope[] {
+    const { scope, check } = this.authorizeQuerySync(hydrated, req, onRead);
+    const candidates = this.deps.query.orderedCandidatesSync(scope, req);
+    if (!candidates) return this.matchesSync(scope, req, check).matched;
+    const matched: RecordEnvelope[] = [];
+    for (const batch of candidates.batchesSync(req.limit)) matched.push(...check(batch));
+    return matched;
   }
 
   /** Expand a page's assets for the caller and charge the read. */
@@ -232,62 +254,57 @@ export class DatabaseQueryRunner {
   }
 
   /**
-   * Find every document a query matches (collection, collection group, subtree, full-text or
-   * vector candidates narrowed by `where`) and require `allow list` to hold for all of them
-   * (rules are not filters; throws `RULE_DENIED` otherwise).
+   * Prove a query allowed from its filters alone, before anything is read, so that a denied one
+   * never leaks hidden documents, their values or their number (throws `RULE_DENIED`). That proof
+   * is what lets a query stop reading at its limit. `check` narrows candidates to the matches,
+   * and requires `allow list` to hold for each of them too (rules are not filters).
    */
-  findAuthorizedQueryMatchesSync(
+  private authorizeQuerySync(
     hydrated: AuthContext,
-    req: Pick<
-      QueryRequest,
-      "collection" | "collectionGroup" | "recursive" | "where" | "search" | "vector" | "orderBy" | "limit"
-    >,
+    req: MatchQuery,
     onRead?: (docPath: string) => void,
-  ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; bytesScanned: number; indexUsed: string } {
+  ): { scope: QueryScope; check: (candidates: readonly RecordEnvelope[]) => RecordEnvelope[] } {
     const scope = queryScopeOf(req);
     validateQueryWhere(req.where);
     const collectionPath = scope.kind === "collection" ? scope.collectionPath : null;
     const rulesScope =
       scope.kind === "collection" ? scope.collectionPath : scope.kind === "group" ? scope.collectionId : scope.prefix;
     const rules = this.deps.rulesStore.rulesForPath(req.collection);
-    const queryAuth = { limit: req.limit, orderBy: req.orderBy, where: req.where };
-    // Statically prove query authorization BEFORE reading candidates so denied queries never leak
-    // hidden document existence, values, or scan limits.
+    const query = { limit: req.limit, orderBy: req.orderBy, where: req.where };
+    const reads = onRead ? { onRead } : {};
     rules.assertQueryAllowed({
       auth: hydrated,
       scope: rulesScope,
       collectionPath,
       ...(scope.kind === "collection" ? {} : { span: scope }),
       documents: [],
-      query: queryAuth,
-      ...(onRead ? { onRead } : {}),
+      query,
+      ...reads,
     });
-    const { candidates, scoreByPath, indexUsed, bytesScanned } = this.deps.query.candidatesSync(scope, req);
-    const matched = candidates.map((rec) => this.deps.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
-    if (matched.length > 0) {
-      rules.assertQueryDocumentsAllowed({
-        auth: hydrated,
-        scope: rulesScope,
-        documents: matched,
-        query: queryAuth,
-        ...(onRead ? { onRead } : {}),
-      });
-    }
-    if (!isCommentsPath(req.collection) && scope.kind !== "collection") {
-      for (const rec of matched) {
-        if (isCommentsPath(rec.path)) {
-          this.deps.rulesStore.rulesForPath(rec.path).assertAllowed({
-            method: "list",
-            path: rec.path,
-            auth: hydrated,
-            resource: rec,
-            query: { limit: req.limit, orderBy: req.orderBy },
-            ...(onRead ? { onRead } : {}),
-          });
-        }
+    // Comments have rules of their own, which a wider query's proof does not cover.
+    const mayHoldComments = !isCommentsPath(req.collection) && scope.kind !== "collection";
+    const check = (candidates: readonly RecordEnvelope[]) => {
+      const matched = candidates.map((rec) => this.deps.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
+      if (matched.length > 0) rules.assertQueryDocumentsAllowed({ auth: hydrated, scope: rulesScope, documents: matched, query, ...reads });
+      for (const rec of mayHoldComments ? matched.filter(({ path }) => isCommentsPath(path)) : []) {
+        this.deps.rulesStore.rulesForPath(rec.path).assertAllowed({
+          method: "list",
+          path: rec.path,
+          auth: hydrated,
+          resource: rec,
+          query: { limit: req.limit, orderBy: req.orderBy },
+          ...reads,
+        });
       }
-    }
-    return { matched, scoreByPath, rowsScanned: candidates.length, bytesScanned, indexUsed };
+      return matched;
+    };
+    return { scope, check };
+  }
+
+  /** Every document a query matches (from its collection, group, subtree, full-text or vector candidates). */
+  private matchesSync(scope: QueryScope, req: MatchQuery, check: (candidates: readonly RecordEnvelope[]) => RecordEnvelope[]) {
+    const { candidates, scoreByPath, indexUsed, bytesScanned } = this.deps.query.candidatesSync(scope, req);
+    return { matched: check(candidates), scoreByPath, rowsScanned: candidates.length, bytesScanned, indexUsed };
   }
 
   async watchRecords(auth: AuthContext, req: RecordsWatchRequest): Promise<RecordsWatchResponse> {

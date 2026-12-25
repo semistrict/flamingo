@@ -6,17 +6,8 @@
   "name": "issue-tracker",
   "description": "Full-featured keyboard-first issue tracker built with Preact + HTM over Flamingo's multiplexed LiveQuery store with shell IndexedDB cache hydration; every write goes through its TRACKER binding.",
   "rules": "flamingo.rules",
-  "indexes": [
-    {
-      "name": "issues_team_status",
-      "collection": "issues",
-      "collectionGroup": false,
-      "fields": [
-        { "field": "teamId", "dir": "asc" },
-        { "field": "status", "dir": "asc" },
-      ],
-    },
-  ],
+  // The latest issues by number, read a page at a time however many there are.
+  "indexes": [{ "name": "issues_number", "collection": "issues", "fields": [{ "field": "number", "dir": "desc" }] }],
   // Equality filters on these fields are index-served (nothing is indexed unless declared).
   "indexedFields": [
     { "match": "issues/{issueId}", "fields": ["teamId", "status", "assignee", "identifier", "cycleId"] },

@@ -53,12 +53,8 @@ export function Stream() {
   useEffect(() => setPages(1), [channel]);
 
   const wanted = channel ? channels.filter(({ data }) => (channel.endsWith("/") ? data.name.startsWith(channel) : data.name === channel)) : [];
-  // Everything is too much to look through for the latest: it is read by day.
-  const days = useLive(() => (channel ? [] : [db.collection("days").live({ orderBy: [{ field: "day", dir: "desc" }], limit: 1000 })]), [db, Boolean(channel)]);
-  const scopes = channel
-    ? wanted.map(({ id }) => ({ channel: { $eq: id } }))
-    : days.records.slice(0, pages * 3).map(({ data }) => ({ day: { $eq: data.day } }));
-  const limit = Math.min(1000, pages * PAGE * (channel ? 1 : 3));
+  const scopes = channel ? wanted.map(({ id }) => ({ channel: { $eq: id } })) : [{}];
+  const limit = Math.min(1000, pages * PAGE);
   const stream = useLive(
     () => scopes.map((where) => db.collection("messages").live({ where, orderBy: [{ field: "sort", dir: "desc" }], limit })),
     [db, JSON.stringify(scopes), limit],
@@ -84,7 +80,7 @@ export function Stream() {
   }, [find, channel, board, latest]);
 
   const shown = find ? (found?.records ?? []) : records;
-  const more = !find && (stream.truncated || (!channel && days.records.length > pages * 3));
+  const more = !find && stream.truncated;
   const only = channel && !channel.endsWith("/") ? wanted[0] : null;
   const following = only?.data.followers.includes(me.key);
   const status = find ? "live" : stream.status === "connecting" && channel && !wanted.length ? "live" : stream.status;

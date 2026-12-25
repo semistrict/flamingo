@@ -159,6 +159,7 @@ export async function purgeAllData(
           DELETE FROM _assets;
           DELETE FROM _records;
           DELETE FROM _index_entries;
+          DELETE FROM _ordered_entries;
           DELETE FROM _vector_entries;
           DELETE FROM _refs;
           DELETE FROM _view_invitations;

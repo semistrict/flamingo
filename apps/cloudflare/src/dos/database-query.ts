@@ -2,6 +2,8 @@ import {
   FlamingoError,
   MAX_QUERY_SCAN_DOCUMENTS,
   parseCollectionPath,
+  type QueryKey,
+  queryOrder,
   type QueryRequest,
   type RecordEnvelope,
 } from "@flamingo/protocol";
@@ -10,15 +12,20 @@ import {
   computeVectorScore,
   decodeFloat32Vector,
   type IndexLookup,
+  type OrderedRead,
   planIndexLookup,
+  planOrderedRead,
   type QueryScope,
   exceededScanLimit,
   scanLimitExceeded,
+  type ScanLimitReason,
   type ScanSize,
+  suggestedIndexFor,
   extractVectorValue,
   vectorFieldsFor,
 } from "@flamingo/core";
 import type { DatabaseIndexDependencies } from "./database-indexes.ts";
+import { OrderedCandidates, type OrderedIndex } from "./ordered-index.ts";
 import type { RecordStore } from "./record-store.ts";
 
 /** A query the stale index (being rebuilt) would serve, which cannot be answered completely meanwhile. */
@@ -137,13 +144,54 @@ function assertVectorDimensions(field: string, expected: number, actual: number)
 
 interface DatabaseQueryDependencies extends DatabaseIndexDependencies {
   records: Pick<RecordStore, "measureWhereSync" | "measureCandidatesSync" | "whereSync" | "atPathsSync">;
+  ordered: Pick<OrderedIndex, "rowsSync">;
   indexesCurrentSync(): boolean;
   fullTextCurrentSync(): boolean;
 }
 
+/** What selects and orders a query's candidates. */
+type CandidateQuery = Pick<QueryRequest, "where" | "search" | "vector" | "orderBy">;
+
 /** Shared candidate executor for ordinary queries, watches and LiveQuery subscriptions. */
 export class DatabaseQuery {
   constructor(private readonly deps: DatabaseQueryDependencies) {}
+
+  /**
+   * A query's candidates in its order, after `after`, read only as far as the caller goes; `null`
+   * if no ordered index serves the query, whose candidates must then all be read
+   * ({@link candidatesSync}).
+   */
+  orderedCandidatesSync(scope: QueryScope, req: CandidateQuery, after: QueryKey | null = null): OrderedCandidates | null {
+    const read = this.planOrderedRead(scope, req, after);
+    if (!read || !this.deps.indexesCurrentSync()) return null;
+    return new OrderedCandidates({
+      read,
+      index: this.deps.ordered,
+      records: this.deps.records,
+      limitExceeded: (indexUsed, reason) => this.scanLimitExceeded(scope, req, indexUsed, reason),
+    });
+  }
+
+  private planOrderedRead(scope: QueryScope, req: CandidateQuery, after: QueryKey | null): OrderedRead | null {
+    if (req.search || req.vector) return null;
+    const bundle = this.deps.rules();
+    const read = planOrderedRead(scope, { where: req.where, order: queryOrder(req), after }, bundle.indexes);
+    if (!read) return null;
+    // Reading the few documents that equal a value beats going through all in order to find them.
+    const { lookup } = planIndexLookup(scope, req.where, bundle);
+    return lookup && !(lookup.kind === "field" && read.pinned.includes(lookup.field)) ? null : read;
+  }
+
+  private scanLimitExceeded(scope: QueryScope, req: CandidateQuery, indexUsed: string, reason: ScanLimitReason): FlamingoError {
+    const bundle = this.deps.rules();
+    return scanLimitExceeded(
+      scope,
+      indexUsed,
+      planIndexLookup(scope, req.where, bundle),
+      reason,
+      req.search || req.vector ? null : suggestedIndexFor(scope, { where: req.where, order: queryOrder(req) }, bundle.indexes),
+    );
+  }
 
   /**
    * Every document a query could match, before `where` filtering: from the vector or full-text
@@ -159,7 +207,7 @@ export class DatabaseQuery {
    * fail with the retryable `INDEX_REBUILDING`, as does a scan over a limit that the index would
    * have narrowed.
    */
-  candidatesSync(scope: QueryScope, req: Pick<QueryRequest, "where" | "search" | "vector">): QueryCandidates {
+  candidatesSync(scope: QueryScope, req: CandidateQuery): QueryCandidates {
     const bundle = this.deps.rules();
     const indexesCurrent = this.deps.indexesCurrentSync();
     const plan = planIndexLookup(scope, req.where, bundle);
@@ -167,7 +215,7 @@ export class DatabaseQuery {
     /** `rebuilding`: the current index would have narrowed these rows (so it is a matter of waiting). */
     const assertScannable = (size: ScanSize, indexUsed: string, rebuilding = false): number => {
       const reason = exceededScanLimit(size);
-      if (reason) throw rebuilding ? indexRebuilding(scope, indexUsed) : scanLimitExceeded(scope, indexUsed, plan, reason);
+      if (reason) throw rebuilding ? indexRebuilding(scope, indexUsed) : this.scanLimitExceeded(scope, req, indexUsed, reason);
       return size.bytes;
     };
     const scanRecords: ScanRecords = (condition, params, indexUsed, rebuilding = false) => {
@@ -185,8 +233,8 @@ export class DatabaseQuery {
     if (req.vector) return this.scoreIndexedVectorsSync(scope, req.vector, assertScannable);
     if (req.search) return this.searchFullTextSync(scope, req.search, assertScannable);
 
-    const awaitingIndex = plan.lookup?.kind === "field" && !indexesCurrent;
-    const lookup = awaitingIndex ? null : plan.lookup;
+    const awaitingIndex = !indexesCurrent && (plan.lookup?.kind === "field" || this.planOrderedRead(scope, req, null) !== null);
+    const lookup = plan.lookup?.kind === "field" && !indexesCurrent ? null : plan.lookup;
     const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, lookup);
     const { records, bytesScanned } = scanRecords(where, params, indexUsed, awaitingIndex);
     return { candidates: records, scoreByPath: new Map(), indexUsed, bytesScanned };

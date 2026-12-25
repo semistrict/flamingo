@@ -280,7 +280,7 @@ Use \`npx @semistrict/flamingo watch\` for live WebSocket subscriptions (collect
 
 ## 8. Self-Healing Errors
 
-Every failure prints \`CODE: message\`, concise \`Details:\` (when present), and \`Hint: ...\` to stderr — or pass \`--json-errors\` to emit the full canonical \`{ error: { code, message, retryable, details, hint } }\` JSON envelope on stderr. Follow the hint (e.g. \`SCAN_LIMIT_EXCEEDED\` gives \`details.suggestedIndexedFields\` for \`indexedFields\`, \`INDEX_REQUIRED\` is reserved for composite indexes, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`npx @semistrict/flamingo login\`). Run \`npx @semistrict/flamingo docs errors\` for the full error catalog.
+Every failure prints \`CODE: message\`, concise \`Details:\` (when present), and \`Hint: ...\` to stderr — or pass \`--json-errors\` to emit the full canonical \`{ error: { code, message, retryable, details, hint } }\` JSON envelope on stderr. Follow the hint (e.g. \`SCAN_LIMIT_EXCEEDED\` gives \`details.suggestedIndex\` for \`indexes\` and \`details.suggestedIndexedFields\` for \`indexedFields\`, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`npx @semistrict/flamingo login\`). Run \`npx @semistrict/flamingo docs errors\` for the full error catalog.
 `;
 
 function extractAgentBoardSkill(): string {

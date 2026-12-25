@@ -5,6 +5,7 @@ import {
   matchPathTemplate,
   normalizePath,
   validateQueryWhere,
+  type CompositeIndexSpec,
   type IndexedFieldsSpec,
   type QueryWhere,
   type RulesDiagnostic,
@@ -73,13 +74,17 @@ export function extractIndexEntries(data: Record<string, unknown>, fields: reado
   return entries;
 }
 
-/** Why `field` cannot be declared in `indexedFields`, or `null` when it can. */
-export function indexedFieldProblem(field: string): string | null {
+/** Why `field` cannot name a field of a document's data, or `null` when it can. */
+export function dataFieldProblem(field: string): string | null {
   const segments = field.split(".");
   if (segments.some((segment) => segment.length === 0)) return "has an empty path segment";
   if (segments.some((segment) => segment.startsWith("$"))) return "has a segment starting with '$'";
-  if (isSystemQueryField(field)) return "is a system field, not document data";
   return null;
+}
+
+/** Why `field` cannot be declared in `indexedFields`, or `null` when it can. */
+export function indexedFieldProblem(field: string): string | null {
+  return dataFieldProblem(field) ?? (isSystemQueryField(field) ? "is a system field, not document data" : null);
 }
 
 /** Diagnostics for `indexedFields` declarations that `rules_plan` / `rules_apply` reject. */
@@ -185,18 +190,19 @@ function asIndexScalar(value: unknown): IndexScalar | null {
 }
 
 /**
- * Scalar equalities every match of `where` satisfies: `field: value` and `field: { $eq: value }`
- * at the top level or inside `$and` (never inside `$or`).
+ * The conditions every match of `where` satisfies, by field: those at the top level or inside
+ * `$and` (never inside `$or`).
  */
+export function conjunctiveConditions(where: QueryWhere | undefined): Array<[field: string, condition: unknown]> {
+  return Object.entries(where ?? {}).flatMap(([key, condition]): Array<[string, unknown]> => {
+    if (key === "$and") return Array.isArray(condition) ? condition.flatMap((clause) => conjunctiveConditions(clause as QueryWhere)) : [];
+    return key.startsWith("$") ? [] : [[key, condition]];
+  });
+}
+
+/** Scalar equalities every match of `where` satisfies: `field: value` and `field: { $eq: value }`. */
 export function conjunctiveEqualities(where: QueryWhere | undefined): QueryEquality[] {
-  if (!where) return [];
-  const out: QueryEquality[] = [];
-  for (const [key, condition] of Object.entries(where)) {
-    if (key === "$and") {
-      if (Array.isArray(condition)) for (const clause of condition) out.push(...conjunctiveEqualities(clause as QueryWhere));
-      continue;
-    }
-    if (key.startsWith("$")) continue;
+  return conjunctiveConditions(where).flatMap(([field, condition]) => {
     const isOperators =
       condition !== null &&
       typeof condition === "object" &&
@@ -204,9 +210,8 @@ export function conjunctiveEqualities(where: QueryWhere | undefined): QueryEqual
       Object.keys(condition).length > 0 &&
       Object.keys(condition).every((op) => op.startsWith("$"));
     const value = asIndexScalar(isOperators ? (condition as { $eq?: unknown }).$eq : condition);
-    if (value !== null) out.push({ field: key, value });
-  }
-  return out;
+    return value === null ? [] : [{ field, value }];
+  });
 }
 
 /** How a query narrows its candidates before reading documents. */
@@ -268,7 +273,7 @@ export function planIndexLookup(
  * a wildcard, or every document for a collection group (only a leading `{document=**}` reaches
  * a group at every depth). Subtrees are never index-served.
  */
-function suggestedMatchFor(scope: QueryScope): string | null {
+export function suggestedMatchFor(scope: QueryScope): string | null {
   if (scope.kind === "group") return "{document=**}";
   if (scope.kind === "subtree") return null;
   const segments = normalizePath(scope.collectionPath).split("/");
@@ -296,11 +301,6 @@ export function describeScope(scope: QueryScope): string {
   }
 }
 
-/**
- * The self-healing `SCAN_LIMIT_EXCEEDED` error of a query that would read more than
- * `MAX_QUERY_SCAN_DOCUMENTS` candidates: what was scanned, which fields could narrow it, and
- * (when it filters on undeclared fields) the `indexedFields` entry that would.
- */
 /** How much a query's candidates would read, measured before any of them is loaded. */
 export interface ScanSize {
   /** Candidate documents (or vector entries), counted no further than one past the document limit. */
@@ -324,16 +324,27 @@ const MOVE_TO_FILES = "move large values out of the documents into files (`$asse
 /**
  * The self-healing `SCAN_LIMIT_EXCEEDED` error of a query whose candidates exceed `reason`'s
  * limit: `details` names the limit hit and how the query could be narrowed (`indexableFields`,
- * `suggestedIndexedFields`). Over the byte limit, documents too large to read together can also
+ * `suggestedIndexedFields`, and `suggestedIndex`, the ordered index with which it would read only
+ * the page it returns). Over the byte limit, documents too large to read together can also
  * be made smaller, by moving large values into files.
  */
-export function scanLimitExceeded(scope: QueryScope, indexUsed: string, plan: IndexPlan, reason: ScanLimitReason): FlamingoError {
+export function scanLimitExceeded(
+  scope: QueryScope,
+  indexUsed: string,
+  plan: IndexPlan,
+  reason: ScanLimitReason,
+  suggestedIndex: CompositeIndexSpec | null = null,
+): FlamingoError {
   const suggestion = plan.suggestedIndexedFields;
   const indexable = plan.indexableFields.length > 0 ? plan.indexableFields.map((f) => `'${f}'`).join(", ") : null;
   const bytes = reason === "bytes";
+  const orderedRemedy = suggestedIndex
+    ? [`add ${JSON.stringify(suggestedIndex)} to \`indexes\` in flamingo.jsonc and deploy, so the query reads only the page it returns`]
+    : [];
   const remedies = suggestion
     ? [
         `add ${JSON.stringify(suggestion)} to \`indexedFields\` in flamingo.jsonc and deploy via Git (\`flamingo deploy\`) so the equality filter is index-served`,
+        ...orderedRemedy,
         ...(bytes ? ["query a narrower (sub)collection", MOVE_TO_FILES] : []),
       ]
     : scope.kind === "subtree"
@@ -342,6 +353,7 @@ export function scanLimitExceeded(scope: QueryScope, indexUsed: string, plan: In
           ...(bytes ? [MOVE_TO_FILES] : []),
         ]
       : [
+          ...orderedRemedy,
           indexable
             ? `add an equality filter on an indexed field (${indexable})`
             : "declare an indexed field for this collection in flamingo.jsonc (`indexedFields`), deploy via Git (`flamingo deploy`), and filter on it by equality",
@@ -359,6 +371,7 @@ export function scanLimitExceeded(scope: QueryScope, indexUsed: string, plan: In
       indexUsed,
       indexableFields: plan.indexableFields,
       ...(suggestion ? { suggestedIndexedFields: suggestion } : {}),
+      ...(suggestedIndex ? { suggestedIndex } : {}),
     },
     hint,
   });

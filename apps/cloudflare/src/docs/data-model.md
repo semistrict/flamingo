@@ -111,7 +111,7 @@ const page = await db.collection("projects/prj_1/tasks").query({
 | Operator | Meaning |
 | :--- | :--- |
 | `$eq` / `$ne` | Equals / not equals |
-| `$gt` / `$gte` / `$lt` / `$lte` | Numeric or lexicographical comparison |
+| `$gt` / `$gte` / `$lt` / `$lte` | Numeric or lexicographical comparison with a number or a string; values of another type (or missing) never match. A `$ts` timestamp compares as a number, its epoch milliseconds |
 | `$in` / `$nin` | Value is / is not in array (up to 30 items) |
 | `$contains` / `$containsAny` | Array field contains value / any of values |
 | `$exists` | Field exists (`true`) or is absent (`false`) |
@@ -146,7 +146,9 @@ const tree = await db.queryTree("channels/dev", {
 
 A query reads its candidate documents, filters them with `where`, checks `allow list` on every match, then sorts and paginates. **A query may read at most 5000 candidate documents** (`MAX_QUERY_SCAN_DOCUMENTS`; for vector search, 5000 vectors to score), **holding at most 16 MiB** as stored (`MAX_QUERY_SCAN_BYTES`: their bodies, plus the vectors a vector search scores). One that needs more fails with `SCAN_LIMIT_EXCEEDED` before reading any of them, instead of returning partial results. A single document of the largest size (1 MiB) always fits; many large documents may not, so keep large values in files (`$asset` fields) rather than in documents you query in bulk. LiveQuery subscriptions and `records_watch` count as queries; reading one document by path never does.
 
-Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in `flamingo.jsonc` and deploy via Git (`flamingo deploy` / `git push`; existing documents are backfilled in the background, in batches; a small database is done when the push returns, a large one shortly after). Until it is done, queries scan instead; a query over either limit that the new index will serve, and full-text search, fail with the retryable `INDEX_REBUILDING` meanwhile, and vector search scores the documents directly:
+**A list that keeps growing needs an [ordered index](#ordered-indexes-lists-that-keep-growing)**, with which a query reads only the page it returns.
+
+Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it**. Fields to look up by equality go in `indexedFields` in `flamingo.jsonc`; deploy via Git (`flamingo deploy` / `git push`; existing documents are backfilled in the background, in batches; a small database is done when the push returns, a large one shortly after). Until it is done, queries scan instead; a query over either limit that the new index will serve, and full-text search, fail with the retryable `INDEX_REBUILDING` meanwhile, and vector search scores the documents directly:
 
 ```jsonc
 // flamingo.jsonc
@@ -161,8 +163,32 @@ Without an index, the candidates are every document in the queried collection (o
 - Fields may be dotted paths into nested maps (`address.city`); arrays index each element.
 - An equality filter on a declared field (`status: "open"` or `status: { $eq: "open" }`, at the top level or inside `$and`) then reads only the matching documents. Equality on `id` always reads just that document.
 - The index must cover **every** document the query could match: `tasks/{taskId}` serves queries on `tasks`, and `users/{userId}/notes/{noteId}` serves every user's `notes`. Collection-group queries are served only by `{document=**}`; recursive subtree queries are never index-served.
-- Range filters (`$gt`, …), `$in`, `$contains`, `$or` branches and `orderBy` never use these indexes.
+- Range filters (`$gt`, …), `$in`, `$contains`, `$or` branches and `orderBy` never use these indexes: they need an ordered index (below).
 - Git push validation rejects field paths with empty or `$`-prefixed segments, system fields such as `id` or `createdAt`, and fields that are also `vectorFields`.
+
+### Ordered Indexes: Lists That Keep Growing
+
+For anything that only grows (messages, events, logs), declare an ordered index in `indexes`. A query it serves reads its results in order and **stops at its `limit`**, so it costs the same with a hundred documents as with a million, and so does a LiveQuery's snapshot:
+
+```jsonc
+// flamingo.jsonc
+{
+  "indexes": [
+    // Newest first in one channel: where { channel: "dev" }, orderBy sentAt desc
+    { "name": "by_channel", "collection": "messages", "fields": [{ "field": "channel" }, { "field": "sentAt", "dir": "desc" }] },
+    // A subcollection, under every channel, by when each document was created
+    { "name": "timeline", "collection": "channels/{channelId}/messages", "fields": [{ "field": "createdAt" }] },
+    // Every collection named "messages": collectionGroup queries
+    { "name": "all", "collection": "messages", "collectionGroup": true, "fields": [{ "field": "sentAt" }] },
+  ]
+}
+```
+
+- An index serves a query whose equality filters cover its first fields and whose `orderBy` is exactly the rest, in the same directions or all of them reversed. A query without `orderBy` is ordered by `createdAt`.
+- Range filters on the first `orderBy` field narrow it too: `{ channel: "dev", sentAt: { $gt: since } }`. Any other filter is applied to what is read, which still may not exceed the scan limits.
+- 1 to 6 fields: document fields (dotted paths too) or system fields such as `createdAt`, `updatedAt` and `id`. Every document is listed, with missing values first.
+- Like `indexedFields`, they are built in the background after a deploy; until then their queries scan, or fail with the retryable `INDEX_REBUILDING` over a scan limit.
+- Search, vector and recursive subtree queries never use them.
 
 `explain: true` returns `{ indexUsed, rowsScanned, scanLimit, bytesScanned, scanLimitBytes, rulesChecked, opsCharged }`. When a query hits a limit, its error says which (`reason`: `documents` or `bytes`) and how to fix it:
 
@@ -176,12 +202,13 @@ Without an index, the candidates are every document in the queried collection (o
     "scope": { "kind": "collection", "collectionPath": "tasks" },
     "indexUsed": "collection_scan",
     "indexableFields": [],
-    "suggestedIndexedFields": { "match": "tasks/{tasksId}", "fields": ["status"] }
+    "suggestedIndexedFields": { "match": "tasks/{tasksId}", "fields": ["status"] },
+    "suggestedIndex": { "name": "tasks_status_createdAt", "collection": "tasks", "collectionGroup": false, "fields": [{ "field": "status", "dir": "asc" }, { "field": "createdAt", "dir": "asc" }] }
   }
 }
 ```
 
-Add `suggestedIndexedFields` to `indexedFields` in `flamingo.jsonc` and deploy via Git; without a suggestion, filter by equality on one of `indexableFields`, or query a narrower subcollection. Over the byte limit (`"reason": "bytes"`), the same fixes apply, or move large values out of the documents into files.
+Add `suggestedIndex` to `indexes` in `flamingo.jsonc` and deploy via Git, and the query reads only the page it returns. Or add `suggestedIndexedFields` to `indexedFields`, if few documents equal the value; without a suggestion, filter by equality on one of `indexableFields`, or query a narrower subcollection. Over the byte limit (`"reason": "bytes"`), the same fixes apply, or move large values out of the documents into files.
 
 ## Opt-In Full-Text & Vector Search
 

@@ -47,9 +47,9 @@ export function nullifyReferenceSync(
   const data = nullifyRefsToTarget(before.data, target);
   const version = before.version + 1;
   const after = { ...before, version, updatedAt, data };
-  const { collectionPath, collectionName, id } = parseDocumentPath(before.path);
+  const { collectionPath, collectionName } = parseDocumentPath(before.path);
   deps.records.updateSync(before.path, { version, json: JSON.stringify(data), updatedAt });
-  deps.indexes.writeRecordSync(collectionPath, collectionName, id, before.path, data);
+  deps.indexes.writeRecordSync(after, collectionName);
   const seq = recordChangeLogSync(deps, collectionPath, collectionName, before, after);
   return { collectionPath, collectionName, seq, before, after };
 }
@@ -289,7 +289,7 @@ export async function batchAttempt(
           deps.assetsStore.adjustAssetRefCountsSync(hydrated, added, removed);
         }
 
-        deps.indexes.writeRecordSync(collectionPath, collectionName, docId, item.path, after.data);
+        deps.indexes.writeRecordSync(after, collectionName);
         deps.chargeUsageSync(hydrated, "op.write", 1);
         const nextSeq = recordChangeLogSync(deps, collectionPath, collectionName, staged.before, after);
         commitSeq = Math.max(commitSeq, nextSeq);

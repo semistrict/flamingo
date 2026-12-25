@@ -92,18 +92,31 @@ function deepEquals(a: unknown, b: unknown): boolean {
   return canonicalizeValue(a) === canonicalizeValue(b);
 }
 
-function compareScalars(a: unknown, b: unknown): number {
-  const na = normalizeComparable(a);
-  const nb = normalizeComparable(b);
-  if (na === nb) return 0;
-  if (na === undefined || na === null) return -1;
-  if (nb === undefined || nb === null) return 1;
-  if (typeof na === "number" && typeof nb === "number") return na - nb;
-  if (typeof na === "string" && typeof nb === "string") return na < nb ? -1 : 1;
-  if (typeof na === "boolean" && typeof nb === "boolean") return na === nb ? 0 : na ? 1 : -1;
-  const sa = String(na);
-  const sb = String(nb);
-  return sa < sb ? -1 : sa > sb ? 1 : 0;
+/**
+ * How `actual` compares with a range filter's bound (a number or a string), or `null` when it does
+ * not: a range matches only values of its bound's type.
+ */
+function compareWithBound(actual: unknown, bound: unknown): number | null {
+  const value = normalizeComparable(actual);
+  if (typeof value === "number" && typeof bound === "number") return value - bound;
+  if (typeof value === "string" && typeof bound === "string") return value === bound ? 0 : value < bound ? -1 : 1;
+  return null;
+}
+
+/** Whether `actual` satisfies a range filter. */
+function inRange(op: "$gt" | "$gte" | "$lt" | "$lte", actual: unknown, bound: unknown): boolean {
+  const order = compareWithBound(actual, bound);
+  if (order === null) return false;
+  switch (op) {
+    case "$gt":
+      return order > 0;
+    case "$gte":
+      return order >= 0;
+    case "$lt":
+      return order < 0;
+    case "$lte":
+      return order <= 0;
+  }
 }
 
 function isOperatorObject(v: unknown): v is Record<string, unknown> {
@@ -125,16 +138,10 @@ function matchesCondition(actual: unknown, condition: unknown): boolean {
         if (deepEquals(actual, expected)) return false;
         break;
       case "$gt":
-        if (actual === undefined || actual === null || compareScalars(actual, expected) <= 0) return false;
-        break;
       case "$gte":
-        if (actual === undefined || actual === null || compareScalars(actual, expected) < 0) return false;
-        break;
       case "$lt":
-        if (actual === undefined || actual === null || compareScalars(actual, expected) >= 0) return false;
-        break;
       case "$lte":
-        if (actual === undefined || actual === null || compareScalars(actual, expected) > 0) return false;
+        if (!inRange(op, actual, expected)) return false;
         break;
       case "$in":
         if (!Array.isArray(expected) || !expected.some((item) => deepEquals(actual, item))) return false;

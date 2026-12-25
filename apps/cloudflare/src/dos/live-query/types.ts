@@ -92,7 +92,7 @@ export interface DatabaseLiveQueryDependencies {
   env: Env;
   /** Existing DO sub-stores reused by LiveQuery and `watchRecords`. */
   changeLog: Pick<ChangeLog, "minSeqSync" | "rangeSync">;
-  query: Pick<DatabaseQuery, "candidatesSync">;
+  query: Pick<DatabaseQuery, "candidatesSync" | "orderedCandidatesSync">;
   views: Pick<PageViews, "receive" | "disconnected">;
   /** Narrow DatabaseDO metadata, auth, rules, record, and quota callbacks. */
   getMetaSync(): LiveQueryMeta | null;
@@ -110,11 +110,11 @@ export interface DatabaseLiveQueryDependencies {
   expandRecordAssets(record: RecordEnvelope, auth: AuthContext, origin?: string): Promise<RecordEnvelope>;
   queryPageSync(hydrated: AuthContext, req: QueryRequest, onRead?: (docPath: string) => void): LiveQueryPage;
   finishQueryPage(hydrated: AuthContext, req: QueryRequest, page: LiveQueryPage, origin?: string): Promise<QueryResponse>;
-  findAuthorizedQueryMatchesSync(
+  leadingMatchesSync(
     hydrated: AuthContext,
-    req: Pick<QueryRequest, "collection" | "collectionGroup" | "recursive" | "where" | "search" | "vector" | "orderBy" | "limit">,
+    req: Pick<QueryRequest, "collection" | "collectionGroup" | "recursive" | "where" | "orderBy" | "limit">,
     onRead?: (docPath: string) => void,
-  ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; bytesScanned: number; indexUsed: string };
+  ): RecordEnvelope[];
 }
 
 export const DEFAULT_SUB_MAX_EVENTS_PER_SEC = 250;

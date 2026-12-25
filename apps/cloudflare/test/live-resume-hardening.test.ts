@@ -327,6 +327,7 @@ describe("afterSeq resume ordering race (H2)", () => {
           changeLogEntries.filter((e) => e.seq > afterSeq && e.seq <= uptoSeq),
       },
       query: {
+        orderedCandidatesSync: () => null,
         candidatesSync: () => ({
           candidates: [v2],
           scoreByPath: new Map(),
@@ -356,13 +357,7 @@ describe("afterSeq resume ordering race (H2)", () => {
       finishQueryPage: async () => {
         throw new Error("unused");
       },
-      findAuthorizedQueryMatchesSync: () => ({
-        matched: [v2],
-        scoreByPath: new Map(),
-        rowsScanned: 1,
-        bytesScanned: 0,
-        indexUsed: "scan",
-      }),
+      leadingMatchesSync: () => [v2],
     };
 
     const socketAuth = new LiveSocketAuth(deps);
@@ -588,9 +583,9 @@ describe("Rules & Roles access resync floor on afterSeq resume (M7)", () => {
       await ctx.dbStub.setPrincipalRoles(ctx.ownerAuth, ctx.memberId, []);
 
       // 3. Viewer tries to resume with afterSeq: A -> MUST receive cursor_unavailable overflow (or RULE_DENIED if list denied)!
-      // Note: allow read fails on sec_1 -> findAuthorizedQueryMatchesSync checks list per record and returns RULE_DENIED on list?
+      // Note: allow read fails on sec_1 -> authorizing the query checks list per record and returns RULE_DENIED on list?
       // Let's also keep a public-readable doc or check that when list is allowed for a subset, cursor_unavailable fires!
-      // Wait: if the collection has NO readable docs and sec_1 denies `allow list`, findAuthorizedQueryMatchesSync throws RULE_DENIED.
+      // Wait: if the collection has NO readable docs and sec_1 denies `allow list`, authorizing the query throws RULE_DENIED.
       // Let's test BOTH: here grant `allow read` for public docs + reader-only docs so `allow list` passes on public docs!
       ws.send(
         JSON.stringify({

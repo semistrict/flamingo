@@ -11,7 +11,7 @@ Flamingo is a shared backend for apps and agents with real-time documents, file 
   simulation (`test`) and security auditing (`audit`).
 - **Schemaless nested data.** Collections of JSON documents, atomic ops (`$inc`, `$addUnique`,
   `$remove`, `$unset`, `$serverTimestamp`, `$identity`), `$ref` links with referential actions,
-  opt-in equality indexes, a query scan cap (5000 documents, 16 MiB), and idempotent writes.
+  opt-in equality and ordered indexes, a query scan cap (5000 documents, 16 MiB), and idempotent writes.
 - **Realtime.** Hibernating LiveQuery WebSockets with 5-event delivery (`create`, `update`,
   `delete`, `enter`, `leave`).
 - **Storage & encryption.** R2 assets (files, hosted page assets, and site previews) are encrypted at

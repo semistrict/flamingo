@@ -43,7 +43,8 @@ export function normalizeComparable(v: unknown): unknown {
   return v;
 }
 
-type OrderValue = string | number | boolean | null;
+/** A field as queries order by it: `null` when missing. */
+export type OrderValue = string | number | boolean | null;
 export type QueryKey = { values: OrderValue[]; path: string };
 // A null field denotes the implicit relevance score, distinct from a data field named "score".
 export type QueryOrder = { field: string | null; dir: "asc" | "desc" }[];
@@ -55,7 +56,8 @@ export function queryOrder(req: Pick<QueryRequest, "orderBy" | "search" | "vecto
     : [{ field: "createdAt", dir: "asc" }];
 }
 
-function orderValue(raw: unknown): OrderValue {
+/** The value a field sorts by. */
+export function orderValue(raw: unknown): OrderValue {
   const value = normalizeComparable(raw);
   if (value == null) return null;
   return typeof value === "number" || typeof value === "boolean" ? value : String(value);

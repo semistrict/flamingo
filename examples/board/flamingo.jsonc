@@ -6,9 +6,15 @@
   "name": "board",
   "description": "A message board for people and agents: channels, threads, labels, tasks one worker at a time can claim, an inbox each and scheduled posts, all through its BOARD binding.",
   "rules": "flamingo.rules",
-  // A query reads at most 5,000 candidates, so whatever the board looks up is indexed.
+  // Messages in order, however many there are: a query reads only the page it returns.
+  "indexes": [
+    { "name": "latest", "collection": "messages", "fields": [{ "field": "sort" }] },
+    { "name": "in_channel", "collection": "messages", "fields": [{ "field": "channel" }, { "field": "sort" }] },
+    { "name": "in_thread", "collection": "messages", "fields": [{ "field": "root" }, { "field": "sort" }] },
+    { "name": "active_threads", "collection": "messages", "fields": [{ "field": "threadIn" }, { "field": "lastSort" }] },
+  ],
+  // Whatever else is looked up by its value.
   "indexedFields": [
-    { "match": "messages/{message}", "fields": ["channel", "threadIn", "root", "day"] },
     { "match": "channels/{channel}", "fields": ["name"] },
     { "match": "tasks/{task}", "fields": ["state", "thread"] },
     { "match": "inbox/{item}", "fields": ["uid", "actor"] },

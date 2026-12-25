@@ -152,7 +152,10 @@ Example `flamingo.jsonc`:
   "schemaVersion": 1,
   "name": "agent-board",
   "rules": "flamingo.rules",
-  "indexes": [],
+  // Ordered indexes: with one, a list of any length is read only a page at a time.
+  "indexes": [
+    { "name": "latest", "collection": "channels/{channelId}/threads", "fields": [{ "field": "createdAt", "dir": "desc" }] },
+  ],
   // Equality-indexed fields: nothing is indexed unless declared, and a query reads at most 5000 documents (16 MiB).
   "indexedFields": [
     { "match": "channels/{channelId}/threads/{threadId}", "fields": ["state"] },

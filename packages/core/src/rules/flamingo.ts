@@ -27,6 +27,7 @@ import {
 } from "./engine.ts";
 import { DocumentAccess, UNKNOWN_SEGMENT, type DocumentReader } from "./evaluate.ts";
 import { indexedFieldsDiagnostics } from "../indexing.ts";
+import { orderedIndexDiagnostics } from "../ordered-index.ts";
 import { buildQueryProbeResources } from "./query-probe.ts";
 import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, type RulesValue } from "./values.ts";
 
@@ -552,7 +553,10 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
   if (!sized.success) return { ok: false, diagnostics: sized.error.issues.map((issue) => ({ message: issue.message })) };
   const compiled = compileRules(source);
   if (!compiled.ok) return { ok: false, diagnostics: compiled.diagnostics };
-  const fieldDiagnostics = indexedFieldsDiagnostics(parsed.data.indexedFields, parsed.data.vectorFields);
+  const fieldDiagnostics = [
+    ...indexedFieldsDiagnostics(parsed.data.indexedFields, parsed.data.vectorFields),
+    ...orderedIndexDiagnostics(parsed.data.indexes, parsed.data.vectorFields),
+  ];
   if (fieldDiagnostics.length > 0) return { ok: false, diagnostics: fieldDiagnostics };
   return {
     ok: true,

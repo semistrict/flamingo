@@ -12,9 +12,9 @@ import {
 import { classifyMembershipChange, isDatabaseOwner, matchesWhere } from "@flamingo/core";
 import { isAuthExpired, sendWsFrame } from "../live-socket-auth.ts";
 import {
+  firstAcceptedForSubSync,
   isListAllowed,
   isLiveSubMemberSync,
-  listCandidateRecordsForSubSync,
   recordLiveSubDepsSync,
   sendOrQueueFrame,
   setLiveSubMemberSync,
@@ -180,9 +180,15 @@ async function reevaluateDepSubs(
     }
 
     // 2) Check scope records not yet delivered: emit `enter` for any that just became readable.
-    let candidates: RecordEnvelope[];
+    let entering: RecordEnvelope[];
     try {
-      candidates = listCandidateRecordsForSubSync(ctx, depSub, parsed);
+      entering = firstAcceptedForSubSync(
+        ctx,
+        depSub,
+        parsed,
+        query.limit - memberPaths.size,
+        (rec) => rec.path !== targetPath && !memberPaths.has(rec.path) && isListAllowed(ctx, rec, subAuth, query, onRead),
+      );
     } catch (err) {
       const failure = toFlamingoError(err);
       if (failure.code !== "SCAN_LIMIT_EXCEEDED" && failure.code !== "INDEX_REBUILDING") throw err;
@@ -195,10 +201,7 @@ async function reevaluateDepSubs(
       );
       continue;
     }
-    for (const rec of candidates) {
-      if (memberPaths.size >= query.limit) break;
-      if (rec.path === targetPath || memberPaths.has(rec.path)) continue;
-      if (!isListAllowed(ctx, rec, subAuth, query, onRead)) continue;
+    for (const rec of entering) {
       const delivered = await deliverLiveEvent(ctx, target, depSub, subAuth, change.seq, "enter", rec, nowMs, batchOverflow, {
         clientMutationId: change.clientMutationId,
       });

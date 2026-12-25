@@ -1,9 +1,10 @@
-import { FlamingoError, isReservedPath } from "@flamingo/protocol";
+import { FlamingoError, isReservedPath, type RecordEnvelope } from "@flamingo/protocol";
 import {
   encodeFloat32Vector,
   extractFullTextValue,
   extractIndexEntries,
   INDEX_FORMAT_VERSION,
+  ORDERED_INDEX_FORMAT_VERSION,
   extractRefs,
   extractVectorValue,
   type PreparedRulesBundle,
@@ -11,6 +12,7 @@ import {
   indexedFieldsFor,
   vectorFieldsFor,
 } from "@flamingo/core";
+import type { OrderedIndex } from "./ordered-index.ts";
 import type { StoredRecord } from "./record-store.ts";
 
 export const INDEX_TABLES_SQL = `
@@ -72,7 +74,7 @@ function fullTextIndexSettings(bundle: PreparedRulesBundle): Array<{ match: stri
 }
 
 export function indexSignature(bundle: PreparedRulesBundle): string {
-  return JSON.stringify([bundle.indexedFields, fullTextIndexSettings(bundle), bundle.vectorFields]);
+  return JSON.stringify([bundle.indexedFields, fullTextIndexSettings(bundle), bundle.vectorFields, bundle.indexes]);
 }
 
 export interface DatabaseIndexDependencies {
@@ -83,11 +85,19 @@ export interface DatabaseIndexDependencies {
 
 /** Maintains derived entries synchronously in the transaction that changes the record or rules. */
 export class DatabaseIndexes {
-  constructor(private readonly deps: DatabaseIndexDependencies) {}
+  constructor(
+    private readonly deps: DatabaseIndexDependencies & {
+      ordered: Pick<OrderedIndex, "writeSync" | "deleteSync" | "deleteAllSync">;
+    },
+  ) {}
 
-  /** The `index_format` the index entries must have to be used (plain-text format version). */
+  /**
+   * The `index_format` the index entries must have to be used. Only a database that declares
+   * ordered indexes needs entries of their format, so only it rebuilds for a new one.
+   */
   expectedIndexFormatSync(): string {
-    return `${INDEX_FORMAT_VERSION}`;
+    const ordered = this.deps.rules().indexes.length > 0 ? `+ordered${ORDERED_INDEX_FORMAT_VERSION}` : "";
+    return `${INDEX_FORMAT_VERSION}${ordered}`;
   }
 
   /** What the full-text entries must have been built for to be used: this format version and the entries. */
@@ -100,30 +110,24 @@ export class DatabaseIndexes {
   deleteIndexEntriesSync(): void {
     this.deps.sql.exec("DELETE FROM _index_entries");
     this.deps.sql.exec("DELETE FROM _vector_entries");
+    this.deps.ordered.deleteAllSync();
     if (this.deps.ftsAvailable()) this.deps.sql.exec("DELETE FROM _fts_entries");
   }
 
-  /** Rewrite one record's scalar, full-text and vector entries under the active field settings. */
+  /** Rewrite one record's index entries under the active field settings. */
   reindexRecordSync({ record, collectionName }: StoredRecord): void {
-    this.writeScalarIndexesSync(record.collection, collectionName, record.id, record.path, record.data);
-    this.writeSearchAndVectorIndexesSync(record.collection, collectionName, record.path, record.data, "rebuild");
+    this.writeEntriesSync(record, collectionName, "rebuild");
   }
 
-  writeRecordSync(
-    collectionPath: string,
-    collectionName: string,
-    id: string,
-    docPath: string,
-    data: Record<string, unknown>,
-  ): void {
-    this.writeScalarIndexesSync(collectionPath, collectionName, id, docPath, data);
-    this.writeSearchAndVectorIndexesSync(collectionPath, collectionName, docPath, data, "write");
+  /** Index a document as just written, in the transaction that writes it. */
+  writeRecordSync(record: RecordEnvelope, collectionName: string): void {
+    this.writeEntriesSync(record, collectionName, "write");
 
-    this.deps.sql.exec("DELETE FROM _refs WHERE from_path = ?", docPath);
-    for (const ref of extractRefs(data)) {
+    this.deps.sql.exec("DELETE FROM _refs WHERE from_path = ?", record.path);
+    for (const ref of extractRefs(record.data)) {
       this.deps.sql.exec(
         "INSERT OR REPLACE INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)",
-        docPath,
+        record.path,
         ref.fieldPath,
         ref.targetPath,
         ref.onDelete,
@@ -133,6 +137,7 @@ export class DatabaseIndexes {
 
   deleteRecordSync(docPath: string): void {
     this.deps.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
+    this.deps.ordered.deleteSync(docPath);
     if (this.deps.ftsAvailable()) {
       this.deps.sql.exec("DELETE FROM _fts_entries WHERE record_path = ?", docPath);
     }
@@ -183,12 +188,15 @@ export class DatabaseIndexes {
     }
   }
 
+  /** Entries per collection and indexed field, or ordered index. */
   summarySync() {
     return this.deps.sql
       .exec<{ collection_path: string; field: string; entries: number }>(
         `SELECT collection_path, field, COUNT(*) AS entries
          FROM _index_entries
          GROUP BY collection_path, field
+         UNION ALL
+         SELECT scope, index_name, COUNT(*) FROM _ordered_entries GROUP BY scope, index_name
          ORDER BY collection_path ASC, entries DESC
          LIMIT 100`,
       )
@@ -198,6 +206,12 @@ export class DatabaseIndexes {
         field: idx.field,
         entries: Number(idx.entries),
       }));
+  }
+
+  private writeEntriesSync(record: RecordEnvelope, collectionName: string, mode: "write" | "rebuild"): void {
+    this.writeScalarIndexesSync(record.collection, collectionName, record.id, record.path, record.data);
+    this.deps.ordered.writeSync(record, collectionName);
+    this.writeSearchAndVectorIndexesSync(record.collection, collectionName, record.path, record.data, mode);
   }
 
   private writeScalarIndexesSync(

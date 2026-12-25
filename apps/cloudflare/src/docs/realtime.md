@@ -30,7 +30,7 @@ openTasks.close();
 
 ### LiveQuery limits and cursor pagination
 
-`live()`, `liveTree()`, `subscribe()`, `subscribeTree()`, `records_watch`, and raw WebSocket subscriptions accept an integer `limit` in `1..1000` (default `50`). Invalid limits fail with `INVALID_QUERY`. The scan budget remains 5000 candidate documents and 16 MiB per query.
+`live()`, `liveTree()`, `subscribe()`, `subscribeTree()`, `records_watch`, and raw WebSocket subscriptions accept an integer `limit` in `1..1000` (default `50`). Invalid limits fail with `INVALID_QUERY`. The scan budget remains 5000 candidate documents and 16 MiB per query; with an [ordered index](data-model.md#ordered-indexes-lists-that-keep-growing) a snapshot reads only the documents it returns.
 
 - When more matching records exist than `limit`, the initial `snapshot` returns the first `limit` records and sets **`truncated: true`** (`state.truncated` on `.live()` / `liveTree()`, `meta?.truncated` in `onSnapshot(records, seq, meta)`, and `truncated` on the WebSocket `snapshot` frame).
 - When `truncated` is `true`, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })` or `records_query` until `nextCursor === null`. Paginated queries accept `1..100` records per page (default `25`).

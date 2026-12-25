@@ -140,11 +140,14 @@ export async function handleSubscribeFrame(
   const readDeps = new Set<string>();
   const onRead = (depPath: string) => void readDeps.add(depPath);
   try {
-    if (wantsSnapshot) {
-      page = ctx.deps.queryPageSync(auth, pageRequest, onRead);
-      initialMatchedPaths = page.pageSlice.map((r) => r.path);
+    if (subscription.afterSeq !== undefined) {
+      initialMatchedPaths = ctx.deps.leadingMatchesSync(auth, query, onRead).map((r) => r.path);
     } else {
-      initialMatchedPaths = ctx.deps.findAuthorizedQueryMatchesSync(auth, query, onRead).matched.map((r) => r.path);
+      const first = ctx.deps.queryPageSync(auth, pageRequest, onRead);
+      if (wantsSnapshot) {
+        page = first;
+        initialMatchedPaths = first.pageSlice.map((r) => r.path);
+      }
     }
   } catch (err) {
     sendError(err);

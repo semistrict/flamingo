@@ -22,6 +22,7 @@ import {
   defaultRulesBundle,
   isDatabaseOwner,
   prepareRulesBundle,
+  usableIndexes,
   runSecurityAudit,
   type AuthorizeInput,
   type AuthorizeResult,
@@ -261,7 +262,9 @@ export class DatabaseRulesStore {
       .exec<{ bundle_json: string; version: number }>("SELECT bundle_json, version FROM _rules WHERE id = 1")
       .toArray()[0];
     if (!row) return { version: 1, bundle: defaultRulesBundle() };
-    const prepared = prepareRulesBundle(JSON.parse(row.bundle_json));
+    const stored = JSON.parse(row.bundle_json) as SiteRulesBundle;
+    // Indexes were once stored without being used, or checked for being usable.
+    const prepared = prepareRulesBundle({ ...stored, indexes: usableIndexes(stored.indexes ?? [], stored.vectorFields ?? []) });
     if (!prepared.ok) {
       throw new FlamingoError("INTERNAL_ERROR", "Stored database rules failed to compile.", {
         details: { diagnostics: prepared.diagnostics },

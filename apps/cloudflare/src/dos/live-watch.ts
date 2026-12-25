@@ -49,7 +49,6 @@ export type LiveWatchDependencies = Pick<
   | "expandRecordAssets"
   | "queryPageSync"
   | "finishQueryPage"
-  | "findAuthorizedQueryMatchesSync"
 > & {
   socketAuth: Pick<LiveSocketAuth, "memberLookupUid" | "applyFreshMember" | "fetchMembersByUid">;
 };
@@ -123,10 +122,8 @@ export class LiveWatch {
       limit,
     };
     const pageRequest: QueryRequest = { ...query, explain: false };
-    const page = wantsSnapshot ? this.deps.queryPageSync(hydrated, pageRequest) : null;
-    if (!wantsSnapshot) {
-      this.deps.findAuthorizedQueryMatchesSync(hydrated, query);
-    }
+    const first = this.deps.queryPageSync(hydrated, pageRequest);
+    const page = wantsSnapshot ? first : null;
     const snapshotSeq = this.deps.getMetaOrThrow().seq;
 
     const replayedRaw: RawWatchEvent[] = [];
