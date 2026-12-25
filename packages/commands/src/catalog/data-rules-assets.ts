@@ -34,7 +34,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
           .default("get")
           .describe("Rules inspection action (default 'get')."),
         method: RulesTestInputSchema.shape.method.optional().describe("For action='test': operation method (get/list/create/update/delete/invoke)."),
-        path: RulesTestInputSchema.shape.path.optional().describe("For action='test': document path, e.g. 'users/usr_1/notes/n1'."),
+        path: RulesTestInputSchema.shape.path.optional().describe("For action='test': document path, e.g. 'users/usr_1/notes/n1', or for method='list' the collection's, e.g. 'users/usr_1/notes'."),
         rules: RulesTestInputSchema.shape.rules.describe("For action='test': optional draft rules source to test instead of active rules."),
         auth: RulesTestInputSchema.shape.auth.describe("For action='test': simulate a member with optional teams, teamLeads and isGuest (omitted = caller)."),
         resource: RulesTestInputSchema.shape.resource.describe("For action='test': stored document (omitted/null = does not exist)."),

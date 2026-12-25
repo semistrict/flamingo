@@ -32,6 +32,14 @@ import { buildQueryProbeResources } from "./query-probe.ts";
 import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, type RulesValue } from "./values.ts";
 
 /**
+ * The path that stands for whichever document a query of the collection may find: a rule that needs to
+ * know its ID cannot allow it.
+ */
+export function anyDocumentIn(collectionPath: string): string {
+  return `${collectionPath}/${UNKNOWN_SEGMENT}`;
+}
+
+/**
  * Binds the generic rules engine to Flamingo: `AuthContext` → `request.auth`,
  * `RecordEnvelope` → `resource`, database lookups for `get()`/`exists()`,
  * the owner bypass, and "rules are not filters" query semantics.
@@ -300,7 +308,7 @@ export class DatabaseRules {
     //    every probe combination derived from `where` must evaluate to `allowed: true`.
     if (input.collectionPath !== null) {
       for (const probe of probes) {
-        const probePath = `${input.collectionPath}/${probe.docId ?? UNKNOWN_SEGMENT}`;
+        const probePath = probe.docId ? `${input.collectionPath}/${probe.docId}` : anyDocumentIn(input.collectionPath);
         const decision = evaluateRules(
           this.compiled,
           {

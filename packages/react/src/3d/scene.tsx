@@ -1,11 +1,12 @@
 import { Canvas } from "@react-three/fiber";
-import { Component, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { NeutralToneMapping } from "three";
 import { reportToAuthor } from "../author-error.ts";
 import { classNames } from "../class-names.ts";
 import { Skeleton } from "../components/skeleton.tsx";
 import { quietConsole } from "./console.ts";
 import { Fit } from "./fit.tsx";
+import { Guard } from "./guard.tsx";
 import { LabelLayer, Labels } from "./labels.tsx";
 import { Lights } from "./lights.tsx";
 import { Orbit } from "./orbit.ts";
@@ -59,7 +60,7 @@ export function Scene({ camera = [4, 3, 5], fit = true, orbit = true, lights = t
             <StageContext value={stage}>
               {lights ? <Lights shadows={shadows} /> : null}
               {orbit ? <Orbit /> : null}
-              <Guard onProblem={setProblem}>
+              <Guard onProblem={setProblem} shows={children}>
                 <Suspense fallback={<Loading onChange={onLoading} />}>{fit ? <Fit time={fits}>{children}</Fit> : children}</Suspense>
               </Guard>
             </StageContext>
@@ -85,23 +86,6 @@ function Loading({ onChange }: { onChange(loading: boolean): void }) {
     return () => onChange(false);
   }, [onChange]);
   return null;
-}
-
-/** A model that cannot be shown is no reason for the page around it to go. */
-class Guard extends Component<{ onProblem(problem: Error): void; children: ReactNode }, { failed: boolean }> {
-  override state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  override componentDidCatch(error: Error) {
-    this.props.onProblem(error);
-  }
-
-  override render() {
-    return this.state.failed ? null : this.props.children;
-  }
 }
 
 let drawable: boolean | undefined;

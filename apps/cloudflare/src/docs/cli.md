@@ -138,7 +138,7 @@ npx @semistrict/flamingo dev preview --route /report --device mobile --color-sch
 
 - **Direct disk serving:** Static files in `site/` (or `site.dir` in `flamingo.jsonc`) are served directly from disk on every reload — zero push step needed during local iteration.
 - **Instant config reload:** Editing `flamingo.rules`, `flamingo.jsonc`, or `apis/*.jsonc` reloads rules, indexes, and APIs into the local emulator automatically (disable with `--no-watch`).
-- **Screenshots (`dev preview`):** Uses the `flamingo dev` running for the project, or starts one for this screenshot alone on a copy of its data. It takes the options of `site preview`. A `{"op":"screenshot"}` among its `--actions` saves the page as the steps before it left it: `--out steps.png` writes `steps-1.png` and so on, and `steps.png` at the end. It needs Chrome, Chromium, Edge or Brave; `CHROME_PATH` names another one.
+- **Screenshots (`dev preview`):** Uses the `flamingo dev` running for the project, or starts one for this screenshot alone on a copy of its data. It takes the options of `site preview`. A `{"op":"screenshot"}` among its `--actions` saves the page as the steps before it left it: `--out steps.png` writes `steps-1.png` and so on, and `steps.png` at the end. It needs Chrome, Chromium, Edge or Brave; `CHROME_PATH` names another one. Chrome does not start inside the sandbox that some coding agents run commands in: run this command outside it.
 - **The user bar:** The bar that switches users is left out of `dev preview`'s screenshots. For those of your own browser tools, start with `flamingo dev --no-bar`.
 - **Not in the emulator:** It cannot run code, so it does not offer `code_execute`, `code_describe` or `bindings_manage`, and leaves out your stored bindings (`bindings/*.ts`), schedules, triggers and APIs' webhooks (`dev` names them on startup). Deploy to test those. `site_preview` is there when the machine has a Chrome.
 - **Multi-user testing:** `dev` prints isolated browser URLs (`http://<handle>.localhost:<port>/...`) and bearer tokens for `@owner`, `@member`, `@viewer` (and any custom `dev.users` in `flamingo.jsonc`), plus `cliEnv` (`FLAMINGO_URL`, `FLAMINGO_ORG_ID`, `FLAMINGO_SITE_ID`, `FLAMINGO_TOKEN`) so you can run CLI commands against your local emulator.
@@ -543,6 +543,7 @@ npx @semistrict/flamingo rules fmt flamingo.rules                    # Format ca
 npx @semistrict/flamingo rules fmt flamingo.rules --ast              # Print JSON AST offline
 npx @semistrict/flamingo rules status                                # Inspect active rules & index config
 npx @semistrict/flamingo rules test get tasks/t_1 --auth @auth.json  # Simulate active or draft rules
+npx @semistrict/flamingo rules test list tasks --auth @auth.json     # … for a query of a whole collection
 npx @semistrict/flamingo rules audit                                 # Exits 1 if audit state is "fail"
 
 npx @semistrict/flamingo roles list                                  # List site-scoped roles

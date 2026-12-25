@@ -146,7 +146,7 @@ const SimulatedAuthSchema = z.object({
 
 export const RulesTestInputSchema = z.object({
   method: RuleMethodSchema,
-  /** Document path, e.g. `users/usr_1/notes/n1`. */
+  /** Document path, e.g. `users/usr_1/notes/n1`; for `list` also a collection's, e.g. `users/usr_1/notes`. */
   path: z.string().min(1),
   /** Draft rules source to test instead of the active rules. */
   rules: z.string().optional(),

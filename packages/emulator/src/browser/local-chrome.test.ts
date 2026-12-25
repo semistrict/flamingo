@@ -52,6 +52,7 @@ describe("localChrome", () => {
       code: "UPSTREAM_UNAVAILABLE",
       message: expect.stringContaining("it exited (3)"),
       details: { executable, stderr: "no display" },
+      hint: expect.stringMatching(/sandbox.*CHROME_PATH/),
     });
   });
 });

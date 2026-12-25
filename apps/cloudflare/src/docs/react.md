@@ -296,7 +296,7 @@ const [plain, marked] = [useThemeColor("--chart-2"), useThemeColor("--chart-1")]
 ```
 
 - **`Scene`** brings its own light and camera, shows all that is in it, and can be turned with a finger or the mouse. `lights={false}`, `fit={false}` with `camera={[x, y, z]}`, and `orbit={false}` switch these off. It is 380 pixels high unless `style` says otherwise. `aria-label` is required.
-- **`Model`** shows a `.glb` file: one beside your code, up to the 2 MiB Git takes; a larger one, or one that people upload, as an [asset](assets.md): `<Model src={product.data.model} />`; or what someone chose in a file field. Convert other formats to `.glb` first, in Blender for example.
+- **`Model`** shows a `.glb` file: one beside your code, up to the 2 MiB Git takes; a larger one, or one that people upload, as an [asset](assets.md): `<Model src={product.data.model} />`; or what someone chose in a file field. The scene says so when a file cannot be shown, and shows the next one it is given. Convert other formats to `.glb` first, in Blender for example.
 - **Inside a scene** are the elements of React Three Fiber (`<mesh>`, `<group>`, `<sphereGeometry>`, …), `useThree`, `extend` and `THREE` itself, and `Center`, `ContactShadows`, `Edges`, `Grid`, `Line` and `RoundedBox`.
 - **What moves** uses `useFrame((state, seconds) => { ref.current.rotation.y += seconds; })` in a component inside the scene. Without one, a scene is drawn only when something changes, which saves the phone's battery.
 - **`Html`** is a piece of the page at a place in the scene. **`useThemeColor`** gives a color of the theme, which a material cannot read from CSS.

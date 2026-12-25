@@ -54,6 +54,9 @@ The emulator cannot run code or render pages, so it does not offer `code_execute
 `bindings_manage` or `site_preview`: agents have fewer tools here than in production. Do not write
 tasks that need them.
 
+On macOS, Chrome does not start in the agent's sandbox, so `dev preview` fails there too and agents
+deploy without having seen the page. Its `UPSTREAM_UNAVAILABLE` in the results is the harness's doing.
+
 ## Adding a task
 
 Add a file to `src/tasks/` and list it in `src/tasks/index.ts` (`src/task.ts` has the type).

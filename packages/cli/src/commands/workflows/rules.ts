@@ -26,7 +26,7 @@ function parseTestPath(raw: string | undefined): string {
   if (!trimmed) {
     throw new FlamingoError("INVALID_QUERY", "Provide a non-empty document <path>.", {
       details: { field: "path", value: raw },
-      hint: "Pass a database-relative path such as 'tasks/t_1' or 'users/usr_1/notes/n1'.",
+      hint: "Pass a database-relative path such as 'tasks/t_1' or 'users/usr_1/notes/n1', or for list a collection such as 'tasks'.",
     });
   }
   return trimmed;

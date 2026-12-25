@@ -2,6 +2,7 @@ import {
   FlamingoError,
   isCommentsPath,
   normalizePath,
+  parseCollectionPath,
   parseDocumentPath,
   RulesTestInputSchema,
   slugifyMentionHandle,
@@ -12,11 +13,13 @@ import {
   type AuthContext,
   type SiteRulesBundle,
   type RecordEnvelope,
+  type RuleMethod,
   type RulesTestInput,
   type RulesTestResult,
   type SecurityAuditReport,
 } from "@flamingo/protocol";
 import {
+  anyDocumentIn,
   compiledCommentsRules,
   DatabaseRules,
   defaultRulesBundle,
@@ -112,6 +115,22 @@ export function serializeRulesBundle(bundle: PreparedRulesBundle): string {
     fullTextFields: bundle.fullTextFields,
     vectorFields: bundle.vectorFields,
   });
+}
+
+/** What a simulated request is about: a document, an API or a binding, or for `list` a collection, as queries name it. */
+function simulatedDocument(method: RuleMethod, rawPath: string): { path: string; id: string } {
+  const path = normalizePath(rawPath);
+  const callable = /^flamingo:(?:apis|bindings)\/([^/]+)$/.exec(path);
+  if (callable) {
+    validateDocumentId(callable[1]!);
+    return { path, id: callable[1]! };
+  }
+  if (method === "list" && path.split("/").length % 2 === 1) {
+    const anyDocument = anyDocumentIn(parseCollectionPath(path).collectionPath);
+    return { path: anyDocument, id: anyDocument.slice(anyDocument.lastIndexOf("/") + 1) };
+  }
+  const { documentPath, id } = parseDocumentPath(path);
+  return { path: documentPath, id };
 }
 
 type ParsedRulesTestAuth = ReturnType<typeof RulesTestInputSchema.parse>["auth"];
@@ -340,19 +359,7 @@ export class DatabaseRulesStore {
       throw new FlamingoError("INVALID_QUERY", `Invalid rules_test input: ${msg}`);
     }
     const input = parsed.data;
-    const normalizedInputPath = normalizePath(input.path);
-    const virtualMatch = /^(flamingo:(?:apis|bindings))\/([^/]+)$/.exec(normalizedInputPath);
-    let docPath: string;
-    let docId: string;
-    if (virtualMatch) {
-      validateDocumentId(virtualMatch[2]!);
-      docPath = normalizedInputPath;
-      docId = virtualMatch[2]!;
-    } else {
-      const parsedPath = parseDocumentPath(input.path);
-      docPath = parsedPath.documentPath;
-      docId = parsedPath.id;
-    }
+    const { path: docPath, id: docId } = simulatedDocument(input.method, input.path);
     let compiled = this.loadRulesSync().bundle.compiled;
     if (input.rules !== undefined) {
       const draft = prepareRulesBundle({ rules: input.rules });

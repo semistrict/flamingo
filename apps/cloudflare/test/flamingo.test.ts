@@ -345,6 +345,16 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       expect(participantTest.allowed).toBe(true);
       const ownerTest = await adminRpc().rulesTest({ method: "delete", path: created.path });
       expect(ownerTest).toEqual({ allowed: true, bypass: "owner", evaluations: [], diagnostics: [] });
+      // A query is simulated by its collection, as it is written.
+      const listTest = (path: string) =>
+        adminRpc().rulesTest({
+          method: "list",
+          path,
+          rules: 'match /notes/{id} { allow list: if true; }\nmatch /notes/{id}/drafts/{draft} { allow list: if draft == "d1"; }',
+          auth: { uid: "usr_other_member" },
+        });
+      const [notes, drafts, oneDraft] = await Promise.all([listTest("notes"), listTest("notes/n1/drafts"), listTest("notes/n1/drafts/d1")]);
+      expect([notes.allowed, drafts.allowed, oneDraft.allowed]).toEqual([true, false, true]);
 
       // 8. Invalid rules: pushing invalid flamingo.rules rejects the Git push and preserves active rules
       const badRules = "match /things/{id} {\n  allow read: if nope;\n}";

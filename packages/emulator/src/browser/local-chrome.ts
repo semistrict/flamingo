@@ -40,7 +40,7 @@ interface RunningChrome {
 function chromeError(executable: string, reason: string, stderr: string): FlamingoError {
   return new FlamingoError("UPSTREAM_UNAVAILABLE", `Could not start ${executable}: ${reason}`, {
     details: { executable, ...(stderr.trim() ? { stderr: stderr.trim().slice(-KEPT_STDERR_CHARS) } : {}) },
-    hint: "Set CHROME_PATH to another Chrome or Chromium, or open the site's address in a browser yourself.",
+    hint: "Chrome does not start inside the sandbox that some coding agents run commands in: if this is one, run the command outside it. Otherwise, set CHROME_PATH to another Chrome or Chromium, or open the site's address in a browser yourself.",
   });
 }
 
