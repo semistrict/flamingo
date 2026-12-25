@@ -27,7 +27,6 @@ export {
   type DoctorCheckStatus,
   type DoctorReport,
 } from "./workflows/doctor.ts";
-export { INSPECTOR_TABS } from "./workflows/open.ts";
 export {
   checkSites,
   type CheckSitesOptions,

@@ -43,10 +43,10 @@ export function GitPanel({ siteId, revision, location, liveVersion }: GitScope &
         <div className="min-w-0 space-y-1">
           <CardTitle className="flex items-center gap-2">
             <GitBranch className="size-4 text-primary" />
-            <span>Git Repository</span>
+            <span>Source</span>
           </CardTitle>
           <CardDescription>
-            This site's code, Security Rules and configuration. Push commits to change them.
+            This site's Git repository: its code, Security Rules and configuration. Push commits to change them.
           </CardDescription>
         </div>
         <CopyButton value={cloneCommand} label="Copy clone command" copiedLabel="Copied" title={cloneCommand} />

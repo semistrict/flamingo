@@ -49,6 +49,13 @@ export function sanitizeValueForExport(value: unknown): unknown {
   return cloned;
 }
 
+/** The `details` of a log or audit entry, with every `$secret` marker replaced. */
+export function sanitizeDetailsForExport(details: Record<string, unknown>): Record<string, unknown> {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return {};
+  if (isSecretMarker(details)) return { redacted: "[REDACTED]" };
+  return sanitizeValueForExport(details) as Record<string, unknown>;
+}
+
 /**
  * Format a single value as an RFC-4180 CSV cell with spreadsheet formula-injection neutralization.
  */

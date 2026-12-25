@@ -5,11 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import type { FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
-import { FLAMINGO_MCP_SCOPES, type SiteSummary } from "@flamingo/protocol";
+import { FLAMINGO_MCP_SCOPES, INSPECTOR_TABS, type SiteSummary } from "@flamingo/protocol";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { CredentialStore } from "./auth/credential-store.ts";
 import { runCli } from "./cli.ts";
-import { INSPECTOR_TABS, searchCliCommands, WORKFLOW_COMMANDS, type DoctorReport } from "./commands/workflows.ts";
+import { searchCliCommands, WORKFLOW_COMMANDS, type DoctorReport } from "./commands/workflows.ts";
 import { sanitizeServerUrlForDisplay, SERVER_PROBE_TIMEOUT_MS } from "./commands/workflows/doctor.ts";
 
 const SERVER_URL = "http://127.0.0.1:8787";

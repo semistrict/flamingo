@@ -10,7 +10,7 @@ import {
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
 import { buildCollectionIndex, documentLeadingTo } from "@/lib/collection-tree.ts";
 import { toastManager } from "@/components/ui/toast";
-import type { InspectorTab } from "./inspector-types";
+import type { InspectorTab } from "@flamingo/protocol";
 
 export interface UseInspectorRecordsOptions {
   databaseId: string;

@@ -1,4 +1,4 @@
-/** Where the Git tab is, as a path under `/console/sites/:siteId/git/`: `files/<path>`, `commits` or `commits/<oid>`. */
+/** Where the Source tab is, as a path under `/console/sites/:siteId/source/`: `files/<path>`, `commits` or `commits/<oid>`. */
 export type GitLocation =
   | { view: "files"; path: string }
   | { view: "commits" }

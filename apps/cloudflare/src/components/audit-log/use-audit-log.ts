@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuditLogEntry, AuditLogQueryResponse } from "@flamingo/protocol";
 import { resolveAuditDateRange, type AuditDatePreset } from "@/lib/audit-export.ts";
+import { useDebouncedValue } from "@/lib/use-debounced-value.ts";
 
 interface UseAuditLogOptions {
-  scope: "org" | "site";
-  databaseId?: string;
+  /** Whose audit log: this site's, or without it the organization's. */
+  siteId?: string;
+  /** Changes when something was added to the site's audit log; 0 while not following it. */
   liveVersion?: number;
 }
 
-export function useAuditLog({ scope, databaseId, liveVersion }: UseAuditLogOptions) {
+export type AuditLogFilters = ReturnType<typeof useAuditLog>["filters"];
+
+export function useAuditLog({ siteId, liveVersion }: UseAuditLogOptions = {}) {
   const [entries, setEntries] = useState<AuditLogEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [actionFilter, setActionFilter] = useState<string>("");
@@ -16,7 +20,7 @@ export function useAuditLog({ scope, databaseId, liveVersion }: UseAuditLogOptio
   const [customSince, setCustomSince] = useState<string>("");
   const [customUntil, setCustomUntil] = useState<string>("");
   const [actorInput, setActorInput] = useState<string>("");
-  const [actorFilter, setActorFilter] = useState<string>("");
+  const actorFilter = useDebouncedValue(actorInput.trim());
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -24,13 +28,6 @@ export function useAuditLog({ scope, databaseId, liveVersion }: UseAuditLogOptio
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const hasPaginatedRef = useRef(false);
   const lastLiveVersionRef = useRef(liveVersion ?? 0);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setActorFilter(actorInput.trim());
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [actorInput]);
 
   const fetchEntries = useCallback(
     async (opts: { cursor?: string | null; append?: boolean; silent?: boolean } = {}) => {
@@ -54,10 +51,9 @@ export function useAuditLog({ scope, databaseId, liveVersion }: UseAuditLogOptio
         if (dateRange.since) params.set("since", dateRange.since);
         if (dateRange.until) params.set("until", dateRange.until);
         if (opts.cursor) params.set("cursor", opts.cursor);
-        const basePath =
-          scope === "site" && databaseId
-            ? `/api/console/sites/${encodeURIComponent(databaseId)}/audit-log`
-            : "/api/console/audit-log";
+        const basePath = siteId
+          ? `/api/console/sites/${encodeURIComponent(siteId)}/audit-log`
+          : "/api/console/audit-log";
         const res = await fetch(`${basePath}?${params.toString()}`, {
           signal: controller.signal,
         });
@@ -101,7 +97,7 @@ export function useAuditLog({ scope, databaseId, liveVersion }: UseAuditLogOptio
         }
       }
     },
-    [scope, databaseId, actionFilter, actorFilter, datePreset, customSince, customUntil],
+    [siteId, actionFilter, actorFilter, datePreset, customSince, customUntil],
   );
 
   useEffect(() => {
@@ -131,7 +127,7 @@ export function useAuditLog({ scope, databaseId, liveVersion }: UseAuditLogOptio
   }, [liveVersion, fetchEntries]);
 
   useEffect(() => {
-    if (scope !== "org" || typeof window === "undefined") return;
+    if (siteId) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const onOrgChanged = (ev: Event) => {
       const detail = (ev as CustomEvent<{ areas?: string[] }>).detail;
@@ -147,32 +143,37 @@ export function useAuditLog({ scope, databaseId, liveVersion }: UseAuditLogOptio
       window.removeEventListener("flamingo:org-changed", onOrgChanged);
       if (timer) clearTimeout(timer);
     };
-  }, [scope, fetchEntries]);
+  }, [siteId, fetchEntries]);
 
-  const clearActorFilter = useCallback(() => {
-    setActorInput("");
-    setActorFilter("");
-  }, []);
+  const clearActor = useCallback(() => setActorInput(""), []);
+
+  const resetFilters = useCallback(() => {
+    setActionFilter("");
+    setDatePreset("all");
+    clearActor();
+  }, [clearActor]);
 
   return {
     entries,
-    nextCursor,
-    actionFilter,
-    setActionFilter,
-    datePreset,
-    setDatePreset,
-    customSince,
-    setCustomSince,
-    customUntil,
-    setCustomUntil,
-    actorInput,
-    setActorInput,
-    clearActorFilter,
+    hasOlder: nextCursor !== null,
     loading,
-    loadingMore,
+    loadingOlder: loadingMore,
     error,
-    hasActiveFilters: Boolean(actionFilter || actorFilter || datePreset !== "all"),
-    hasMoreEntries: Boolean(nextCursor),
-    fetchEntries,
+    loadOlder: () => void fetchEntries({ cursor: nextCursor, append: true }),
+    filters: {
+      action: actionFilter,
+      setAction: setActionFilter,
+      datePreset,
+      setDatePreset,
+      customSince,
+      setCustomSince,
+      customUntil,
+      setCustomUntil,
+      actorInput,
+      setActorInput,
+      clearActor,
+      active: Boolean(actionFilter || actorFilter || datePreset !== "all"),
+      reset: resetFilters,
+    },
   };
 }

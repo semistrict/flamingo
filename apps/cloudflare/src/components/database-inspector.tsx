@@ -9,14 +9,12 @@ import {
   Layers,
   MessageSquare,
   Plus,
-  ScrollText,
   ShieldCheck,
   Terminal,
 } from "lucide-react";
-import { isReservedPath } from "@flamingo/protocol";
+import { isReservedPath, type InspectorTab } from "@flamingo/protocol";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
-import { AuditLogPanel } from "@/components/audit-log-panel";
 import { BindingsPanel } from "@/components/inspector/bindings-panel";
 import { CheckpointsPanel, type InspectorCheckpoint } from "@/components/inspector/checkpoints-panel";
 import { CommentsPanel } from "@/components/inspector/comments-panel";
@@ -30,17 +28,18 @@ import {
 import { GitPanel } from "@/components/inspector/git/git-panel";
 import type { GitLocation } from "@/components/inspector/git/git-location";
 import { InspectorHeader } from "@/components/inspector/inspector-header";
-import { INSPECTOR_TABS, OWNER_ONLY_TABS, type InspectorSearch, type InspectorTab } from "@/components/inspector/inspector-types";
+import { OWNER_ONLY_TABS } from "@/components/inspector/inspector-types";
 import { InternalsPanel } from "@/components/inspector/internals-panel";
+import { LogsPanel } from "@/components/inspector/logs/logs-panel";
 import { RecordDetailPane } from "@/components/inspector/record-detail-pane";
 import { CollectionsPane, RecordsListPane } from "@/components/inspector/records-list-pane";
 import { useInspectorRealtime } from "@/components/inspector/use-inspector-realtime";
 import { useInspectorRecords } from "@/components/inspector/use-inspector-records";
-import { LogsPanel } from "@/components/logs-panel";
 import { RulesViewerPanel } from "@/components/inspector/rules-viewer-panel";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
+import { downloadTextFile } from "@/lib/download-file.ts";
 import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
 import {
   buildExportFilename,
@@ -53,8 +52,6 @@ import {
   type InspectorOverviewDto,
   type InspectorRecordsPage,
 } from "@/server/inspector-fns.ts";
-
-export { INSPECTOR_TABS, type InspectorSearch, type InspectorTab };
 
 const ImportCsvDialog = lazy(() => import("./import-csv-dialog"));
 
@@ -310,26 +307,13 @@ export function DatabaseInspector({
     });
   }
 
-  function downloadExportFile(content: string, filename: string, mimeType: string) {
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
   const hasMoreRecords = Boolean(recordsState.nextCursor);
 
   function handleExportCsv() {
     const records = recordsState.filteredRecords;
     if (records.length === 0) return;
     const filename = buildExportFilename(selectedCollection ?? "", "csv");
-    downloadExportFile(serializeRecordsToCsv(records), filename, "text/csv;charset=utf-8");
+    downloadTextFile(serializeRecordsToCsv(records), filename, "text/csv");
     const noun = records.length === 1 ? "record" : "records";
     toastManager.add({
       title: hasMoreRecords
@@ -343,7 +327,7 @@ export function DatabaseInspector({
     const records = recordsState.filteredRecords;
     if (records.length === 0) return;
     const filename = buildExportFilename(selectedCollection ?? "", "json");
-    downloadExportFile(serializeRecordsToJson(records), filename, "application/json;charset=utf-8");
+    downloadTextFile(serializeRecordsToJson(records), filename, "application/json");
     const noun = records.length === 1 ? "record" : "records";
     toastManager.add({
       title: hasMoreRecords
@@ -399,6 +383,7 @@ export function DatabaseInspector({
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <TabsList className="flex-wrap">
+              <TabsTrigger value="source"><GitBranch className="size-3.5" />Source</TabsTrigger>
               <TabsTrigger value="records"><Database className="size-3.5" />Database</TabsTrigger>
               {overview.isOwner && (
                 <>
@@ -416,17 +401,11 @@ export function DatabaseInspector({
                   </TabsTrigger>
                   <TabsTrigger value="rules"><ShieldCheck className="size-3.5" />Security Rules</TabsTrigger>
                   <TabsTrigger value="bindings"><Blocks className="size-3.5" />Bindings</TabsTrigger>
-                </>
-              )}
-              <TabsTrigger value="git"><GitBranch className="size-3.5" />Git</TabsTrigger>
-              {overview.isOwner && (
-                <>
                   <TabsTrigger value="checkpoints"><History className="size-3.5" />Checkpoints ({checkpoints.length})</TabsTrigger>
                   <TabsTrigger value="internals"><Layers className="size-3.5" />Assets, Roles &amp; Indexes</TabsTrigger>
-                  <TabsTrigger value="logs"><Terminal className="size-3.5" />Logs</TabsTrigger>
                 </>
               )}
-              <TabsTrigger value="audit"><ScrollText className="size-3.5" />Audit Log</TabsTrigger>
+              <TabsTrigger value="logs"><Terminal className="size-3.5" />Logs</TabsTrigger>
             </TabsList>
 
             <div className="flex shrink-0 items-center gap-2">
@@ -436,6 +415,15 @@ export function DatabaseInspector({
               </Button>
             </div>
           </div>
+
+          <TabsContent value="source">
+            <GitPanel
+              siteId={db.id}
+              revision={gitRevision}
+              location={gitLocation}
+              liveVersion={areaVersions.git + reconnectCount}
+            />
+          </TabsContent>
 
           <TabsContent value="records" className="flex flex-1 flex-col">
             <div className="grid flex-1 overflow-hidden rounded-xl border border-border bg-card/90 shadow-sm lg:min-h-[calc(100vh-170px)] lg:grid-cols-[220px_320px_1fr]">
@@ -535,15 +523,6 @@ export function DatabaseInspector({
             </TabsContent>
           )}
 
-          <TabsContent value="git">
-            <GitPanel
-              siteId={db.id}
-              revision={gitRevision}
-              location={gitLocation}
-              liveVersion={areaVersions.git + reconnectCount}
-            />
-          </TabsContent>
-
           {overview.isOwner && (
             <TabsContent value="checkpoints">
               <CheckpointsPanel
@@ -563,17 +542,11 @@ export function DatabaseInspector({
             </TabsContent>
           )}
 
-          {overview.isOwner && (
-            <TabsContent value="logs">
-              <LogsPanel databaseId={overview.database.id} />
-            </TabsContent>
-          )}
-
-          <TabsContent value="audit">
-            <AuditLogPanel
-              scope="site"
-              databaseId={overview.database.id}
-              liveVersion={areaVersions.audit + reconnectCount}
+          <TabsContent value="logs">
+            <LogsPanel
+              siteId={db.id}
+              isOwner={overview.isOwner}
+              auditLiveVersion={areaVersions.audit + reconnectCount}
             />
           </TabsContent>
         </Tabs>

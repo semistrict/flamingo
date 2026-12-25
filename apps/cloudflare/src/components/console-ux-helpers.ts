@@ -1,11 +1,13 @@
-import type {
-  InboxEvent,
-  OrgThemeInput,
-  ThemeAppearance,
-  ThemeColorKey,
-  ThemeColorOverrides,
+import {
+  INSPECTOR_TABS,
+  type InboxEvent,
+  type InspectorTab,
+  type OrgThemeInput,
+  type ThemeAppearance,
+  type ThemeColorKey,
+  type ThemeColorOverrides,
 } from "@flamingo/protocol";
-import { INSPECTOR_TABS, type InspectorSearch, type InspectorTab } from "./inspector/inspector-types.ts";
+import type { InspectorSearch } from "./inspector/inspector-types.ts";
 
 export interface InboxListState {
   events: InboxEvent[];
@@ -338,13 +340,10 @@ export function sectionNeedsServerData(section: SettingsSection): boolean {
   );
 }
 
-export const INSPECTOR_ROUTE_TABS = INSPECTOR_TABS;
-export type InspectorRouteTab = InspectorTab;
+const INSPECTOR_TAB_SET = new Set<string>(INSPECTOR_TABS);
 
-const INSPECTOR_ROUTE_TAB_SET = new Set<string>(INSPECTOR_ROUTE_TABS);
-
-export function isInspectorRouteTab(value: string | undefined | null): value is InspectorRouteTab {
-  return Boolean(value && INSPECTOR_ROUTE_TAB_SET.has(value));
+export function isInspectorRouteTab(value: string | undefined | null): value is InspectorTab {
+  return Boolean(value && INSPECTOR_TAB_SET.has(value));
 }
 
 export function validateInspectorSearch(search: Record<string, unknown>): InspectorSearch {

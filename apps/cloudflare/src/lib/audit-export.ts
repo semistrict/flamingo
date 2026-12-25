@@ -1,5 +1,5 @@
-import { isSecretMarker, type AuditLogEntry } from "@flamingo/protocol";
-import { escapeCsvCell, sanitizeValueForExport } from "./records-export.ts";
+import type { AuditLogEntry } from "@flamingo/protocol";
+import { escapeCsvCell, sanitizeDetailsForExport } from "./records-export.ts";
 
 export type AuditDatePreset = "all" | "24h" | "7d" | "30d" | "custom";
 
@@ -81,20 +81,6 @@ export function resolveAuditDateRange(
   return {};
 }
 
-function sanitizeDetails(details: Record<string, unknown>): Record<string, unknown> {
-  if (!details || typeof details !== "object" || Array.isArray(details)) {
-    return {};
-  }
-  if (isSecretMarker(details)) {
-    return { redacted: "[REDACTED]" };
-  }
-  const cloned: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(details)) {
-    cloned[key] = sanitizeValueForExport(val);
-  }
-  return cloned;
-}
-
 /**
  * Deeply clone an audit log entry for export, replacing any Flamingo `$secret`
  * marker objects (via `isSecretMarker`, fail-closed) with `"[REDACTED]"`.
@@ -112,7 +98,7 @@ export function sanitizeAuditEntryForExport(entry: AuditLogEntry): AuditLogEntry
       ...entry.actor,
       ...(entry.actor.participants ? { participants: [...entry.actor.participants] } : {}),
     },
-    details: sanitizeDetails(entry.details),
+    details: sanitizeDetailsForExport(entry.details),
     createdAt: entry.createdAt,
     ts: entry.ts,
   };
@@ -157,29 +143,7 @@ export function serializeAuditEntriesToJson(entries: readonly AuditLogEntry[]): 
   return JSON.stringify(entries.map((entry) => sanitizeAuditEntryForExport(entry)), null, 2);
 }
 
-/**
- * Build a filesystem-safe filename for exported audit logs.
- */
-export function buildAuditExportFilename(
-  scope: "org" | "site",
-  ext: "csv" | "json",
-  siteId?: string,
-  now: Date = new Date(),
-): string {
-  const dateStamp = Number.isNaN(now.getTime())
-    ? "export"
-    : now.toISOString().slice(0, 10);
-
-  if (scope === "site" && siteId) {
-    const sanitized = siteId
-      .replace(/[^a-zA-Z0-9_-]+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^[-_]+|[-_]+$/g, "");
-    if (sanitized) {
-      return `audit-site-${sanitized}-${dateStamp}.${ext}`;
-    }
-    return `audit-site-${dateStamp}.${ext}`;
-  }
-
-  return `audit-${scope === "site" ? "site" : "org"}-${dateStamp}.${ext}`;
+/** The file name for the organization's exported audit log. */
+export function buildAuditExportFilename(ext: "csv" | "json", now: Date = new Date()): string {
+  return `audit-org-${now.toISOString().slice(0, 10)}.${ext}`;
 }

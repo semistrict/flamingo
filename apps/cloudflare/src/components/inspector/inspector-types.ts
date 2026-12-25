@@ -1,20 +1,8 @@
-export const INSPECTOR_TABS = [
-  "records",
-  "comments",
-  "rules",
-  "bindings",
-  "git",
-  "checkpoints",
-  "internals",
-  "logs",
-  "audit",
-] as const;
-
-export type InspectorTab = (typeof INSPECTOR_TABS)[number];
+import type { InspectorTab } from "@flamingo/protocol";
 
 export interface InspectorSearch {
   collection?: string;
-  /** In the Git tab: the full ref name or commit id to look at, when not the default branch. */
+  /** In the Source tab: the full ref name or commit id to look at, when not the default branch. */
   ref?: string;
 }
 
@@ -24,7 +12,6 @@ export const OWNER_ONLY_TABS = new Set<InspectorTab>([
   "bindings",
   "checkpoints",
   "internals",
-  "logs",
 ]);
 
 export type LiveConnectionStatus = "connecting" | "live" | "reconnecting";

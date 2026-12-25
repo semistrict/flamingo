@@ -2,11 +2,11 @@ import { useState, type DragEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   Database,
-  ExternalLink,
   Folder,
   FolderOpen,
   FolderPlus,
   Inbox,
+  LayoutDashboard,
   Pencil,
   Plus,
   ScrollText,
@@ -24,6 +24,7 @@ import {
   type WorkspaceSearch,
 } from "../console-ux-helpers.ts";
 import { FolderShareDialog } from "./folder-share-dialog";
+import { SiteLink } from "./site-link";
 import {
   databaseSitePath,
   type ActiveSelection,
@@ -297,26 +298,25 @@ export function HomeSidebar({
                     key={db.id}
                     className="group flex items-center rounded-lg text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground"
                   >
-                    <Link
-                      to="/console/sites/$siteId"
-                      params={{ siteId: db.id }}
+                    <SiteLink
+                      db={db}
+                      siteHref={siteHref}
+                      onOpenSite={onRecordSiteOpen}
                       className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-sm"
                     >
                       <Star className="size-3.5 shrink-0 fill-amber-500 text-amber-500 dark:fill-amber-400 dark:text-amber-400" />
                       <span className="truncate">{db.name}</span>
-                    </Link>
+                    </SiteLink>
                     {siteHref && (
-                      <a
-                        href={siteHref}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={() => onRecordSiteOpen(db)}
-                        title={`Open ${db.name} live site`}
-                        aria-label={`Open ${db.name} live site`}
+                      <Link
+                        to="/console/sites/$siteId"
+                        params={{ siteId: db.id }}
+                        title={`Open ${db.name} in the Console`}
+                        aria-label={`Open ${db.name} in the Console`}
                         className="mr-1.5 hidden size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-background/70 hover:text-primary group-focus-within:inline-flex group-hover:inline-flex"
                       >
-                        <ExternalLink className="size-3" />
-                      </a>
+                        <LayoutDashboard className="size-3" />
+                      </Link>
                     )}
                   </div>
                 );

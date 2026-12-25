@@ -13,7 +13,7 @@ import {
 } from "../dos/git-browse.ts";
 import { inferSiteContentType } from "../dos/git-site-serving.ts";
 
-/** What the Inspector's Git tab shows of a site's repository, shaped here so that the site's Durable Object only reads. */
+/** What the Inspector's Source tab shows of a site's repository, shaped here so that the site's Durable Object only reads. */
 
 type DatabaseStub = DurableObjectStub<DatabaseDO>;
 

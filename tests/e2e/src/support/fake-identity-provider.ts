@@ -4,10 +4,17 @@ import { LoopbackServer, SigningKey } from "./signing-server.ts";
 
 const CLIENT_ID = "flamingo-e2e";
 
+export interface Person {
+  sub: string;
+  name: string;
+  /** Their organization and what they are in it; without one they are admin of their own. */
+  org_id?: string;
+  roles?: string[];
+}
+
 /**
  * An OpenID Connect provider people sign in to Flamingo with ("Pluggable
- * OIDC sign-in" in docs/auth-and-sessions.md). It asks nothing: whoever is sent there is `person`, in an organization
- * of their own.
+ * OIDC sign-in" in docs/auth-and-sessions.md). It asks nothing: whoever is sent there is `person`.
  */
 export class FakeIdentityProvider {
   readonly #server: LoopbackServer;
@@ -15,7 +22,11 @@ export class FakeIdentityProvider {
   /** What each authorization code was given out for. */
   readonly #codes = new Map<string, { nonce: string; challenge: string }>();
 
-  private constructor(server: LoopbackServer, person: { sub: string; name: string }) {
+  private constructor(
+    server: LoopbackServer,
+    /** Who signs in next. */
+    public person: Person,
+  ) {
     this.#server = server;
     const { url } = server;
     server.onRequest(async (req, res) => {
@@ -50,7 +61,7 @@ export class FakeIdentityProvider {
           this.#codes.delete(code);
           const challenge = createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url");
           if (granted?.challenge !== challenge) return json({ error: "invalid_grant" }, 400);
-          const claims = { iss: url, aud: CLIENT_ID, ...person, nonce: granted.nonce };
+          const claims = { iss: url, aud: CLIENT_ID, ...this.person, nonce: granted.nonce };
           return json({ id_token: this.#key.signJwt(claims, 3600), token_type: "Bearer", expires_in: 3600 });
         }
         default:
@@ -59,7 +70,7 @@ export class FakeIdentityProvider {
     });
   }
 
-  static async start(person: { sub: string; name: string }): Promise<FakeIdentityProvider> {
+  static async start(person: Person): Promise<FakeIdentityProvider> {
     return new FakeIdentityProvider(await LoopbackServer.start(), person);
   }
 

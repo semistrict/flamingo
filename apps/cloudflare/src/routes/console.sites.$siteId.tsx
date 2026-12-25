@@ -43,8 +43,8 @@ function SiteInspectorLayoutRoute() {
   const location = useLocation();
   const childParams = useParams({ strict: false }) as { tab?: string; _splat?: string };
   useSessionRefresh(data.signIn.configured && data.authenticated);
-  // Only the Git tab has pages of its own, under `git/$`.
-  const childTab = childParams._splat === undefined ? childParams.tab : "git";
+  // Only the Source tab has pages of its own, under `source/$`.
+  const childTab = childParams._splat === undefined ? childParams.tab : "source";
   const tabFromPath = isInspectorRouteTab(childTab) ? childTab : undefined;
 
   if (!data.authenticated) {

@@ -312,7 +312,7 @@ export function ConsoleSettingsSection({
       {activeTab === "keys" && (
         <ApiKeysPanel sessionId={session.sessionId} trackRequest={trackRequest} />
       )}
-      {activeTab === "audit" && <AuditLogPanel scope="org" />}
+      {activeTab === "audit" && <AuditLogPanel />}
       {activeTab === "account" && (
         <AccountUsagePanel
           overview={initialOverview}

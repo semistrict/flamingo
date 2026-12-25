@@ -1,8 +1,8 @@
+import { INSPECTOR_TABS } from "@flamingo/protocol";
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import {
-  INSPECTOR_ROUTE_TABS,
   SETTINGS_SECTIONS,
   WORKSPACE_VIEW_PATHS,
   isCanonicalSettingsSection,
@@ -22,7 +22,6 @@ import {
   revisionOptions,
   type GitLocation,
 } from "../src/components/inspector/git/git-location.ts";
-import { INSPECTOR_TABS } from "../src/components/inspector/inspector-types.ts";
 import { isAllowedSsrPath } from "../src/ssr-gate.ts";
 
 describe("Console path routing — pure helpers", () => {
@@ -135,15 +134,20 @@ describe("Console path routing — pure helpers", () => {
     expect(validateInspectorSearch({ ref: 7, collection: "" })).toEqual({});
   });
 
-  it("keeps INSPECTOR_ROUTE_TABS in lockstep with INSPECTOR_TABS for every inspector tab", () => {
-    expect(INSPECTOR_ROUTE_TABS).toBe(INSPECTOR_TABS);
+  it("sends the audit log's old address to the logs", async () => {
+    const res = await SELF.fetch(`${APP_ORIGIN}/console/sites/site_1/audit`, { redirect: "manual" });
+    expect([302, 307]).toContain(res.status);
+    expect(res.headers.get("Location")).toMatch(/\/console\/sites\/site_1\/logs$/);
+  });
+
+  it("has a route for every inspector tab", () => {
     for (const tab of INSPECTOR_TABS) {
       expect(isInspectorRouteTab(tab), tab).toBe(true);
     }
   });
 });
 
-describe("Git tab locations", () => {
+describe("Source tab locations", () => {
   it("round-trips every view through its path, and knows no others", () => {
     const locations: Array<[string, GitLocation]> = [
       ["", GIT_ROOT],
@@ -169,9 +173,9 @@ describe("Git tab locations", () => {
   });
 
   it("keeps the site and tab of deeper Git pages in the command palette", () => {
-    expect(resolveRouteContext("/console/sites/site_1/git/files/site/a.html")).toEqual({
+    expect(resolveRouteContext("/console/sites/site_1/source/files/site/a.html")).toEqual({
       databaseId: "site_1",
-      activeTab: "git",
+      activeTab: "source",
     });
     expect(resolveRouteContext("/console/sites/site_1")).toEqual({ databaseId: "site_1", activeTab: "records" });
   });

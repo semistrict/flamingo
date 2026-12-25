@@ -1,18 +1,5 @@
-import { FlamingoError } from "@flamingo/protocol";
+import { FlamingoError, INSPECTOR_TABS } from "@flamingo/protocol";
 import { printJson, type CliCommand } from "../../cli-command.ts";
-
-/** Valid site Console Inspector route tabs (matches `/console/sites/$siteId/$tab`). */
-export const INSPECTOR_TABS = [
-  "records",
-  "comments",
-  "rules",
-  "bindings",
-  "git",
-  "checkpoints",
-  "internals",
-  "logs",
-  "audit",
-] as const;
 
 const INSPECTOR_TAB_SET = new Set<string>(INSPECTOR_TABS);
 

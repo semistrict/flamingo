@@ -25,6 +25,7 @@ export * from "./project.ts";
 export * from "./scopes.ts";
 export * from "./device-login.ts";
 export * from "./logs.ts";
+export * from "./inspector.ts";
 export * from "./asset-upload.ts";
 export * from "./restore-window.ts";
 export * from "./docs.ts";

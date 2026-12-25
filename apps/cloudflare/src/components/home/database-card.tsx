@@ -1,7 +1,6 @@
 import type { DragEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import {
-  ArrowRight,
   Bot,
   Copy,
   ExternalLink,
@@ -17,6 +16,7 @@ import type { SiteFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import type { WorkspaceSearch } from "@/components/console-ux-helpers.ts";
 import { ShareDatabasePopover } from "@/components/home/share-database-popover";
+import { SiteLink } from "@/components/home/site-link";
 import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
 import { Button } from "@/components/ui/button";
 import {
@@ -134,13 +134,14 @@ export function DatabaseCard({
       <div className="flex min-w-0 flex-1 flex-col gap-2.5 p-4">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <Link
-              to="/console/sites/$siteId"
-              params={{ siteId: db.id }}
+            <SiteLink
+              db={db}
+              siteHref={siteHref}
+              onOpenSite={onOpenSite}
               className="truncate text-sm font-semibold text-foreground transition-colors hover:text-primary sm:text-base"
             >
               {db.name}
-            </Link>
+            </SiteLink>
             {showFolderBadge && dbFolder && (
               <Link
                 to="/console/folders/$folderId"
@@ -272,33 +273,25 @@ export function DatabaseCard({
 
         <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/50 pt-3">
           <div className="flex min-w-0 items-center gap-1.5">
-            <Button
-              size="sm"
-              variant="secondary"
-              className="h-8 rounded-lg px-2.5"
-              render={<Link to="/console/sites/$siteId" params={{ siteId: db.id }} />}
-            >
-              <span>Open</span>
-              <ArrowRight className="hidden size-3.5 @[240px]:inline" />
-            </Button>
             {siteHref && (
               <Button
                 size="sm"
-                variant="outline"
+                variant="secondary"
                 className="h-8 rounded-lg px-2.5"
-                render={
-                  <a
-                    href={siteHref}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={() => onOpenSite(db)}
-                  />
-                }
+                render={<SiteLink db={db} siteHref={siteHref} onOpenSite={onOpenSite} />}
               >
-                <span>Live site</span>
+                <span>Open site</span>
                 <ExternalLink className="hidden !size-3 opacity-75 @[240px]:inline" />
               </Button>
             )}
+            <Button
+              size="sm"
+              variant={siteHref ? "outline" : "secondary"}
+              className="h-8 rounded-lg px-2.5"
+              render={<Link to="/console/sites/$siteId" params={{ siteId: db.id }} />}
+            >
+              <span>Console</span>
+            </Button>
           </div>
 
           {canManage && (

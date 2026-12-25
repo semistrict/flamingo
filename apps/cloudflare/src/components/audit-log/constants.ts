@@ -1,5 +1,5 @@
 import type { AuditAction, AuditLogEntry } from "@flamingo/protocol";
-import type { AuditDatePreset } from "@/lib/audit-export.ts";
+import type { AuditDatePreset } from "../../lib/audit-export.ts";
 
 export const ACTION_LABELS: Record<AuditAction, string> = {
   "site.create": "Created site",
@@ -56,7 +56,7 @@ export const ORG_FILTER_ACTIONS: AuditAction[] = [
   "device_login.revoke",
 ];
 
-export const DB_FILTER_ACTIONS: AuditAction[] = [
+export const SITE_FILTER_ACTIONS: AuditAction[] = [
   "site.create",
   "site.rename",
   "site.slug",
@@ -197,4 +197,12 @@ export function formatDetails(entry: AuditLogEntry): string {
 
 export function formatTimestamp(iso: string): string {
   return iso.replace("T", " ").slice(0, 19) + "Z";
+}
+
+/** An entry of a site's own audit log in words, after its action: what was changed, and how. */
+export function describeSiteChange(entry: AuditLogEntry): string {
+  // The site itself goes without saying.
+  const subject = entry.resourceId === entry.siteId ? "" : (entry.resourceName ?? entry.resourceId);
+  const details = formatDetails(entry);
+  return [subject, details === subject ? "" : details].filter(Boolean).join(" · ");
 }

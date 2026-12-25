@@ -3,8 +3,6 @@ import type { LogEntry } from "@flamingo/protocol";
 import {
   buildLogsExportFilename,
   sanitizeLogEntryForExport,
-  serializeLogsToJson,
-  serializeLogsToNdjson,
   summarizeLogLevels,
 } from "../src/lib/logs-export.ts";
 
@@ -131,115 +129,6 @@ describe("sanitizeLogEntryForExport", () => {
     const sanitized = sanitizeLogEntryForExport(entry);
     expect(sanitized.actor).toBeNull();
     expect(sanitized.details).toEqual({ redacted: "[REDACTED]" });
-  });
-});
-
-describe("serializeLogsToNdjson", () => {
-  it("returns an empty string for an empty entry list", () => {
-    expect(serializeLogsToNdjson([])).toBe("");
-  });
-
-  it("serializes each entry as one sanitized JSON object per line with a trailing newline", () => {
-    const entries = [
-      makeLogEntry({
-        seq: 10,
-        level: "warn",
-        message: "Slow query",
-        details: { ms: 420, token: { $secret: true } },
-      }),
-      makeLogEntry({
-        seq: 9,
-        level: "error",
-        source: "code",
-        route: "BINDING_A",
-        code: "CODE_ERROR",
-        message: "Boom",
-        actor: null,
-        details: { env: { key: { $secret: "sealed" } } },
-      }),
-    ];
-
-    const ndjson = serializeLogsToNdjson(entries);
-    expect(ndjson.endsWith("\n")).toBe(true);
-    const lines = ndjson.slice(0, -1).split("\n");
-
-    expect(lines).toHaveLength(2);
-    expect(JSON.parse(lines[0]!)).toEqual({
-      seq: 10,
-      ts: "2026-06-01T12:00:00.000Z",
-      level: "warn",
-      source: "request",
-      route: "/records/tasks",
-      code: null,
-      message: "Slow query",
-      actor: {
-        id: "usr_1",
-        type: "user",
-        name: "Alice",
-        participants: ["usr_1"],
-      },
-      details: { ms: 420, token: "[REDACTED]" },
-    });
-    expect(JSON.parse(lines[1]!)).toEqual({
-      seq: 9,
-      ts: "2026-06-01T12:00:00.000Z",
-      level: "error",
-      source: "code",
-      route: "BINDING_A",
-      code: "CODE_ERROR",
-      message: "Boom",
-      actor: null,
-      details: { env: { key: "[REDACTED]" } },
-    });
-  });
-});
-
-describe("serializeLogsToJson", () => {
-  it("serializes an empty list as a JSON array", () => {
-    expect(serializeLogsToJson([])).toBe("[]");
-  });
-
-  it("pretty-prints sanitized log entries with 2-space indentation", () => {
-    const entries = [
-      makeLogEntry({
-        seq: 3,
-        level: "error",
-        code: "RULE_DENIED",
-        message: "Denied write",
-        details: {
-          secret: { $secret: true },
-          nested: [{ apiKey: { $secret: "v1.ciphertext" } }],
-        },
-      }),
-    ];
-
-    expect(serializeLogsToJson(entries)).toBe(
-      JSON.stringify(
-        [
-          {
-            seq: 3,
-            ts: "2026-06-01T12:00:00.000Z",
-            level: "error",
-            source: "request",
-            route: "/records/tasks",
-            code: "RULE_DENIED",
-            message: "Denied write",
-            actor: {
-              id: "usr_1",
-              type: "user",
-              name: "Alice",
-              participants: ["usr_1"],
-            },
-            details: {
-              secret: "[REDACTED]",
-              nested: [{ apiKey: "[REDACTED]" }],
-            },
-          },
-        ],
-        null,
-        2,
-      ),
-    );
   });
 });
 

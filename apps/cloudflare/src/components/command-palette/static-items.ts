@@ -24,8 +24,7 @@ import {
   Terminal,
   User,
 } from "lucide-react";
-import type { ThemeAppearance } from "@flamingo/protocol";
-import type { InspectorTab } from "../inspector/inspector-types.ts";
+import type { InspectorTab, ThemeAppearance } from "@flamingo/protocol";
 import { setAppearancePreference } from "../appearance-toggle.tsx";
 import { PENDING_CONSOLE_ACTION_KEY, type PaletteItem } from "./types.ts";
 
@@ -38,6 +37,13 @@ export const CURRENT_DB_JUMPS: ReadonlyArray<{
   keywords: string;
   icon: typeof Database;
 }> = [
+  {
+    tab: "source",
+    label: "Source",
+    subtitle: "Files, commits, and what each commit changed",
+    keywords: "source git repository code files tree commits log history diff branches tags",
+    icon: GitBranch,
+  },
   {
     tab: "comments",
     label: "Comments",
@@ -67,13 +73,6 @@ export const CURRENT_DB_JUMPS: ReadonlyArray<{
     icon: Blocks,
   },
   {
-    tab: "git",
-    label: "Git",
-    subtitle: "Files, commits, and what each commit changed",
-    keywords: "git repository code source files tree commits log history diff branches tags",
-    icon: GitBranch,
-  },
-  {
     tab: "checkpoints",
     label: "Checkpoints",
     subtitle: "Snapshots and point-in-time rollback",
@@ -83,8 +82,8 @@ export const CURRENT_DB_JUMPS: ReadonlyArray<{
   {
     tab: "logs",
     label: "Logs",
-    subtitle: "Site console output and failed requests",
-    keywords: "logs console errors debug requests output",
+    subtitle: "Console output, failed requests, deploys and other changes",
+    keywords: "logs console errors debug requests output audit log changes deploys history",
     icon: Terminal,
   },
 ];

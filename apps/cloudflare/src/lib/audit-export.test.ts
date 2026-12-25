@@ -216,21 +216,8 @@ describe("serializeAuditEntriesToJson", () => {
 describe("buildAuditExportFilename", () => {
   const fixedDate = new Date("2026-06-15T18:45:00.000Z");
 
-  it("builds safe filenames for org and site scopes", () => {
-    expect(buildAuditExportFilename("org", "csv", undefined, fixedDate)).toBe(
-      "audit-org-2026-06-15.csv",
-    );
-    expect(buildAuditExportFilename("org", "json", "ignored-site", fixedDate)).toBe(
-      "audit-org-2026-06-15.json",
-    );
-    expect(buildAuditExportFilename("site", "csv", "site_01JXYZ", fixedDate)).toBe(
-      "audit-site-site_01JXYZ-2026-06-15.csv",
-    );
-    expect(buildAuditExportFilename("site", "json", "../prod site!!", fixedDate)).toBe(
-      "audit-site-prod-site-2026-06-15.json",
-    );
-    expect(buildAuditExportFilename("site", "csv", "///", fixedDate)).toBe(
-      "audit-site-2026-06-15.csv",
-    );
+  it("names the file after the day", () => {
+    expect(buildAuditExportFilename("csv", fixedDate)).toBe("audit-org-2026-06-15.csv");
+    expect(buildAuditExportFilename("json", fixedDate)).toBe("audit-org-2026-06-15.json");
   });
 });

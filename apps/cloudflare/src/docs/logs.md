@@ -44,7 +44,7 @@ npx @semistrict/flamingo logs -f -n 0 --timeout 2m --json           # Only new e
 
 ## From the Console
 
-Open the database in the Database Inspector and choose **Logs**: filter by level, source and text, expand an entry for its details (stack trace, error details, upstream response), and leave **Live** on to see entries as they happen.
+Open the site in the Site Inspector and choose **Logs** (`/console/sites/<siteId>/logs`): filter by level, source and text, expand an entry for its details (stack trace, error details, upstream response), and leave **Live** on to see entries as they happen. The site's audit log (deploys, rules, roles, checkpoints and other changes to the site) is in the same list, so you can see what changed just before something broke; choose **Audit** as the source to filter it by action, date and actor. Everyone who can open the site in the Console sees the audit log there; only site owners see the rest.
 
 ## From the SDK
 

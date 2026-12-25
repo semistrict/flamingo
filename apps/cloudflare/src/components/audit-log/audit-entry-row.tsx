@@ -1,20 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import { Bot, User } from "lucide-react";
 import type { AuditLogEntry } from "@flamingo/protocol";
-import { Badge } from "@/components/ui/badge";
 import { TableCell, TableRow } from "@/components/ui/table";
-import { ACTION_LABELS, actionTone, formatDetails, formatTimestamp } from "./constants.ts";
+import { AuditActionBadge, AuditActorLabel } from "./audit-entry-parts.tsx";
+import { formatDetails, formatTimestamp } from "./constants.ts";
 
-export interface AuditEntryRowProps {
-  entry: AuditLogEntry;
-  scope: "org" | "site";
-}
-
-export function AuditEntryRow({ entry, scope }: AuditEntryRowProps) {
-  const canLinkDb =
-    scope === "org" &&
-    entry.resourceType === "site" &&
-    entry.action !== "site.delete";
+export function AuditEntryRow({ entry }: { entry: AuditLogEntry }) {
   const detailsText = formatDetails(entry);
 
   return (
@@ -23,15 +13,11 @@ export function AuditEntryRow({ entry, scope }: AuditEntryRowProps) {
         {formatTimestamp(entry.createdAt)}
       </TableCell>
       <TableCell className="whitespace-nowrap">
-        <span
-          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${actionTone(entry.action)}`}
-        >
-          {ACTION_LABELS[entry.action] ?? entry.action}
-        </span>
+        <AuditActionBadge action={entry.action} />
       </TableCell>
       <TableCell className="max-w-[220px]">
         <div className="flex min-w-0 flex-col">
-          {canLinkDb ? (
+          {entry.resourceType === "site" && entry.action !== "site.delete" ? (
             <Link
               to="/console/sites/$siteId"
               params={{ siteId: entry.resourceId }}
@@ -50,27 +36,7 @@ export function AuditEntryRow({ entry, scope }: AuditEntryRowProps) {
         </div>
       </TableCell>
       <TableCell>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-xs text-foreground">
-            {entry.actor.type === "agent" ? (
-              <Bot className="size-3 text-primary" />
-            ) : (
-              <User className="size-3 text-muted-foreground" />
-            )}
-            <span>{entry.actor.name ?? entry.actor.id ?? "system"}</span>
-          </span>
-          {entry.actor.agentName && (
-            <Badge variant="secondary" className="text-[10px]">
-              <Bot className="size-2.5" />
-              {entry.actor.agentName}
-            </Badge>
-          )}
-          {entry.actor.source && (
-            <Badge variant="outline" className="font-mono text-[10px] uppercase">
-              {entry.actor.source}
-            </Badge>
-          )}
-        </div>
+        <AuditActorLabel actor={entry.actor} />
       </TableCell>
       <TableCell className="max-w-[280px] text-xs text-muted-foreground">
         <span className="block truncate" title={detailsText}>
