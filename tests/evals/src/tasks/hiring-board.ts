@@ -62,8 +62,8 @@ async function middleOf(element: Locator): Promise<{ x: number; y: number }> {
   return { x: x + width / 2, y: y + height / 2 };
 }
 
-/** Slowly, as a hand does. */
-async function drag(from: Locator, to: { x: number; y: number }): Promise<void> {
+/** Slowly, as a hand does, and until the card has come to rest: one that still moves cannot be picked up. */
+async function drag(site: Site, from: Locator, to: { x: number; y: number }): Promise<void> {
   const page = from.page();
   const start = await middleOf(from);
   await page.mouse.move(start.x, start.y);
@@ -74,6 +74,7 @@ async function drag(from: Locator, to: { x: number; y: number }): Promise<void> 
   }
   await page.waitForTimeout(150);
   await page.mouse.up();
+  await expect(site.locator("[data-dnd-dragging], [data-dnd-dropping]")).toHaveCount(0);
 }
 
 export const hiringBoard: EvalTask = {
@@ -112,7 +113,7 @@ export const hiringBoard: EvalTask = {
     });
     await checks.check("a card dragged to another column changes its stage, for everyone", async () => {
       const [{ x }, { y }] = [await middleOf(heading(maya, "Interview")), await middleOf(card(maya, NAMES[1]))];
-      await drag(card(maya, NAMES[1]), { x: x + 40, y });
+      await drag(maya, card(maya, NAMES[1]), { x: x + 40, y });
       await expect.poll(stages).toEqual({ [NAMES[0]]: "applied", [NAMES[1]]: "interview", [NAMES[2]]: "applied" });
       await expect.poll(() => inColumn(tom, "Interview")).toEqual([NAMES[1]]);
     });
@@ -120,7 +121,7 @@ export const hiringBoard: EvalTask = {
       const last = (await inColumn(maya, "Applied")).at(-1)!;
       const first = (await inColumn(maya, "Applied"))[0]!;
       const top = await middleOf(card(maya, first));
-      await drag(card(maya, last), { x: top.x, y: top.y - 12 });
+      await drag(maya, card(maya, last), { x: top.x, y: top.y - 12 });
       await expect.poll(() => inColumn(tom, "Applied")).toEqual([last, first]);
       await card(tom, last).page().reload();
       await expect(card(tom, last)).toBeVisible();
