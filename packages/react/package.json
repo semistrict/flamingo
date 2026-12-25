@@ -1,6 +1,6 @@
 {
   "name": "@flamingo/react",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "license": "BSD-3-Clause",
   "description": "flamingo/react: the hooks and components of Flamingo's built-in React, and the files a site gets them from.",
