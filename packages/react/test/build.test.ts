@@ -60,9 +60,7 @@ it("stays small", () => {
   const { preload } = manifest.production;
   const react = preload.filter((file) => file.startsWith("react"));
   expect(kilobytes(react)).toBeLessThan(72);
-  // Until the client stops bringing zod along (92 KB, branch t3/smaller-client-js).
-  const zod = preload.some((file) => read(file).includes("ZodError")) ? 95 : 0;
-  expect(kilobytes(preload)).toBeLessThan(220 + zod);
+  expect(kilobytes(preload)).toBeLessThan(220);
 
   const later = (name: string) => {
     const loaded = preload.flatMap((file) => importsOf(file)).find(({ specifier }) => specifier.startsWith(`./${name}-`));

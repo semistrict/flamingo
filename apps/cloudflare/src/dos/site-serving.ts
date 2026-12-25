@@ -4,6 +4,7 @@ import {
   hasScope,
   SiteBuildSettingsSchema,
   type AuthContext,
+  type SiteAppDescriptor,
   type SiteBuildSettings,
   type SiteThemeMode,
   type StoredObjectRef,
@@ -32,6 +33,8 @@ export interface ResolvedSitePage {
   comments?: boolean;
   presence?: boolean;
   themeMode?: SiteThemeMode;
+  /** The page is an app's: it has no file, and its HTML is written from this when it is served. */
+  app?: SiteAppDescriptor;
   /** The body of a small file, as text. */
   body?: string;
   /** The body of a small file that is not text (e.g. PNG, ICO, WOFF2). */

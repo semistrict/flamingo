@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { FlamingoError } from "./errors.ts";
 import { ProjectSiteRedirectsSchema, SiteThemeModeSchema } from "./project.ts";
+import type { SiteAppDescriptor } from "./site-app.ts";
 
 /**
  * A site build: the files a site serves when they are not simply its source, such as what
@@ -28,10 +29,28 @@ export const KEPT_SITE_BUILDS = 5;
  */
 export const BUILD_FOLLOWS_HEADER = "X-Flamingo-Build-Follows";
 
+/** A file's path within the site, without a leading slash (`assets/app.js`). */
+const SitePathSchema = z
+  .string()
+  .min(1)
+  .max(1024)
+  .refine((path) => path.split("/").every((part) => part !== "" && part !== "." && part !== ".."), {
+    message: "Must be a relative path without empty, '.' or '..' parts.",
+  });
+
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
 
-/** How a build's pages are served: the parts of `site` in `flamingo.jsonc` that apply when serving. */
+/** An app compiled into the build; every path is one of the build's files. */
+const SiteAppDescriptorSchema: z.ZodType<SiteAppDescriptor> = z
+  .object({
+    entry: SitePathSchema,
+    modules: z.array(SitePathSchema).min(1),
+    styles: z.array(SitePathSchema),
+  })
+  .strict();
+
+/** How a build's pages are served: what applies then of `site` in `flamingo.jsonc`, and of the app compiled into it. */
 export const SiteBuildSettingsSchema = z
   .object({
     spa: z.boolean().optional(),
@@ -41,20 +60,14 @@ export const SiteBuildSettingsSchema = z
     theme: SiteThemeModeSchema.optional(),
     cacheControl: z.string().trim().min(1).optional(),
     redirects: ProjectSiteRedirectsSchema.optional(),
+    app: SiteAppDescriptorSchema.optional(),
   })
   .strict();
 export type SiteBuildSettings = z.infer<typeof SiteBuildSettingsSchema>;
 
 export const SiteBuildFileSchema = z
   .object({
-    /** Path within the site, without a leading slash (`assets/app.js`). */
-    path: z
-      .string()
-      .min(1)
-      .max(1024)
-      .refine((path) => path.split("/").every((part) => part !== "" && part !== "." && part !== ".."), {
-        message: "Must be a relative path without empty, '.' or '..' parts.",
-      }),
+    path: SitePathSchema,
     /** SHA-256 of the contents, in lowercase hex. */
     hash: z.string().regex(SHA256_RE),
     size: z.number().int().min(0).max(MAX_SITE_BUILD_FILE_BYTES),
@@ -71,7 +84,15 @@ export const SiteBuildCreateSchema = z
     settings: SiteBuildSettingsSchema.default({}),
     files: z.array(SiteBuildFileSchema).min(1).max(MAX_SITE_BUILD_FILES),
   })
-  .strict();
+  .strict()
+  .superRefine(({ settings: { app }, files }, ctx) => {
+    if (!app) return;
+    const paths = new Set(files.map((file) => file.path));
+    const absent = [app.entry, ...app.modules, ...app.styles].filter((path) => !paths.has(path));
+    if (absent.length > 0) {
+      ctx.addIssue({ code: "custom", path: ["settings", "app"], message: `Names files the build does not have: ${absent.join(", ")}.` });
+    }
+  });
 export type SiteBuildCreate = z.input<typeof SiteBuildCreateSchema>;
 
 export interface SiteBuildCreated {

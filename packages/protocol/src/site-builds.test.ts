@@ -24,4 +24,15 @@ describe("site build uploads", () => {
     expect(build("assets/app.js").success).toBe(true);
     for (const path of ["../x", "/x", "a//b", "a/./b", ""]) expect(build(path).success).toBe(false);
   });
+
+  it("takes a compiled app only with the files it names", () => {
+    const build = (app: object) =>
+      SiteBuildCreateSchema.safeParse({
+        sourceCommit: "a".repeat(40),
+        settings: { app },
+        files: ["app.jsx", "app.css"].map((path) => ({ path, hash: "a".repeat(64), size: 1 })),
+      });
+    expect(build({ entry: "app.jsx", modules: ["app.jsx"], styles: ["app.css"] }).success).toBe(true);
+    expect(build({ entry: "app.jsx", modules: ["app.jsx", "row.jsx"], styles: [] }).success).toBe(false);
+  });
 });
