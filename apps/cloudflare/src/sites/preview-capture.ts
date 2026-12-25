@@ -5,7 +5,7 @@ import {
   type SitePreviewAction,
   type SitePreviewStep,
 } from "@flamingo/protocol";
-import { fillField } from "./preview-fill.ts";
+import { runPreviewAction } from "./preview-actions.ts";
 import { SITE_FRAME_ELEMENT_ID } from "./shell-config.ts";
 
 /** Waiting for, acting in, and photographing the page `site_preview` has open. */
@@ -134,27 +134,6 @@ export async function capturePage(target: CaptureTarget): Promise<Capture> {
   }
   const screenshotBase64 = await page.screenshot({ type: "png", encoding: "base64", fullPage: false });
   return { screenshotBase64, ...metrics, height, heightTruncated: height < wanted };
-}
-
-/** One step in the page, other than taking a screenshot of it. */
-async function runPreviewAction(
-  frame: Frame,
-  action: Exclude<SitePreviewAction, { op: "screenshot" }>,
-): Promise<void> {
-  if (action.op === "wait") {
-    if (action.selector) {
-      await frame.waitForSelector(action.selector, { timeout: Math.min(action.ms ?? 5_000, 5_000) });
-    } else {
-      await sleep(Math.min(Math.max(action.ms ?? 250, 0), 5_000));
-    }
-    return;
-  }
-  await frame.waitForSelector(action.selector, { timeout: 5_000 });
-  if (action.op === "click") {
-    await frame.click(action.selector);
-    return;
-  }
-  await frame.evaluate(fillField, action.selector, action.value);
 }
 
 /** Run `actions` in the page, in order; the screenshots they ask for come back in order too. */

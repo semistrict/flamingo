@@ -1,5 +1,5 @@
 import type { Page, Response, WebSocketRoute } from "@playwright/test";
-import { fillField } from "../../../apps/cloudflare/src/sites/preview-fill.ts";
+import { finishFilling, startFilling } from "../../../apps/cloudflare/src/sites/preview-fill.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg, createSite, writeRecords } from "./support/flamingo.ts";
 import { deploySiteFiles, signInToSite, siteUrl } from "./support/site.ts";
@@ -176,9 +176,12 @@ export default function App() {
   await page.goto(siteUrl(org, siteId));
   const app = page.frameLocator("#flamingo-site");
   await expect(app.locator("p")).toHaveText("s");
-  // The server's browser runs this function in the page; here Playwright's does.
-  const fields = JSON.stringify([["input", "one"], ["textarea", "two"], ["select", "m"]]);
-  await app.locator("body").evaluate(`(() => { const fill = ${fillField}; for (const [selector, value] of ${fields}) fill(selector, value); })()`);
+  // The server's browser runs these functions in the page, and types; here Playwright's does.
+  for (const [selector, value] of [["input", "one"], ["textarea", "two"], ["select", "m"]] as const) {
+    const field = app.locator(`#root ${selector}`);
+    if (await field.evaluate(startFilling, value)) await page.keyboard.insertText(value);
+    await field.evaluate(finishFilling);
+  }
   await expect(app.locator("p")).toHaveText("one two m");
 });
 

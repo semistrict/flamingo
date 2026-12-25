@@ -141,7 +141,9 @@ describe.skipIf(!findChrome())("site_preview with the Chrome on this machine", (
          const [text, setText] = useState("");
          return (
            <>
-             <input value={text} onChange={(event) => setText(event.target.value)} />
+             <input value={text} onChange={(event) => setText(event.target.value)} onInput={({ nativeEvent }) => nativeEvent.isTrusted && console.log("typed")} />
+             <input type="date" onChange={(event) => console.log("day " + event.target.value)} />
+             <button>Cancel</button>
              <button disabled={!text} onClick={() => console.log("sent " + text)}>Send</button>
            </>
          );
@@ -150,8 +152,15 @@ describe.skipIf(!findChrome())("site_preview with the Chrome on this machine", (
     const emulator = await start({ siteDir });
     const preview = await emulator.asUser("owner").mcpCall<Record<string, unknown>>("site_preview", {
       siteId: emulator.siteId,
-      actions: [{ op: "fill", selector: "input", value: "hello" }, { op: "click", selector: "button" }],
+      actions: [
+        { op: "fill", selector: "input", value: "first" },
+        { op: "fill", selector: "input", value: "hello" },
+        { op: "fill", selector: "input[type=date]", value: "2026-03-05" },
+        { op: "click", selector: 'button:has-text("Send")' },
+      ],
     });
-    expect(preview).toMatchObject({ console: [{ type: "log", text: "sent hello" }], pageErrors: [], failedRequests: [] });
+    const said = (preview.console as Array<{ text: string }>).map(({ text }) => text);
+    expect(said).toEqual(["typed", "typed", "day 2026-03-05", "sent hello"]);
+    expect(preview).toMatchObject({ pageErrors: [], failedRequests: [] });
   }, 30_000);
 });

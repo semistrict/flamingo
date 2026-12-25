@@ -114,11 +114,11 @@ export const SITE_PREVIEW_COMMANDS = [
           z.discriminatedUnion("op", [
             z.object({
               op: z.literal("click"),
-              selector: z.string().min(1).describe("CSS selector inside the page to click."),
+              selector: z.string().min(1).describe("CSS selector inside the page to click. `button:has-text(\"Save\")` finds one by its text."),
             }),
             z.object({
               op: z.literal("fill"),
-              selector: z.string().min(1).describe("CSS selector of an input, textarea, or select to fill."),
+              selector: z.string().min(1).describe("CSS selector of the field to fill."),
               value: z.string().describe("Text value to enter."),
             }),
             z.object({
