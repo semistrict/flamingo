@@ -148,7 +148,7 @@ The projects under `templates/` are sites in every organization's **Templates** 
 2. **Compare.** When an `OrgDO` starts (as it does after every deploy) `OrgTemplatesStore` (`dos/org-templates.ts`) compares its `_templates` table with the bundled commits, without I/O, and marks what is new or changed as due.
 3. **Import.** The org's alarm works through what is due, one template at a time, last of its tasks. A new one gets a site, its code (`DatabaseGit.importCommit`) and its seed (`dos/site-import.ts`); a changed one is fast-forwarded like a push. Each failure is retried with backoff, 8 times, then waits for the next version.
 
-A site whose `main` is not at a commit we imported belongs to whoever changed it (`diverged`) and is left alone. A deleted one stays deleted. Seed documents are only ever created, never overwritten. Temporary organizations get no templates, and `IMPORT_TEMPLATES=false` turns it off for a deployment.
+A site whose `main` is not at a commit we imported belongs to whoever changed it (`diverged`) and is left alone. A deleted one stays deleted. Seed documents come with the first version only: they are people's own from then on, so a template's new code must do without what older samples lack. Temporary organizations get no templates, and `IMPORT_TEMPLATES=false` turns it off for a deployment.
 
 Anyone who may create sites can also start one of their own from a template: the New site dialog, `site_manage({ action: "create", template })` and `flamingo site create --template` all come to `OrgTemplatesStore.createSite`, which imports the same bundled pack and seed into a new site. That site is its creator's, not in the ledger, and never updated.
 
