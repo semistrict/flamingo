@@ -66,6 +66,12 @@
     padding: 6px;
   }
 
+  /* At least as wide as the field they belong to. */
+  .fl-select-popup,
+  .fl-combobox-popup {
+    min-width: max(var(--anchor-width, 0px), 220px);
+  }
+
   .fl-menu-item {
     min-height: 44px;
     padding: 10px 12px;
