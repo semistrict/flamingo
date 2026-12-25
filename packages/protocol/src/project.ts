@@ -360,22 +360,6 @@ export const ProjectDevConfigSchema = z
   .strict();
 export type ProjectDevConfig = z.infer<typeof ProjectDevConfigSchema>;
 
-export const ProjectSeedDocumentSchema = z
-  .object({
-    collection: z.string().min(1),
-    id: z.string().min(1).optional(),
-    data: z.record(z.string(), z.unknown()),
-  })
-  .strict();
-export type ProjectSeedDocument = z.infer<typeof ProjectSeedDocumentSchema>;
-
-export const ProjectSeedFileSchema = z.union([
-  z.array(ProjectSeedDocumentSchema),
-  z.object({
-    documents: z.array(ProjectSeedDocumentSchema),
-  }),
-]);
-
 export const SiteProjectManifestSchema = z
   .object({
     $schema: z.string().optional(),

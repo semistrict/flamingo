@@ -211,6 +211,16 @@ Example `flamingo.jsonc`:
 }
 ```
 
+Example `seed.jsonc` (an `id` is optional; `dev --seed` and `deploy --seed` add the records that are missing):
+
+```jsonc
+{
+  "documents": [
+    { "collection": "tasks", "id": "task_1", "data": { "title": "Paint the fence", "done": false } },
+  ],
+}
+```
+
 Workflow commands:
 
 ```sh

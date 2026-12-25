@@ -11,10 +11,10 @@ import {
   parseCollectionPath,
   parseDocumentPath,
   parseJsonc,
+  parseSeedFile,
   PROJECT_MANIFEST_FILENAME,
   PROJECT_MANIFEST_FILENAMES,
   ProjectApiSpecSchema,
-  ProjectSeedFileSchema,
   SiteProjectManifestSchema,
   type BindingDefinition,
   type ProjectApiSpec,
@@ -223,18 +223,7 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
 
 /** Read and validate a project's seed JSON/JSONC file. */
 export async function loadSeedDocuments(seedPath: string): Promise<ProjectSeedDocument[]> {
-  let raw: unknown;
-  try {
-    raw = parseJsonc(await readFile(seedPath, "utf8"), basename(seedPath));
-  } catch (err) {
-    throw new FlamingoError("INVALID_QUERY", err instanceof Error ? err.message : String(err));
-  }
-  const parsed = ProjectSeedFileSchema.safeParse(raw);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
-    throw new FlamingoError("INVALID_QUERY", `Invalid seed file '${basename(seedPath)}': ${issues}`);
-  }
-  const docs = Array.isArray(parsed.data) ? parsed.data : parsed.data.documents;
+  const docs = parseSeedFile(await readFile(seedPath, "utf8"), basename(seedPath));
   const encoder = new TextEncoder();
   for (let i = 0; i < docs.length; i++) {
     const doc = docs[i]!;

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import {
   FlamingoError,
   parseJsonc,
@@ -21,7 +21,9 @@ export async function readProjectManifestOnly(dir: string): Promise<{
   const parsed = SiteProjectManifestSchema.safeParse(raw);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
-    throw new FlamingoError("INVALID_QUERY", `Invalid project manifest: ${issues}`);
+    throw new FlamingoError("INVALID_QUERY", `Invalid project manifest: ${issues}`, {
+      hint: `Compare ${basename(manifestPath)} with the example that 'npx @semistrict/flamingo docs cli' has of it.`,
+    });
   }
   return { manifestPath, manifest: parsed.data };
 }

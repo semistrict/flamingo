@@ -3,8 +3,8 @@ import {
   FlamingoError,
   MAX_BATCH_OPS,
   parseJsonc,
+  parseSeedFile,
   PROJECT_MANIFEST_FILENAMES,
-  ProjectSeedFileSchema,
   type AuditActor,
   type BatchOperation,
 } from "@flamingo/protocol";
@@ -61,13 +61,8 @@ async function readSeed(
   for (const path of declared ? [declared] : DEFAULT_SEED_FILENAMES) {
     const source = await gitStore.readMainFile(path);
     if (source === null) continue;
-    const parsed = ProjectSeedFileSchema.safeParse(parseJsonc(source, path));
-    if (!parsed.success) {
-      throw new FlamingoError("INVALID_QUERY", `${path} is not a valid seed file: ${parsed.error.issues[0]?.message}`);
-    }
-    const documents = Array.isArray(parsed.data) ? parsed.data : parsed.data.documents;
     // A record without an ID gets one by its place in the file, so a second run finds it.
-    return documents.map((doc, i) => ({
+    return parseSeedFile(source, path).map((doc, i) => ({
       op: "create" as const,
       collection: doc.collection,
       id: doc.id ?? `seed-${i}`,

@@ -24,6 +24,7 @@ export * from "./embed.ts";
 export * from "./browser.ts";
 export * from "./theme.ts";
 export * from "./project.ts";
+export * from "./seed-file.ts";
 export * from "./site-builds.ts";
 export * from "./site-files.ts";
 export * from "./scopes.ts";
