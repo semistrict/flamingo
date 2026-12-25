@@ -83,10 +83,12 @@
   white-space: nowrap;
 }
 
-/* Columns share the width while they fit, and are pushed sideways where they do not. */
+/*
+ * Columns share the width while they fit, and are pushed sideways where they do not. All are as high as
+ * the highest, so that a card dragged straight across finds an empty one.
+ */
 .fl-board {
   display: flex;
-  align-items: flex-start;
   gap: 12px;
   padding-bottom: 4px;
   overflow-x: auto;
