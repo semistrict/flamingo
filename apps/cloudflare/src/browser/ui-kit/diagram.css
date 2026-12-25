@@ -50,13 +50,17 @@
   fill: var(--muted-foreground);
 }
 
-/* As wide as its text needs, never shrunk with it: a diagram wider than its place scrolls. */
+/* As wide as it was drawn, or as its place if that is narrower. Its text of 14px shrinks with it, to 10.5px at the least: then it scrolls. */
 .fl-diagram-drawing {
+  width: min(100%, var(--fl-diagram-width));
+  min-width: calc(var(--fl-diagram-width) * 0.75);
   margin-inline: auto;
 }
 
 .fl-diagram-drawing svg {
   display: block;
+  width: 100%;
+  height: auto;
 }
 
 .fl-diagram-source {

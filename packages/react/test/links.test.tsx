@@ -20,6 +20,7 @@ describe("links in the app", () => {
   it.each([
     ["to another site", { href: "https://example.com/tasks" }, {}],
     ["to a file", { href: "/report.pdf" }, {}],
+    ["to a page of its own", { href: "/about.html?from=home#team" }, {}],
     ["to download", { href: "/export", download: true }, {}],
     ["for a new tab", { href: "/tasks", target: "_blank" }, {}],
     ["with a key held", { href: "/tasks" }, { metaKey: true }],

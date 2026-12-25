@@ -15,7 +15,7 @@
 }
 
 .fl-badge-primary {
-  background: color-mix(in oklch, var(--primary) 14%, var(--background));
+  background: color-mix(in oklab, var(--primary) 14%, var(--background));
   color: color-mix(in oklab, var(--primary) 78%, var(--foreground));
   border-color: color-mix(in oklab, var(--primary) 34%, transparent);
 }

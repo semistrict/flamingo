@@ -1,6 +1,7 @@
 import { createContext, use } from "react";
-import type { FlamingoClient, FlamingoEnv, FlamingoSite, SiteLocation } from "@flamingo/client";
+import type { FlamingoClient, FlamingoSite, SiteLocation } from "@flamingo/client";
 import { authorError } from "../author-error.ts";
+import { EnvSource } from "./env-source.ts";
 import { retryable, type Retryable } from "./retryable.ts";
 
 /** Something React follows with `useSyncExternalStore`. */
@@ -13,18 +14,22 @@ export interface ExternalStore<T> {
 export interface SiteConnection {
   readonly client: { readonly db: FlamingoClient; readonly site: FlamingoSite };
   readonly location: ExternalStore<SiteLocation>;
-  /** Opened by the first component that uses it, and shared by all. */
-  readonly env: Retryable<FlamingoEnv>;
+  readonly env: EnvSource;
 }
 
 type SiteClient = SiteConnection["client"];
 
+export interface Connecting extends Retryable<SiteConnection> {
+  /** Replace what is broken in it. */
+  mend(): void;
+}
+
 /** A connection to the site, made with `connect` when first asked for. Trying again also covers its `env`. */
-export function connecting(connect: () => Promise<SiteClient>): Retryable<SiteConnection> {
-  let env: SiteConnection["env"] | null = null;
+export function connecting(connect: () => Promise<SiteClient>): Connecting {
+  let env: EnvSource | null = null;
   const connection = retryable(async () => {
     const { db, site } = await connect();
-    env = retryable(() => db.env());
+    env = new EnvSource(() => db.env());
     return { client: { db, site }, location: locationOf(site), env };
   });
   return {
@@ -33,6 +38,7 @@ export function connecting(connect: () => Promise<SiteClient>): Retryable<SiteCo
       connection.retry();
       env?.retry();
     },
+    mend: () => void env?.check(),
   };
 }
 

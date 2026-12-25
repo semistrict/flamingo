@@ -25,7 +25,7 @@ const TOOLTIP_CSS = `${SHARED_SHADOW_RESET}
   border-radius: calc(var(--radius) - 3px);
   background: var(--popover);
   color: var(--popover-foreground);
-  box-shadow: 0 8px 24px color-mix(in oklch, black 32%, transparent);
+  box-shadow: 0 8px 24px color-mix(in oklab, black 32%, transparent);
   font-family: var(--font-sans);
   font-size: 12px;
   line-height: 1.35;

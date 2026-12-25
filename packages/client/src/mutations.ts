@@ -18,7 +18,7 @@ export interface PendingMutation {
 export interface ActiveQueryWatermark {
   readonly scope: { collection: string; collectionGroup: boolean; recursive: boolean };
   readonly serverSeq: number;
-  getServerRecord(path: string): RecordEnvelope | undefined;
+  getServerRecord(path: string): RecordEnvelope<object> | undefined;
 }
 
 const CONFIRMED_CLEANUP_TIMEOUT_MS = 10_000;
@@ -66,7 +66,7 @@ export class MutationLedger {
   }
 
   /** Look up a known authoritative record across any active LiveQuery (enables cross-query optimistic moves). */
-  findKnownRecord(path: string): RecordEnvelope | undefined {
+  findKnownRecord(path: string): RecordEnvelope<object> | undefined {
     for (const q of this.queries) {
       const rec = q.getServerRecord(path);
       if (rec) return rec;

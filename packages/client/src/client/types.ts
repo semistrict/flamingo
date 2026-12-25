@@ -49,7 +49,7 @@ export interface SubscribeOverflowInfo {
   resyncRequired: true;
 }
 
-export interface SubscribeCallbacks<TData extends Record<string, unknown> = Record<string, unknown>> {
+export interface SubscribeCallbacks<TData extends object = Record<string, unknown>> {
   onSnapshot?: (records: RecordEnvelope<TData>[], seq: number, meta?: { truncated?: boolean }) => void;
   onCreate?: (record: RecordEnvelope<TData>, seq: number) => void;
   onUpdate?: (record: RecordEnvelope<TData>, previous: RecordEnvelope<TData> | undefined, seq: number) => void;

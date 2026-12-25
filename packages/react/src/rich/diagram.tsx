@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useId, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { classNames } from "../class-names.ts";
 import { dedent } from "./code-source.ts";
 import type { Drawing } from "./draw-diagram.ts";
@@ -43,7 +43,7 @@ export function Diagram({ className, children, ...props }: DiagramProps) {
   return (
     <figure {...props} className={classNames("fl-diagram", className)}>
       {drawing && !failed ? (
-        <div className="fl-diagram-drawing" style={{ width: drawing.width }} dangerouslySetInnerHTML={{ __html: drawing.svg }} />
+        <div className="fl-diagram-drawing" style={{ "--fl-diagram-width": `${drawing.width}px` } as CSSProperties} dangerouslySetInnerHTML={{ __html: drawing.svg }} />
       ) : (
         <pre className="fl-diagram-source">{source}</pre>
       )}

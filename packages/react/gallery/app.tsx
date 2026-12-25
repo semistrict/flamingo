@@ -17,6 +17,7 @@ import {
   Menu,
   Page,
   Popover,
+  RelativeTime,
   Row,
   Select,
   Skeleton,
@@ -112,6 +113,7 @@ function Buttons() {
           ))}
           <Kbd>⌘</Kbd>
           <Kbd>K</Kbd>
+          <RelativeTime at={Date.now() - 180_000} />
         </Row>
       </Stack>
     </Card>

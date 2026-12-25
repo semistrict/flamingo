@@ -15,7 +15,7 @@ import {
 } from "../query-eval.ts";
 import type { LiveQueryScope, LiveQueryState, LiveQueryStatus } from "./types.ts";
 
-export interface ProjectLiveQueryParams<TData extends Record<string, unknown>> {
+export interface ProjectLiveQueryParams<TData extends object> {
   serverStore: ReadonlyMap<string, RecordEnvelope<TData>>;
   scope: LiveQueryScope;
   where?: QueryWhere;
@@ -31,7 +31,7 @@ export interface ProjectLiveQueryParams<TData extends Record<string, unknown>> {
   forceEmit: boolean;
 }
 
-export interface ProjectLiveQueryResult<TData extends Record<string, unknown>> {
+export interface ProjectLiveQueryResult<TData extends object> {
   signature: string;
   state: LiveQueryState<TData>;
 }
@@ -40,7 +40,7 @@ export interface ProjectLiveQueryResult<TData extends Record<string, unknown>> {
  * Overlay pending optimistic mutations onto the authoritative server store, sort results, and
  * return a new immutable state snapshot when the projected signature changed (or `forceEmit`).
  */
-export function projectLiveQueryState<TData extends Record<string, unknown>>(
+export function projectLiveQueryState<TData extends object>(
   params: ProjectLiveQueryParams<TData>,
 ): ProjectLiveQueryResult<TData> | null {
   const {

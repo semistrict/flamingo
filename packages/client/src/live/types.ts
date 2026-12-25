@@ -10,7 +10,7 @@ import type { FlamingoTransport } from "../transport.ts";
 
 export type LiveQueryStatus = "connecting" | "live" | "reconnecting" | "error" | "closed";
 
-export interface LiveQueryState<TData extends Record<string, unknown> = Record<string, unknown>> {
+export interface LiveQueryState<TData extends object = Record<string, unknown>> {
   readonly status: LiveQueryStatus;
   readonly records: readonly RecordEnvelope<TData>[];
   readonly byId: ReadonlyMap<string, RecordEnvelope<TData>>;
@@ -31,7 +31,7 @@ export interface LiveQueryOptions {
   maxEventsPerSecond?: number;
 }
 
-export interface LiveQuery<TData extends Record<string, unknown> = Record<string, unknown>> {
+export interface LiveQuery<TData extends object = Record<string, unknown>> {
   /** Current immutable state snapshot (compatible with React/Preact `useSyncExternalStore`). */
   getSnapshot(): LiveQueryState<TData>;
   /**
@@ -49,7 +49,7 @@ export interface LiveQuery<TData extends Record<string, unknown> = Record<string
   [Symbol.dispose](): void;
 }
 
-export interface CreateLiveQueryParams<TData extends Record<string, unknown>> {
+export interface CreateLiveQueryParams<TData extends object> {
   transport: FlamingoTransport;
   collection: string;
   collectionGroup: boolean;

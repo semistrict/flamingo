@@ -6,3 +6,8 @@ export function contentKey(value: unknown): string {
       : part,
   );
 }
+
+/** The key of something a hook asks for, or null while the page wants nothing: `useLoad(connected && repo, …)`. */
+export function wantedKey(key: unknown): string | null {
+  return key === null || key === undefined || key === false ? null : contentKey(key);
+}

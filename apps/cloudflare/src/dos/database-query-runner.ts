@@ -173,7 +173,7 @@ export class DatabaseQueryRunner {
     const { limit } = req;
     const order = queryOrder(req);
     const boundary = req.cursor == null ? null : decodeQueryCursor(req.cursor, order);
-    const page = (matches: ReturnType<typeof orderedRecords>) => ({
+    const page = (matches: ReturnType<typeof orderedRecords<RecordEnvelope>>) => ({
       pageSlice: matches.slice(0, limit).map(({ record }) => record),
       nextCursor: matches.length > limit ? encodeQueryCursor(matches[limit - 1]!.key, order) : null,
     });

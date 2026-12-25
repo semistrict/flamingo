@@ -30,7 +30,7 @@ import type {
  *   scoped shell IndexedDB over Cap'n Web `MessagePort`) and catches up via `afterSeq`.
  * - Auto-resyncs on `SUBSCRIPTION_OVERFLOW` without flashing empty UI.
  */
-export function createLiveQuery<TData extends Record<string, unknown> = Record<string, unknown>>(
+export function createLiveQuery<TData extends object = Record<string, unknown>>(
   params: CreateLiveQueryParams<TData>,
 ): LiveQuery<TData> {
   const { transport, collection, collectionGroup, recursive, options, validateData, ledger, cache } = params;

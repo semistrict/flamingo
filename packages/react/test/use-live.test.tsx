@@ -56,6 +56,22 @@ describe("useLive", () => {
     expect(text()).toBe("live a,b");
   });
 
+  it("does not bring back what it kept once the viewer may no longer see it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = liveApp("tasks", { limit: 1 });
+    const { fake } = await renderApp(app.App);
+    act(() => fake.queries.opened[0]!.answer("a"));
+    await app.change({ collection: "tasks", options: { limit: 2 } });
+    const more = fake.queries.opened[1]!;
+    act(() => more.fail("Not yours."));
+    expect(text()).toBe("error ");
+    act(() => more.set({ status: "reconnecting", error: null }));
+    expect(text()).toBe("loading reconnecting ");
+    // Nor in a query that takes the place of that one.
+    await app.change({ collection: "tasks", options: { limit: 3 } });
+    expect(text()).toBe("loading reconnecting ");
+  });
+
   it("closes when the component goes", async () => {
     const { fake, unmount } = await renderApp(liveApp("tasks").App);
     await act(async () => unmount());

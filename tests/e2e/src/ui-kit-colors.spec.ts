@@ -9,20 +9,25 @@ import {
 import { expect, test } from "@playwright/test";
 
 /**
- * The UI kit's mixes of theme colors, computed by Chromium, whose rules for colors without a hue
- * are what this is about: two neutrals with a slight tint mixed `in oklch` give a color with
- * strength but no hue, painted pink.
+ * The mixes of theme colors in the UI kit and in the themes themselves, computed by Chromium. Why they
+ * are all `in oklab` is at the top of `ui-kit.css`.
  */
 const BROWSER_SOURCES = new URL("../../../apps/cloudflare/src/browser/", import.meta.url);
 const KIT_SOURCES = ["ui-kit.css", ...readdirSync(new URL("ui-kit/", BROWSER_SOURCES)).map((file) => `ui-kit/${file}`)];
 const COLOR_MIX = /color-mix\((?:[^()]|\([^()]*\))*\)/g;
 
-const kitMixes = [
-  ...new Set(KIT_SOURCES.flatMap((file) => readFileSync(new URL(file, BROWSER_SOURCES), "utf8").match(COLOR_MIX) ?? [])),
+const mixesIn = (source: string) => source.match(COLOR_MIX) ?? [];
+const mixes = [
+  ...new Set([
+    ...KIT_SOURCES.flatMap((file) => mixesIn(readFileSync(new URL(file, BROWSER_SOURCES), "utf8"))),
+    ...[FLAMINGO_DEFAULT_LIGHT_COLORS, FLAMINGO_DEFAULT_DARK_COLORS].flatMap((theme) => Object.values(theme).flatMap(mixesIn)),
+  ]),
 ];
 
-/** `oklch(0.96 0.013 none)`. Black and white have no hue to lose: their chroma is 0, give or take rounding. */
-const hasStrengthWithoutHue = (color: string) => Number(/^oklch\(\S+ (\S+) none/.exec(color)?.[1] ?? 0) > 0.001;
+test("every mix of colors is in oklab", () => {
+  expect(mixes).toContain("color-mix(in oklab, var(--background) 82%, var(--card))");
+  expect(mixes.filter((mix) => !mix.startsWith("color-mix(in oklab,"))).toEqual([]);
+});
 
 const TINTED_THEMES: Record<string, ThemeColorOverrides> = {
   "a cream light theme": {
@@ -52,8 +57,7 @@ const TINTED_THEMES: Record<string, ThemeColorOverrides> = {
 };
 
 for (const [name, colors] of Object.entries(TINTED_THEMES)) {
-  test(`the UI kit keeps the tint of ${name}`, async ({ page }) => {
-    expect(kitMixes).toContain("color-mix(in oklab, var(--background) 82%, var(--card))");
+  test(`every mix is a color in ${name}`, async ({ page }) => {
     const variables = Object.entries(colors).map(([key, value]) => [THEME_COLOR_TOKENS[key as ThemeColorKey], value] as const);
 
     const computed = await page.evaluate(
@@ -65,10 +69,9 @@ for (const [name, colors] of Object.entries(TINTED_THEMES)) {
           return { mix, color: getComputedStyle(document.body).backgroundColor };
         });
       },
-      { variables, mixes: kitMixes },
+      { variables, mixes },
     );
 
-    expect(computed.filter(({ color }) => !/^okl(ch|ab)\(/.test(color)), "every mix is a color").toEqual([]);
-    expect(computed.filter(({ color }) => hasStrengthWithoutHue(color)), "no strength without a hue").toEqual([]);
+    expect(computed.filter(({ color }) => !/^oklab\([^)]*\)$/.test(color) || color.includes("none"))).toEqual([]);
   });
 }

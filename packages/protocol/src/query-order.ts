@@ -7,7 +7,7 @@ export function isSystemQueryField(fieldPath: string): boolean {
   return SYSTEM_FIELDS.has(fieldPath);
 }
 
-export function getFieldValue(record: RecordEnvelope, fieldPath: string): unknown {
+export function getFieldValue(record: RecordEnvelope<object>, fieldPath: string): unknown {
   if (SYSTEM_FIELDS.has(fieldPath)) {
     return (record as unknown as Record<string, unknown>)[fieldPath];
   }
@@ -15,7 +15,7 @@ export function getFieldValue(record: RecordEnvelope, fieldPath: string): unknow
 }
 
 /** The value at a dotted path through nested maps of document data (never through arrays). */
-export function getDataFieldValue(data: Record<string, unknown>, fieldPath: string): unknown {
+export function getDataFieldValue(data: object, fieldPath: string): unknown {
   let current: unknown = data;
   for (const part of fieldPath.split(".")) {
     if (current === null || typeof current !== "object" || Array.isArray(current)) {
@@ -78,7 +78,7 @@ function compareKeys(a: QueryKey, b: QueryKey, order: QueryOrder): number {
 }
 
 /** Compute each key once, using the same ordering for cursor boundaries and returned rows. */
-export function orderedRecords<T extends RecordEnvelope>(
+export function orderedRecords<T extends RecordEnvelope<object>>(
   records: Iterable<T>,
   order: QueryOrder,
   boundary?: QueryKey | null,
@@ -93,6 +93,6 @@ export function orderedRecords<T extends RecordEnvelope>(
     .sort((a, b) => compareKeys(a.key, b.key, order));
 }
 
-export function sortRecords<T extends RecordEnvelope>(records: Iterable<T>, orderBy?: OrderByClause[]): T[] {
+export function sortRecords<T extends RecordEnvelope<object>>(records: Iterable<T>, orderBy?: OrderByClause[]): T[] {
   return orderedRecords(records, queryOrder({ orderBy })).map(({ record }) => record);
 }

@@ -23,7 +23,7 @@ export function useLiveAll<T extends object = Record<string, unknown>>(queries: 
   return useLiveQueries<T>(queries);
 }
 
-function useLiveQueries<T>(sources: readonly LiveSource[]): LiveResult<T> {
+function useLiveQueries<T extends object>(sources: readonly LiveSource[]): LiveResult<T> {
   const { db } = useSite();
   const [held, hold] = useState(() => new LiveQueries(db, sources));
   let queries = held;

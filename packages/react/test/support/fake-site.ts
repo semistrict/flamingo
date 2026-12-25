@@ -90,6 +90,7 @@ class FakeQueries {
 export class FakeRoom {
   state: PresenceRoomState = { status: "connecting", selfPeerId: null, self: null, others: [], peers: [], error: null };
   readonly listeners = new Set<Listener<PresenceRoomState>>();
+  readonly events = new Set<[string, () => void]>();
   readonly sent: unknown[] = [];
   closed = false;
   readonly name: string;
@@ -105,6 +106,14 @@ export class FakeRoom {
     if (options?.immediate) listener(this.state);
     return () => void this.listeners.delete(listener);
   }
+  onEvent(event: string, listener: () => void) {
+    this.events.add([event, listener]);
+    return () => this.events.forEach((entry) => entry[1] === listener && this.events.delete(entry));
+  }
+  /** Another peer sends an event. */
+  emit(name: string) {
+    if (!this.closed) this.events.forEach(([event, listener]) => event === name && listener());
+  }
   update(patch: unknown) {
     this.sent.push(patch);
   }
@@ -114,6 +123,27 @@ export class FakeRoom {
   set(change: Partial<PresenceRoomState>) {
     this.state = { ...this.state, ...change };
     for (const listener of [...this.listeners]) listener(this.state);
+  }
+}
+
+/** An `env` whose connection the test can break. */
+export class FakeEnv {
+  readonly CALLER: { uid: string };
+  broken = false;
+  closed = false;
+  readonly DB = { env: async () => this.call() };
+
+  constructor(uid = "usr_1") {
+    this.CALLER = { uid };
+  }
+
+  /** What every call through it does. */
+  call = () => {
+    if (this.broken) throw new Error("Peer closed WebSocket: 1006");
+  };
+
+  close(): void {
+    this.closed = true;
   }
 }
 
@@ -127,7 +157,7 @@ export function fakeSite() {
     return { path: url.pathname, search: url.search, hash: url.hash, params: url.searchParams, href: url.pathname + url.search + url.hash, state: null };
   };
   let location = locationOf("/");
-  let env: () => Promise<unknown> = async () => ({ CALLER: { uid: "usr_1" } });
+  let env: () => Promise<unknown> = async () => new FakeEnv();
   const site = {
     viewer: { uid: "usr_1", name: "Ada", principalType: "user" },
     get location() {

@@ -36,6 +36,8 @@ export function Select<V extends string | number | boolean | null>({
   if (!Array.isArray(options)) {
     throw authorError('<Select> needs options, a list such as [{ value: "open", label: "Open" }].');
   }
+  // Base UI takes "" and null for nothing chosen. Here they may be an option: "Any", "No project".
+  const chosen = options.find((option) => option.value === value);
   return (
     <Base.Root
       value={value}
@@ -48,9 +50,10 @@ export function Select<V extends string | number | boolean | null>({
       <Base.Trigger
         {...props}
         {...useFieldControl(props)}
+        data-placeholder={chosen ? undefined : ""}
         className={classNames("fl-select-trigger", size === "sm" && "fl-select-trigger-sm", className)}
       >
-        <Base.Value className="fl-select-value" placeholder={placeholder} />
+        <Base.Value className="fl-select-value">{chosen ? chosen.label : placeholder}</Base.Value>
         <Base.Icon className="fl-select-chevron">
           <Icon name="chevron" size={14} />
         </Base.Icon>

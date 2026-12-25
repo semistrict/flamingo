@@ -31,8 +31,8 @@ const POPOVER_CSS = `${SHARED_SHADOW_RESET}
   background: var(--popover);
   color: var(--popover-foreground);
   box-shadow:
-    0 12px 32px color-mix(in oklch, black 34%, transparent),
-    0 2px 6px color-mix(in oklch, black 16%, transparent);
+    0 12px 32px color-mix(in oklab, black 34%, transparent),
+    0 2px 6px color-mix(in oklab, black 16%, transparent);
   font-family: var(--font-sans);
   font-size: 13px;
   overflow: auto;

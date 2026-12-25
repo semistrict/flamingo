@@ -4,7 +4,7 @@ import { contentKey } from "./content-key.ts";
 import type { Openable } from "./use-opened.ts";
 
 /** A record: its `data`, and what Flamingo knows of it, such as `id`, `path` and `updatedAt`. */
-export type LiveRecord<T> = Omit<LiveQueryState["records"][number], "data"> & { data: T };
+export type LiveRecord<T extends object = Record<string, unknown>> = LiveQueryState<T>["records"][number];
 
 export interface LiveOptions extends LiveQueryOptions {
   /**
@@ -18,10 +18,7 @@ export interface LiveSource extends LiveOptions {
   collection: string;
 }
 
-export interface LiveResult<T> extends Omit<LiveQueryState, "records" | "byId" | "byPath"> {
-  readonly records: readonly LiveRecord<T>[];
-  readonly byId: ReadonlyMap<string, LiveRecord<T>>;
-  readonly byPath: ReadonlyMap<string, LiveRecord<T>>;
+export interface LiveResult<T extends object = Record<string, unknown>> extends LiveQueryState<T> {
   /** True until the first answer: only when it is false does an empty `records` mean there are none. */
   readonly loading: boolean;
   /** Ask the server for everything again, for a "Retry" button after an error. */
@@ -44,23 +41,25 @@ const CONNECTING: Snapshot = {
 };
 
 /** The queries of one `useLive()` or `useLiveAll()`, followed as one. */
-export class LiveQueries implements Openable<LiveResult<Record<string, unknown>>> {
+export class LiveQueries implements Openable<LiveResult> {
   readonly key: string;
   readonly #db: FlamingoClient;
   readonly #sources: readonly LiveSource[];
   readonly #listeners = new Set<() => void>();
-  /** What each query shows until its first answer. */
-  readonly #before: readonly Snapshot[];
+  /** What each query shows until its first answer, if it takes the place of another. */
+  readonly #before: (Snapshot | undefined)[];
   #queries: LiveQuery[] = [];
-  #result: LiveResult<Record<string, unknown>>;
+  /** While they are open. */
+  #stop: (() => void) | null = null;
+  #result: LiveResult;
 
   /** `previous` are the queries these take the place of. */
   constructor(db: FlamingoClient, sources: readonly LiveSource[], previous?: LiveQueries) {
     this.key = contentKey(sources);
     this.#db = db;
     this.#sources = sources;
-    this.#before = sources.map((source) => (previous && previous.#shownFor(source)) ?? CONNECTING);
-    this.#result = this.#merge(this.#before);
+    this.#before = sources.map((source) => previous && previous.#shownFor(source));
+    this.#result = this.#merge(this.#before.map((before) => before ?? CONNECTING));
   }
 
   get = () => this.#result;
@@ -70,7 +69,8 @@ export class LiveQueries implements Openable<LiveResult<Record<string, unknown>>
     return () => void this.#listeners.delete(listener);
   };
 
-  open(): () => void {
+  open(): void {
+    if (this.#stop) return;
     const queries: LiveQuery[] = [];
     // The client shares queries that are the same, so closing a moment later keeps the subscription of
     // one that a re-render opens again.
@@ -81,16 +81,31 @@ export class LiveQueries implements Openable<LiveResult<Record<string, unknown>>
       // Options that no query can have.
       close();
       this.#show([{ ...CONNECTING, status: "error", error: toFlamingoError(error) }]);
-      return () => {};
+      return;
     }
     this.#queries = queries;
-    const show = () => this.#show(queries.map((query, i) => orBefore(query.getSnapshot(), this.#before[i]!)));
+    const show = () => this.#show(queries.map((_, i) => this.#snapshot(i)));
     const stops = queries.map((query) => query.subscribe(show));
-    show();
-    return () => {
+    this.#stop = () => {
       stops.forEach((stop) => stop());
       close();
     };
+    show();
+  }
+
+  close(): void {
+    this.#stop?.();
+    this.#stop = null;
+  }
+
+  /**
+   * What the query at `index` shows. Its first answer ends what was there before it, for good: were
+   * that answer a refusal, asking again must not bring back what the viewer may no longer see.
+   */
+  #snapshot(index: number): Snapshot {
+    const snapshot = this.#queries[index]!.getSnapshot();
+    if (!isUnanswered(snapshot)) this.#before[index] = undefined;
+    return this.#before[index] ?? snapshot;
   }
 
   #show(snapshots: readonly Snapshot[]): void {
@@ -107,7 +122,7 @@ export class LiveQueries implements Openable<LiveResult<Record<string, unknown>>
     console.error(`[flamingo] The live query of ${names} failed: ${message}${hint ? ` ${hint}` : ""}`);
   }
 
-  #merge(snapshots: readonly Snapshot[]): LiveResult<Record<string, unknown>> {
+  #merge(snapshots: readonly Snapshot[]): LiveResult {
     const loading = snapshots.some(isUnanswered);
     return { ...combine(snapshots), loading, resync: this.#resync };
   }
@@ -118,8 +133,7 @@ export class LiveQueries implements Openable<LiveResult<Record<string, unknown>>
   #shownFor(source: LiveSource): Snapshot | undefined {
     const key = keyButLimit(source);
     const index = this.#sources.findIndex((other) => keyButLimit(other) === key);
-    const query = this.#queries[index];
-    return query && orBefore(query.getSnapshot(), this.#before[index]!);
+    return this.#queries[index] && this.#snapshot(index);
   }
 }
 
@@ -136,8 +150,6 @@ const keyButLimit = ({ limit: _limit, ...source }: LiveSource) => contentKey(sou
 
 /** Whether the server, or the cache of an earlier visit, has said nothing yet. */
 const isUnanswered = ({ status, seq }: Snapshot) => seq === 0 && (status === "connecting" || status === "reconnecting");
-
-const orBefore = (snapshot: Snapshot, before: Snapshot) => (isUnanswered(snapshot) ? before : snapshot);
 
 /** Several snapshots as one: their records together, and the least ready of their states. */
 function combine(snapshots: readonly Snapshot[]): Snapshot {

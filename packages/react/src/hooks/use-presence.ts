@@ -13,6 +13,7 @@ class JoinedRoom implements Openable<RoomResult> {
   readonly name: string;
   readonly #join: () => PresenceRoom;
   readonly #listeners = new Set<() => void>();
+  /** While it is joined. */
   #room: PresenceRoom | null = null;
   readonly #actions: RoomActions = {
     update: (patch) => this.#room?.update(patch),
@@ -34,41 +35,28 @@ class JoinedRoom implements Openable<RoomResult> {
     return () => void this.#listeners.delete(listener);
   };
 
-  open(): () => void {
-    const room = this.#join();
-    this.#room = room;
+  open(): void {
+    if (this.#room) return;
+    this.#room = this.#join();
     const show = (state: PresenceRoomState) => {
       this.#result = { ...state, ...this.#actions };
       for (const listener of [...this.#listeners]) listener();
     };
-    room.subscribe(show, { immediate: true });
-    return () => {
-      room.close();
-      if (this.#room === room) this.#room = null;
-    };
+    this.#room.subscribe(show, { immediate: true });
+  }
+
+  close(): void {
+    this.#room?.close();
+    this.#room = null;
   }
 }
 
 export interface PresenceResult<S extends object>
-  extends Omit<PresenceRoomState, "self" | "others" | "peers">,
-    Pick<PresenceRoom, "broadcast" | "onEvent"> {
-  readonly self: Peer<S> | null;
-  readonly others: readonly Peer<S>[];
-  /** `self` and `others`. */
-  readonly peers: readonly Peer<S>[];
-  /** Change part of what the others see of you: `update({ typing: true })`. Fine to call on every mouse move. */
-  update(patch: Partial<S>): void;
-  /** Replace all of it. */
-  setState(state: S): void;
-}
+  extends PresenceRoomState<S>,
+    Pick<PresenceRoom<S>, "update" | "setState" | "broadcast" | "onEvent"> {}
 
-/** One open page of a viewer, or an agent, in the room. */
-type Peer<S> = Omit<PresenceRoomState["peers"][number], "state"> & { state: S };
-
-export interface PresenceOptions<S extends object> extends Omit<PresenceRoomOptions, "initialState"> {
-  /** What the others see of you from the start. */
-  initialState?: S;
-}
+/** `initialState` is what the others see of you from the start. */
+export type PresenceOptions<S extends object> = PresenceRoomOptions<S>;
 
 /**
  * Who else is in `room` right now, and what they share of themselves (a cursor, "typing"). Nothing of

@@ -4,9 +4,9 @@
  * Outer wrappers stay transparent so org themes (colors, gradients, dark/light modes) shine through.
  * Pages use the classes directly, and the components of `flamingo/react` (packages/react) use them too.
  *
- * Mix theme colors `in oklab`. A neutral with a slight tint has no hue of its own `in oklch`, so a mix
- * of two (or of one with transparent) keeps the tint's strength without its hue, and is painted pink.
- * Only an accent blended into a neutral stays `in oklch`: it has a hue, and Flamingo's look follows it.
+ * Mix colors `in oklab`, never `in oklch`. That goes around the wheel of hues, so an accent blended into
+ * a slightly blue background comes out as a hue between the two: orange turns lavender. And a neutral
+ * with too slight a tint has no hue there, so a mix of two of them is painted pink.
  */
 
 @import "./ui-kit/base.css";

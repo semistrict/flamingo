@@ -17,7 +17,7 @@
   text-decoration: none;
   cursor: pointer;
   user-select: none;
-  box-shadow: 0 1px 1px color-mix(in oklch, black 6%, transparent);
+  box-shadow: 0 1px 1px color-mix(in oklab, black 6%, transparent);
   transition:
     background-color 140ms ease,
     border-color 140ms ease,
@@ -54,11 +54,11 @@
   border-color: transparent;
   box-shadow:
     0 1px 2px color-mix(in oklab, var(--primary) 28%, transparent),
-    inset 0 1px 0 color-mix(in oklch, white 18%, transparent);
+    inset 0 1px 0 color-mix(in oklab, white 18%, transparent);
 }
 
 .fl-btn-primary:hover:not(:disabled) {
-  background: color-mix(in oklch, var(--primary) 90%, var(--foreground));
+  background: color-mix(in oklab, var(--primary) 90%, var(--foreground));
   color: var(--primary-foreground);
   border-color: transparent;
 }
@@ -95,7 +95,7 @@
   border-color: transparent;
   box-shadow:
     0 1px 2px color-mix(in oklab, var(--destructive) 25%, transparent),
-    inset 0 1px 0 color-mix(in oklch, white 15%, transparent);
+    inset 0 1px 0 color-mix(in oklab, white 15%, transparent);
 }
 
 .fl-btn-destructive:hover:not(:disabled) {

@@ -15,11 +15,13 @@ export default function App() {
   const { records, loading } = useLive<Task>("tasks", { where: { done: { $eq: false } }, limit: 100 });
   const finish = useAction((id: string) => db.collection("tasks").update(id, { done: true }), { success: "Done" });
 
-  if (loading) return <Page title="Tasks"><Skeleton height={120} /></Page>;
   return (
-    <Page title="Tasks">
+    <Page>
+      <title>Tasks</title>
       <Stack>
-        {records.length === 0 && <Empty title="Nothing to do" />}
+        <h1>Tasks</h1>
+        {loading && <Skeleton height={120} />}
+        {!loading && records.length === 0 && <Empty>Nothing to do</Empty>}
         {records.map((task) => (
           <Card key={task.id} title={task.data.title} actions={<Button size="sm" onClick={() => finish.run(task.id)}>Finish</Button>} />
         ))}
@@ -42,16 +44,20 @@ A site served by Flamingo needs no build and no installation: `flamingo/react` a
 | `useLive(collection, options)` | the records of a collection, kept up to date. `null` waits until there is a collection. Options may be written inline: only a change in what they say asks again |
 | `useLiveAll(queries)` | several live queries as one; the list may change |
 | `usePresence(room, options)` | who else is here now, and what they share |
-| `useEnv()` | the site's bindings (`bindings/*.ts`), whose methods you call |
-| `useAction(run, { success })` | `run()`, `pending` and `error` for a write. A failure is shown as a toast |
+| `useEnv()` | the site's bindings (`bindings/*.ts`), whose methods you call. After a lost connection the component renders with a new `env` |
+| `useWatch(key, (push) => env.POLLS.watch(push))` | what a binding pushes to a callback: `data`, `error` and `loading`. It follows again after a lost connection, and is closed with the component |
+| `useLoad(key, (signal) => load())` | something asked for once, such as from an outside API: `data`, `error`, `loading` and `reload()`. Another `key` asks again |
+| `useAction(run, { success, errorToast })` | `run()`, `pending` and `error` for a write. `success` is the toast after it, or a function of the result that gives one. A failure is a toast too, unless `errorToast` is false because the page shows `error` in place |
+| `useShortcuts({ c: create, "mod+k": search })` | keys that work anywhere on the page, except where they mean something else, as while typing |
+| `useNow()` | the time, again every half minute |
 
 ## Components
 
 - **Layout:** `Page`, `Stack`, `Row`, `Card`, `Table`, `Tabs`
 - **Controls:** `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`. `onChange` of `Input` and `Textarea` is React's; the others are called with the value.
 - **Popups:** `Dialog`, `Menu`, `Popover`, `Tooltip`, and the functions `toast()` and `confirm()`
-- **Display:** `Badge`, `Stat`, `Empty`, `Skeleton`, `Kbd`
-- **Text:** `Markdown` (safe for what others wrote), `Code`, `Diagram` (Mermaid). Each loads what it needs when it is first shown.
+- **Display:** `Badge`, `Stat`, `Empty`, `Skeleton`, `Kbd`, `RelativeTime`
+- **Text:** `Markdown` (with the HTML that READMEs use, and safe for what others wrote), `Code`, `Diagram` (Mermaid). Each loads what it needs when it is first shown.
 
 Their looks are the `fl-` classes of `/__flamingo/ui.css`, which `className` and `style` add to.
 

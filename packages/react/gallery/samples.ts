@@ -23,7 +23,18 @@ const coats = ["primer", "blue"];
 
 ---
 
-<b>HTML</b> stays text, and ![an image from elsewhere](https://example.com/a.png) is a link.
+<p align="center"><b>HTML</b> of a README, H<sub>2</sub>O and <kbd>Ctrl</kbd></p>
+
+Here ![an image from elsewhere](https://example.com/a.png) is a link.
+
+<details open><summary>How to <em>sand</em></summary>
+
+Along the **grain**:
+
+- slowly
+- twice
+
+</details>
 `;
 
 export const SOURCE = `

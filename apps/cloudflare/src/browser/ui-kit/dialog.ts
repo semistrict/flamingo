@@ -10,13 +10,13 @@ dialog {
   background: var(--card);
   color: var(--card-foreground);
   box-shadow:
-    0 24px 64px color-mix(in oklch, black 48%, transparent),
-    0 4px 16px color-mix(in oklch, black 22%, transparent);
+    0 24px 64px color-mix(in oklab, black 48%, transparent),
+    0 4px 16px color-mix(in oklab, black 22%, transparent);
   overflow: hidden;
   font-family: var(--font-sans);
 }
 dialog::backdrop {
-  background: color-mix(in oklch, black 56%, transparent);
+  background: color-mix(in oklab, black 56%, transparent);
   backdrop-filter: blur(4px);
 }
 dialog[open] {

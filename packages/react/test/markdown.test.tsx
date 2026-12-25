@@ -2,6 +2,7 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import * as React from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Markdown, type MarkdownProps } from "../src/index.ts";
+import { MARKDOWN_ATTACKS } from "./support/markdown-attacks.ts";
 
 async function show(text: string, props: Omit<MarkdownProps, "children"> = {}) {
   cleanup();
@@ -10,12 +11,24 @@ async function show(text: string, props: Omit<MarkdownProps, "children"> = {}) {
   return container.firstElementChild!;
 }
 
-/** Everything in the result that could run code or load something. */
+const TAGS = /^(H[1-6]|P|DIV|SPAN|BR|HR|BLOCKQUOTE|PRE|CODE|KBD|UL|OL|LI|TABLE|T(HEAD|BODY|FOOT|R|H|D)|DETAILS|SUMMARY|STRONG|EM|B|I|DEL|S|U|A|IMG|INPUT|BUTTON|FIGURE|SVG|PATH|RECT|SUB|SUP)$/i;
+const ATTRIBUTES = /^(href|src|alt|title|align|width|height|colspan|rowspan|start|open|loading|type|checked|disabled|readonly|aria-\w+|class|style)$/;
+const ADDRESSES = ["http:", "https:", "mailto:"];
+
+/** Whatever in the result is not known to be harmless. */
 function dangers(element: Element): string[] {
-  const all = [...element.querySelectorAll("*")];
-  return all.flatMap((node) => [
-    ...(["SCRIPT", "IFRAME", "OBJECT", "STYLE", "FORM", "BASE", "META", "LINK"].includes(node.tagName.toUpperCase()) ? [node.tagName] : []),
-    ...[...node.attributes].filter(({ name, value }) => /^on/i.test(name) || (/^(href|src|action)$/i.test(name) && !/^(https?:|mailto:|tel:|\/|#|data:image\/png)/i.test(value))).map(({ name, value }) => `${name}=${value}`),
+  // What a <Code> has around its text is the library's own.
+  const others = [...element.querySelectorAll("*")].filter((node) => !node.closest(".fl-code"));
+  return others.flatMap((node) => [
+    ...(TAGS.test(node.tagName) ? [] : [node.tagName]),
+    ...[...node.attributes]
+      .filter(({ name, value }) => {
+        if (name === "href" || name === "src") return !ADDRESSES.includes(new URL(value, "https://site.test/").protocol);
+        if (name === "class") return !/^fl-prose-(task|table)$/.test(value);
+        if (name === "style") return !/^text-align: \w+;?$/.test(value);
+        return !ATTRIBUTES.test(name);
+      })
+      .map(({ name, value }) => `${name}=${value}`),
   ]);
 }
 
@@ -28,41 +41,57 @@ describe("Markdown", () => {
     expect((element.querySelector("th") as HTMLElement).style.textAlign).toBe("center");
   });
 
-  it.each([
-    "<script>alert(1)</script>",
-    "text <script>alert(1)</script> text",
-    '<img src=x onerror="alert(1)">',
-    '<a href="javascript:alert(1)">x</a>',
-    '<iframe src="https://evil.test"></iframe>',
-    "<svg><script>alert(1)</script></svg>",
-    '<div onclick="alert(1)" style="position:fixed">x</div>',
-    "[x](javascript:alert(1))",
-    "[x](JaVaScRiPt:alert(1))",
-    "[x](javascript&colon;alert(1))",
-    "[x](&#106;avascript:alert(1))",
-    "[x](<java\tscript:alert(1)>)",
-    "[x](\u0001javascript:alert(1))",
-    "[x](vbscript:msgbox(1))",
-    "[x](data:text/html,<script>alert(1)</script>)",
-    "[x](file:///etc/passwd)",
-    "[x][r]\n\n[r]: javascript:alert(1)",
-    "<javascript:alert(1)>",
-    "![x](javascript:alert(1))",
-    "![x](https://evil.test/pixel.png)",
-    "![x](data:text/html,<script>alert(1)</script>)",
-    '[x](https://ok.test "\\" onclick=alert(1) \\"")',
-    "&lt;script&gt;alert(1)&lt;/script&gt;",
-    "```html\n<script>alert(1)</script>\n```",
-    "&<script>;",
-  ])("is safe with %j", async (text) => {
+  it.each(MARKDOWN_ATTACKS)("is safe with %j", async (text) => {
     const element = await show(text);
     expect(dangers(element)).toEqual([]);
     expect(element.querySelector("img")).toBeNull();
   });
 
-  it("shows HTML as the text it is", async () => {
-    expect((await show('a <b onclick="x()">b</b> &amp; c &copy; <!-- d -->')).textContent).toBe('a <b onclick="x()">b</b> & c © <!-- d -->');
-    expect((await show("`&amp;`")).textContent).toBe("&amp;");
+  it("shows the HTML that gives text its form", async () => {
+    const element = await show('a <b onclick="x()">b</b> &amp; c &copy; <!-- d -->\n\n<p align="center">Press <kbd>K</kbd><br>H<sub>2</sub>O</p>\n\n<table><tr><td colspan="2" align="right">1</td></tr></table>\n\n<img src="/logo.png" width="120" alt="Logo">');
+    expect(element.querySelector("p")!.textContent).toBe("a b & c © ");
+    expect(element.querySelector('p[align="center"] kbd')!.textContent).toBe("K");
+    expect(element.querySelector("sub")).not.toBeNull();
+    expect(element.querySelector(".fl-prose-table td")!.getAttribute("colspan")).toBe("2");
+    expect((element.querySelector("td") as HTMLElement).style.textAlign).toBe("right");
+    expect(element.querySelector("img")!.getAttribute("width")).toBe("120");
+    expect((await show("`<b>&amp;</b>`")).querySelector("code")!.textContent).toBe("<b>&amp;</b>");
+  });
+
+  it("shows what is in elements it does not know, and nothing of drawings", async () => {
+    expect((await show('<center>In <blink>the</blink> middle</center><svg><text>drawn</text></svg>')).textContent).toBe("In the middle");
+  });
+
+  it("shows tags that would take the rest of the text with them as text", async () => {
+    const element = await show("Use a <script> tag, a <textarea> or a <title>, *never* both.\n\nNext.");
+    expect(element.querySelectorAll("p")).toHaveLength(2);
+    expect(element.textContent).toContain("Use a <script> tag, a <textarea> or a <title>, never both.");
+  });
+
+  it("closes what was left open, also around Markdown", async () => {
+    const folded = await show("<details>\n<summary>More <b>here</summary>\n\nSome *text*\n\n- one\n\n</details>\n\nAfter");
+    expect(folded.querySelector("details > summary")!.textContent).toBe("More here");
+    expect(folded.querySelector("details em")).not.toBeNull();
+    expect(folded.querySelector("details ul > li")).not.toBeNull();
+    expect(folded.lastElementChild!.closest("details")).toBeNull();
+    const open = await show("<div align=center>\n\n# Title\n\n<b>loud *both</b> soft*\n\n</p></section>\n\nEnd");
+    expect(open.querySelector("div h1")!.textContent).toBe("Title");
+    expect(open.textContent).toContain("loud both soft");
+    expect(open.textContent).toContain("End");
+  });
+
+  it("uses the page's own components for HTML, too", async () => {
+    const components: MarkdownProps["components"] = { a: ({ href, children }) => <a href={`https://host.test/${href}`}>{children}</a>, code: ({ lang, children }) => <output>{`${lang}:${children}`}</output> };
+    const element = await show('<a href="docs/a.md">Docs</a>\n\n<pre><code class="language-js">a &lt; b</code></pre>', { components });
+    expect(element.querySelector("a")!.getAttribute("href")).toBe("https://host.test/docs/a.md");
+    expect(element.querySelector("output")!.textContent).toBe("js:a < b");
+  });
+
+  it("shows a badge as one link", async () => {
+    const element = await show("[![build](https://ci.test/badge.svg)](https://ci.test/runs)");
+    expect(element.querySelectorAll("a")).toHaveLength(1);
+    expect(element.querySelector("a")!.textContent).toBe("build");
+    expect(element.querySelector("a")!.getAttribute("href")).toBe("https://ci.test/runs");
   });
 
   it("makes links of images from elsewhere, and shows the site's own", async () => {
@@ -81,6 +110,7 @@ describe("Markdown", () => {
     expect([...element.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual(["ada", "bob"]);
     expect(element.querySelector("kbd")!.textContent).toBe("general");
     expect(element.textContent).toBe("ada and bob in general, @code, @link");
+    expect((await show("\\@ada", { inline })).querySelector("mark")).toBeNull();
   });
 
   it("gives fenced blocks to the page's own component, without starting it again on each render", async () => {

@@ -10,7 +10,7 @@ const MAX_TIMEOUT_MS = 0x7fffffff;
  * Return the earliest valid `expiresAt` epoch millisecond across all hydrated `$asset` markers in
  * `records`, or `null` if none carry a valid `expiresAt`.
  */
-export function earliestAssetExpiryMs(records: readonly RecordEnvelope[]): number | null {
+export function earliestAssetExpiryMs(records: readonly RecordEnvelope<object>[]): number | null {
   let earliest: number | null = null;
   const seen = new WeakSet<object>();
 
@@ -60,7 +60,7 @@ function isDocumentHidden(): boolean {
 export interface AssetRefreshDeps {
   isClosed: () => boolean;
   getStatus: () => LiveQueryStatus;
-  getRecords: () => readonly RecordEnvelope[];
+  getRecords: () => readonly RecordEnvelope<object>[];
   onRefresh: () => void;
 }
 

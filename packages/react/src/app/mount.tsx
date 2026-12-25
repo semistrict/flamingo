@@ -40,7 +40,7 @@ export function MountedApp({ app: App, connect }: MountedAppProps) {
   const [connection] = useState(() => connecting(connect));
   return (
     <>
-      <ErrorBoundary onRetry={connection.retry}>
+      <ErrorBoundary onError={connection.mend} onRetry={connection.retry}>
         <Suspense fallback={<Waiting />}>
           <Connected to={connection}>
             <App />

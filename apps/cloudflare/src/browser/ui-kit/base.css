@@ -23,10 +23,10 @@
   --success-foreground: oklch(0.16 0.02 155);
   --info: oklch(0.68 0.16 250);
   --info-foreground: oklch(0.99 0.005 250);
-  --success-surface: color-mix(in oklch, var(--success) 13%, var(--background));
-  --warning-surface: color-mix(in oklch, var(--warning) 13%, var(--background));
-  --info-surface: color-mix(in oklch, var(--info) 13%, var(--background));
-  --destructive-surface: color-mix(in oklch, var(--destructive) 13%, var(--background));
+  --success-surface: color-mix(in oklab, var(--success) 13%, var(--background));
+  --warning-surface: color-mix(in oklab, var(--warning) 13%, var(--background));
+  --info-surface: color-mix(in oklab, var(--info) 13%, var(--background));
+  --destructive-surface: color-mix(in oklab, var(--destructive) 13%, var(--background));
   --border: oklch(0.29 0.024 264);
   --input: oklch(0.27 0.022 264);
   --ring: oklch(0.69 0.21 355);

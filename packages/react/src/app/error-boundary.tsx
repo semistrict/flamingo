@@ -4,6 +4,8 @@ import { Button } from "../components/button.tsx";
 import { Empty } from "../components/empty.tsx";
 
 interface ErrorBoundaryProps {
+  /** Something failed: whatever can be mended by itself should be by the time the viewer tries again. */
+  onError(): void;
   /** Before showing the app again: forget what failed. */
   onRetry(): void;
   children: ReactNode;
@@ -15,6 +17,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, { error: unknow
 
   static getDerivedStateFromError(error: unknown) {
     return { error, failed: true };
+  }
+
+  override componentDidCatch() {
+    this.props.onError();
   }
 
   #retry = () => {

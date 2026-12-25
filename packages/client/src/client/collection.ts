@@ -22,19 +22,19 @@ export interface CollectionDeps {
   transport: FlamingoTransport;
   ledger: MutationLedger;
   uploadAsset: (asset: AssetUpload) => Promise<{ $asset: string }>;
-  subscribe: <TData extends Record<string, unknown>>(
+  subscribe: <TData extends object>(
     collection: string,
     collectionGroup: boolean,
     recursive: boolean,
     subOpts: SubscribeOptions,
     callbacks: SubscribeCallbacks<TData>,
   ) => () => void;
-  acquireLive: <TData extends Record<string, unknown>>(
+  acquireLive: <TData extends object>(
     params: AcquireLiveQueryParams<TData>,
   ) => LiveQuery<TData>;
 }
 
-export function createCollectionHandle<TData extends Record<string, unknown> = Record<string, unknown>>(
+export function createCollectionHandle<TData extends object = Record<string, unknown>>(
   deps: CollectionDeps,
   collectionPath: string,
   opts?: { schema?: StandardSchemaLike<TData> },
@@ -184,7 +184,7 @@ export function createCollectionHandle<TData extends Record<string, unknown> = R
   };
 }
 
-export function createCollectionGroupHandle<TData extends Record<string, unknown> = Record<string, unknown>>(
+export function createCollectionGroupHandle<TData extends object = Record<string, unknown>>(
   deps: CollectionDeps,
   collectionName: string,
   opts?: { schema?: StandardSchemaLike<TData> },
@@ -229,7 +229,7 @@ export function createCollectionGroupHandle<TData extends Record<string, unknown
   };
 }
 
-export async function queryTreeRecords<TData extends Record<string, unknown> = Record<string, unknown>>(
+export async function queryTreeRecords<TData extends object = Record<string, unknown>>(
   transport: FlamingoTransport,
   prefix: string,
   q: QueryOptions = {},

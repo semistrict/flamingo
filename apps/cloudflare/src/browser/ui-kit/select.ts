@@ -49,7 +49,7 @@ const SELECT_CSS = `${SHARED_SHADOW_RESET}
   text-align: left;
   cursor: pointer;
   user-select: none;
-  box-shadow: 0 1px 1px color-mix(in oklch, black 6%, transparent);
+  box-shadow: 0 1px 1px color-mix(in oklab, black 6%, transparent);
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 :host([size="sm"]) .trigger {
@@ -96,8 +96,8 @@ const SELECT_CSS = `${SHARED_SHADOW_RESET}
   background: var(--popover);
   color: var(--popover-foreground);
   box-shadow:
-    0 12px 32px color-mix(in oklch, black 34%, transparent),
-    0 2px 6px color-mix(in oklch, black 16%, transparent);
+    0 12px 32px color-mix(in oklab, black 34%, transparent),
+    0 2px 6px color-mix(in oklab, black 16%, transparent);
   overflow-y: auto;
   overscroll-behavior: contain;
   outline: none;

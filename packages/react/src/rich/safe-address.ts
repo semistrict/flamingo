@@ -1,4 +1,4 @@
-const LINKED = new Set(["http:", "https:", "mailto:", "tel:"]);
+const LINKED = new Set(["http:", "https:", "mailto:"]);
 
 /** `address` as others wrote it, if a link may go there. Relative ones stay in the site. */
 export function safeLink(address: string): string | null {
@@ -6,12 +6,11 @@ export function safeLink(address: string): string | null {
   return url && LINKED.has(url.protocol) ? address : null;
 }
 
-/** `address`, if the page may show the image: one of the site's own, or in the address itself. */
+/** `address`, if the page may show the image: only the site's own. */
 export function safeImage(address: string): string | null {
   const url = parse(address);
-  if (!url) return null;
-  const own = url.origin === new URL(document.baseURI).origin && url.origin !== "null";
-  return own || /^data:image\//i.test(url.href) ? address : null;
+  const own = url && /^https?:$/.test(url.protocol) && url.origin === new URL(document.baseURI).origin;
+  return own ? address : null;
 }
 
 /** The browser's own parser decides what the scheme is: it skips the tabs and controls that hide one. */

@@ -20,7 +20,7 @@ export interface LastSnapshotEntry {
   seq: number;
 }
 
-export interface AcquireLiveQueryParams<TData extends Record<string, unknown>> {
+export interface AcquireLiveQueryParams<TData extends object> {
   collection: string;
   collectionGroup: boolean;
   recursive: boolean;
@@ -35,7 +35,7 @@ export interface LiveQueryPoolDeps {
   lastSnapshots: Map<string, LastSnapshotEntry>;
 }
 
-export function acquireLiveQuery<TData extends Record<string, unknown>>(
+export function acquireLiveQuery<TData extends object>(
   deps: LiveQueryPoolDeps,
   params: AcquireLiveQueryParams<TData>,
 ): LiveQuery<TData> {
@@ -135,7 +135,7 @@ export function acquireLiveQuery<TData extends Record<string, unknown>>(
   };
 }
 
-export function subscribeLiveQuery<TData extends Record<string, unknown>>(
+export function subscribeLiveQuery<TData extends object>(
   transport: FlamingoTransport,
   collection: string,
   collectionGroup: boolean,
@@ -164,7 +164,7 @@ export function subscribeLiveQuery<TData extends Record<string, unknown>>(
 }
 
 /** Deliver one live query frame to subscription callbacks. */
-export function dispatchLiveQueryFrame<TData extends Record<string, unknown>>(
+export function dispatchLiveQueryFrame<TData extends object>(
   frame: LiveQueryServerFrame,
   callbacks: SubscribeCallbacks<TData>,
 ): void {

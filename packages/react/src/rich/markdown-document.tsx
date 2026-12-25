@@ -1,117 +1,117 @@
 /** What `<Markdown>` shows: a file of its own, loaded by the first page that has any. */
-import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
-import { createElement, Fragment, useMemo, type ReactNode } from "react";
+import { createElement, Fragment, useMemo, type CSSProperties, type ReactNode } from "react";
+import { allowedAttributes, isAllowed } from "./allowed-html.ts";
 import { Code } from "./code.tsx";
-import { decodeEntities } from "./entities.ts";
 import { applyRules } from "./inline-rules.tsx";
 import type { MarkdownComponents, MarkdownProps } from "./markdown.tsx";
+import { parseMarkdown } from "./parse-markdown.ts";
 import { safeImage, safeLink } from "./safe-address.ts";
 
-type Options = Pick<MarkdownProps, "components" | "inline">;
+interface Options extends Pick<MarkdownProps, "components" | "inline"> {
+  /** Within a link, which cannot have another in it. */
+  inLink?: boolean;
+}
+
+const HTML = "http://www.w3.org/1999/xhtml";
+/** Between the parts of a table is only the white space that they were written with. */
+const TABLE_PARTS = new Set(["table", "thead", "tbody", "tfoot", "tr"]);
 
 export function MarkdownDocument({ text, breaks = false, ...options }: Options & { text: string; breaks?: boolean }) {
-  const tokens = useMemo(() => lexer(text, { gfm: true, breaks }), [text, breaks]);
-  return show(tokens, options);
+  const body = useMemo(() => parseMarkdown(text, breaks), [text, breaks]);
+  return contentOf(body, options);
 }
 
-function show(tokens: readonly Token[] | undefined, options: Options): ReactNode {
-  return tokens?.map((token, index) => <Fragment key={index}>{element(token as MarkedToken, options)}</Fragment>);
+/** What is in an element. Its place in there is each node's key, as Markdown that changes grows at its end. */
+function contentOf(parent: Element, options: Options): ReactNode {
+  return [...parent.childNodes].map((node, index) => {
+    if (node.nodeType === Node.TEXT_NODE) return <Fragment key={index}>{text((node as Text).data, parent, options)}</Fragment>;
+    // Neither comments nor drawings (SVG) and formulas, which have elements and attributes of their own.
+    if (node.nodeType !== Node.ELEMENT_NODE || (node as Element).namespaceURI !== HTML) return null;
+    return <Fragment key={index}>{element(node as Element, options)}</Fragment>;
+  });
 }
 
-function element(token: MarkedToken, options: Options): ReactNode {
-  const { components, inline } = options;
-  switch (token.type) {
-    case "paragraph":
-      return <p>{show(token.tokens, options)}</p>;
-    case "heading":
-      return createElement(`h${token.depth}`, null, show(token.tokens, options));
-    case "list":
-      return list(token, options);
-    case "blockquote":
-      return <blockquote>{show(token.tokens, options)}</blockquote>;
+function text(data: string, { localName: parent }: Element, { inline }: Options): ReactNode {
+  if (TABLE_PARTS.has(parent) && !data.trim()) return null;
+  return applyRules(data, inline);
+}
+
+function element(node: Element, options: Options): ReactNode {
+  const { components, inLink } = options;
+  const tag = node.localName;
+  switch (tag) {
+    case "a":
+      return link(node, options);
+    case "img":
+      return image(node, options);
+    case "input":
+      return isTaskBox(node) ? <TaskBox done={node.hasAttribute("checked")} /> : null;
+    case "pre":
+      return isCodeBlock(node) ? <Block code={node.firstElementChild!} render={components?.code} /> : <pre>{contentOf(node, { components, inLink })}</pre>;
     case "code":
-      return <Block text={token.text} lang={token.lang?.split(/\s/)[0] ?? ""} render={components?.code} />;
+    case "kbd":
+      return createElement(tag, null, contentOf(node, { components, inLink }));
+    case "li":
+      return <li className={isTask(node) ? "fl-prose-task" : undefined}>{contentOf(node, options)}</li>;
+    case "th":
+    case "td":
+      return createElement(tag, { ...allowedAttributes(node), style: alignmentOf(node) }, contentOf(node, options));
     case "table":
-      return table(token, options);
-    case "hr":
-      return <hr />;
-    case "text":
-      // The text of a list item holds what is in it. Between raw HTML tags, nothing stands for anything else.
-      if (token.tokens) return show(token.tokens, options);
-      return applyRules(token.escaped ? token.text : decodeEntities(token.text), inline);
-    case "strong":
-      return <strong>{show(token.tokens, options)}</strong>;
-    case "em":
-      return <em>{show(token.tokens, options)}</em>;
-    case "del":
-      return <del>{show(token.tokens, options)}</del>;
-    case "codespan":
-      return <code>{token.text}</code>;
+      return <div className="fl-prose-table">{createElement(tag, allowedAttributes(node), contentOf(node, options))}</div>;
     case "br":
-      return <br />;
-    case "checkbox":
-      return <input type="checkbox" checked={token.checked} disabled readOnly aria-label={token.checked ? "Done" : "Not done"} />;
-    case "link":
-      return link(token.href, token.title, show(token.tokens, { components }), components);
-    case "image":
-      return image(token, components);
-    case "html":
-    case "escape":
-      return token.text;
-    case "space":
-    case "def":
-      return null;
+    case "hr":
+      return createElement(tag);
     default:
-      return token.raw;
+      return isAllowed(tag) ? createElement(tag, allowedAttributes(node), contentOf(node, options)) : contentOf(node, options);
   }
 }
 
-function list({ ordered, start, items }: Tokens.List, options: Options): ReactNode {
-  const children = items.map((item, index) => (
-    <li key={index} className={item.task ? "fl-prose-task" : undefined}>
-      {show(item.tokens, options)}
-    </li>
-  ));
-  return ordered ? <ol start={start || undefined}>{children}</ol> : <ul>{children}</ul>;
+function link(node: Element, { components }: Options): ReactNode {
+  // Names in the text of a link are part of the link: no inline rules.
+  const children = contentOf(node, { components, inLink: true });
+  return linkTo(node.getAttribute("href"), node.getAttribute("title"), children, components);
 }
 
-function table({ header, rows }: Tokens.Table, options: Options): ReactNode {
-  const cells = (row: readonly Tokens.TableCell[], tag: "th" | "td") =>
-    row.map((cell, index) => createElement(tag, { key: index, style: { textAlign: cell.align ?? undefined } }, show(cell.tokens, options)));
-  return (
-    <div className="fl-prose-table">
-      <table>
-        <thead>
-          <tr>{cells(header, "th")}</tr>
-        </thead>
-        <tbody>
-          {rows.map((row, index) => (
-            <tr key={index}>{cells(row, "td")}</tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function link(address: string, title: string | null | undefined, children: ReactNode, components?: MarkdownComponents): ReactNode {
-  const href = safeLink(decodeEntities(address));
+function linkTo(address: string | null, title: string | null, children: ReactNode, components?: MarkdownComponents): ReactNode {
+  const href = address === null ? null : safeLink(address);
   if (href === null) return children;
-  const props = { href, title: title ? decodeEntities(title) : undefined, children };
+  const props = { href, title: title ?? undefined, children };
   return components?.a ? <Custom render={components.a} props={props} /> : <a {...props} />;
 }
 
-function image({ href, title, text }: Tokens.Image, components?: MarkdownComponents): ReactNode {
-  const address = decodeEntities(href);
-  const alt = decodeEntities(text);
+function image(node: Element, { components, inLink }: Options): ReactNode {
+  const address = node.getAttribute("src") ?? "";
+  const alt = node.getAttribute("alt") ?? "";
+  const title = node.getAttribute("title");
   const src = safeImage(address);
-  if (src === null) return link(href, title, alt || address, components);
-  const props = { src, alt, title: title ? decodeEntities(title) : undefined };
-  return components?.img ? <Custom render={components.img} props={props} /> : <img {...props} loading="lazy" />;
+  // One from elsewhere is a link, or, in a link, its description.
+  if (src === null) return inLink ? alt || address : linkTo(address, title, alt || address, components);
+  const props = { src, alt, title: title ?? undefined };
+  return components?.img ? <Custom render={components.img} props={props} /> : <img {...allowedAttributes(node)} {...props} loading="lazy" />;
 }
 
-function Block({ text, lang, render }: { text: string; lang: string; render: MarkdownComponents["code"] }) {
+function Block({ code, render }: { code: Element; render: MarkdownComponents["code"] }) {
+  const lang = /(?:^|\s)language-(\S+)/.exec(code.className)?.[1] ?? "";
+  const text = code.textContent!.replace(/\n$/, "");
   return render ? <Custom render={render} props={{ lang, children: text }} /> : <Code lang={lang || undefined}>{text}</Code>;
+}
+
+function TaskBox({ done }: { done: boolean }) {
+  return <input type="checkbox" checked={done} disabled readOnly aria-label={done ? "Done" : "Not done"} />;
+}
+
+const isTaskBox = (node: Element | null) => node?.localName === "input" && node.getAttribute("type") === "checkbox";
+
+/** `- [x] this`, whose box is in a paragraph where the list's items are apart. */
+function isTask({ firstElementChild: first }: Element): boolean {
+  return isTaskBox(first?.localName === "p" ? first.firstElementChild : first);
+}
+
+const isCodeBlock = ({ childNodes: [only, more] }: Element) => !more && (only as Element | undefined)?.localName === "code";
+
+function alignmentOf(cell: Element): CSSProperties | undefined {
+  const align = cell.getAttribute("align")?.toLowerCase();
+  return align === "left" || align === "center" || align === "right" ? { textAlign: align } : undefined;
 }
 
 /**

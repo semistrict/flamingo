@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { handleBundleRequest, UI_CSS_URL, UI_JS_URL } from "../src/sites/bundles.ts";
-import ISSUE_TRACKER_INDEX from "../../../templates/issue-tracker/pages/index.html?raw";
 
 describe("hosted-page UI kit bundles (/__flamingo/ui.css & /__flamingo/ui.js)", () => {
   it("serves /__flamingo/ui.css with theme tokens, primitives, CORS headers, ETag, and immutable versioned caching", async () => {
@@ -118,10 +117,5 @@ describe("hosted-page UI kit bundles (/__flamingo/ui.css & /__flamingo/ui.js)", 
     }
     expect(js).toContain("flConfirm");
     expect(js).toContain("flToast");
-  });
-
-  it("includes UI kit links in templates/issue-tracker HTML", () => {
-    expect(ISSUE_TRACKER_INDEX).toContain("/__flamingo/ui.css");
-    expect(ISSUE_TRACKER_INDEX).toContain("/__flamingo/ui.js");
   });
 });

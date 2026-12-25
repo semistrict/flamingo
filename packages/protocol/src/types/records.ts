@@ -52,7 +52,7 @@ export interface IdentityValue {
   issuedAt: string;
 }
 
-export interface RecordEnvelope<TData extends Record<string, unknown> = Record<string, unknown>> {
+export interface RecordEnvelope<TData extends object = Record<string, unknown>> {
   id: string;
   path: string;
   collection: string;
@@ -178,7 +178,7 @@ export interface OperationCounts {
   quotaRemaining: number;
 }
 
-export interface QueryResponse<TData extends Record<string, unknown> = Record<string, unknown>> {
+export interface QueryResponse<TData extends object = Record<string, unknown>> {
   records: RecordEnvelope<TData>[];
   nextCursor: string | null;
   ops: OperationCounts;

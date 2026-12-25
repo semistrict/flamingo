@@ -40,7 +40,7 @@ const SWITCH_CSS = `${SHARED_SHADOW_RESET}
   height: 14px;
   border-radius: 999px;
   background: var(--foreground);
-  box-shadow: 0 1px 2px color-mix(in oklch, black 28%, transparent);
+  box-shadow: 0 1px 2px color-mix(in oklab, black 28%, transparent);
   transform: translateX(0);
   transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), background-color 160ms ease;
 }

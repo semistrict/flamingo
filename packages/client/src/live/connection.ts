@@ -42,7 +42,7 @@ export interface CachePersister {
   cancel(): void;
 }
 
-export function createCachePersister<TData extends Record<string, unknown>>(
+export function createCachePersister<TData extends object>(
   cache: FlamingoCacheStorage | undefined,
   cacheKey: string,
   serverStore: ReadonlyMap<string, RecordEnvelope<TData>>,
@@ -66,7 +66,7 @@ export function createCachePersister<TData extends Record<string, unknown>>(
         v: 1,
         seq: rt.serverSeq,
         truncated: rt.serverTruncated,
-        records: [...serverStore.values()],
+        records: [...serverStore.values()] as RecordEnvelope[],
       };
       void cache.set(cacheKey, JSON.stringify(payload));
     };
@@ -78,7 +78,7 @@ export function createCachePersister<TData extends Record<string, unknown>>(
   return { schedule, cancel };
 }
 
-export interface LiveConnectionContext<TData extends Record<string, unknown>> {
+export interface LiveConnectionContext<TData extends object> {
   rt: LiveQueryRuntime;
   serverStore: Map<string, RecordEnvelope<TData>>;
   ledger?: MutationLedger;
@@ -92,7 +92,7 @@ export interface LiveConnectionContext<TData extends Record<string, unknown>> {
   onRevoked?: () => void;
 }
 
-export function applyLiveQueryFrame<TData extends Record<string, unknown>>(
+export function applyLiveQueryFrame<TData extends object>(
   ctx: LiveConnectionContext<TData>,
   frame: LiveQueryServerFrame,
 ): void {
@@ -224,7 +224,7 @@ export function applyLiveQueryFrame<TData extends Record<string, unknown>>(
   }
 }
 
-export function hydrateAndStartLiveQuery<TData extends Record<string, unknown>>(
+export function hydrateAndStartLiveQuery<TData extends object>(
   ctx: LiveConnectionContext<TData>,
 ): void {
   const { cache, cacheKey, serverStore, mapRecord, rt, start } = ctx;

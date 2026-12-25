@@ -10,7 +10,7 @@ import type { FlamingoTransport, PresenceRoomHandle } from "./transport.ts";
 
 export type PresenceRoomStatus = "connecting" | "connected" | "error" | "closed";
 
-export interface PresenceRoomOptions<TState extends Record<string, unknown> = Record<string, unknown>> {
+export interface PresenceRoomOptions<TState extends object = Record<string, unknown>> {
   initialState?: TState;
   /** Optional fallback display name when the auth token carries no name claim. */
   name?: string;
@@ -30,7 +30,7 @@ export interface PresenceEventMessage<TPayload = unknown> {
   sentAt: number;
 }
 
-export interface PresenceRoomState<TState extends Record<string, unknown> = Record<string, unknown>> {
+export interface PresenceRoomState<TState extends object = Record<string, unknown>> {
   status: PresenceRoomStatus;
   selfPeerId: string | null;
   self: PresencePeer<TState> | null;
@@ -39,7 +39,7 @@ export interface PresenceRoomState<TState extends Record<string, unknown> = Reco
   error: FlamingoError | null;
 }
 
-export interface PresenceRoom<TState extends Record<string, unknown> = Record<string, unknown>> {
+export interface PresenceRoom<TState extends object = Record<string, unknown>> {
   readonly room: string;
   getSnapshot(): PresenceRoomState<TState>;
   subscribe(
@@ -84,7 +84,7 @@ function validateRoomName(raw: string): string {
  * Follows the same external-store contract as `LiveQuery` (`getSnapshot`, `subscribe`, `close`)
  * so it works seamlessly with vanilla JS, React `useSyncExternalStore`, Preact, and Solid.
  */
-export function createPresenceRoom<TState extends Record<string, unknown> = Record<string, unknown>>(
+export function createPresenceRoom<TState extends object = Record<string, unknown>>(
   transport: FlamingoTransport,
   rawRoom: string,
   options: PresenceRoomOptions<TState> = {},
@@ -218,7 +218,7 @@ export function createPresenceRoom<TState extends Record<string, unknown> = Reco
   const handle: PresenceRoomHandle = transport.joinPresence(
     room,
     {
-      initialState: localState,
+      initialState: localState as Record<string, unknown>,
       ...(options.name ? { name: options.name } : {}),
     },
     onFrame,
@@ -309,7 +309,7 @@ export function createPresenceRoom<TState extends Record<string, unknown> = Reco
       localState = { ...nextState };
       updateLocalSelf();
       lastFlushAt = Date.now();
-      handle.updateState(localState, false);
+      handle.updateState(localState as Record<string, unknown>, false);
     },
     broadcast: (event, payload, opts) => {
       if (closed) return;

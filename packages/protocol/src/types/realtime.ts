@@ -99,7 +99,7 @@ export interface PresenceViewer {
   agent?: PresenceAgentInfo | null;
 }
 
-export interface PresencePeer<TState extends Record<string, unknown> = Record<string, unknown>> {
+export interface PresencePeer<TState extends object = Record<string, unknown>> {
   peerId: string;
   uid: string | null;
   name: string;

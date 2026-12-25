@@ -77,13 +77,13 @@
   --info-foreground: oklch(0.99 0.005 250);
   --accent-surface: var(--accent);
   --accent-surface-foreground: var(--accent-foreground);
-  --warning-surface: color-mix(in oklch, var(--warning) 13%, var(--background));
+  --warning-surface: color-mix(in oklab, var(--warning) 13%, var(--background));
   --warning-surface-foreground: var(--foreground);
-  --destructive-surface: color-mix(in oklch, var(--destructive) 13%, var(--background));
+  --destructive-surface: color-mix(in oklab, var(--destructive) 13%, var(--background));
   --destructive-surface-foreground: var(--foreground);
-  --info-surface: color-mix(in oklch, var(--info) 13%, var(--background));
+  --info-surface: color-mix(in oklab, var(--info) 13%, var(--background));
   --info-surface-foreground: var(--foreground);
-  --success-surface: color-mix(in oklch, var(--success) 13%, var(--background));
+  --success-surface: color-mix(in oklab, var(--success) 13%, var(--background));
   --success-surface-foreground: var(--foreground);
   --border: oklch(0.29 0.024 264);
   --input: oklch(0.27 0.022 264);

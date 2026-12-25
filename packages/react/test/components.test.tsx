@@ -59,6 +59,20 @@ describe("Select", () => {
     await waitFor(() => expect(trigger.textContent).toBe("Ada"));
   });
 
+  it("shows the label of an option for nothing, and the placeholder only without one", () => {
+    const options = [{ value: "", label: "No project" }, { value: "p1", label: "Sync" }];
+    const show = (value: string | null) => <Select aria-label="Project" value={value} onChange={() => {}} options={options} placeholder="Project" />;
+    const { rerender } = render(show(""));
+    const trigger = screen.getByRole("combobox");
+    expect(trigger.textContent).toBe("No project");
+    expect(trigger.hasAttribute("data-placeholder")).toBe(false);
+    rerender(show(null));
+    expect(trigger.textContent).toBe("Project");
+    expect(trigger.hasAttribute("data-placeholder")).toBe(true);
+    rerender(show("p1"));
+    expect(trigger.textContent).toBe("Sync");
+  });
+
   it("says what options it needs", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     expect(() => render(<Select value="a" onChange={() => {}} options={undefined as never} />)).toThrow("<Select> needs options");

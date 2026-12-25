@@ -1,9 +1,11 @@
-import { useLayoutEffect, useReducer, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useReducer, useSyncExternalStore } from "react";
 
 /** Something to open, follow and close: open while a component shows it. */
 export interface Openable<T> {
-  /** Returns how to close it. It may be opened again after that. */
-  open(): () => void;
+  /** Does nothing if it is open. */
+  open(): void;
+  /** It may be opened again after that. */
+  close(): void;
   subscribe(listener: () => void): () => void;
   /** The same object until something changed. */
   get(): T;
@@ -17,9 +19,11 @@ export function useOpened<T>(source: Openable<T>): T {
   const [, renderAgain] = useReducer((count: number) => count + 1, 0);
   useLayoutEffect(() => {
     const before = source.get();
-    const close = source.open();
+    source.open();
     if (source.get() !== before) renderAgain();
-    return close;
   }, [source]);
+  // Not closed by the effect above, which React also undoes while it hides the component because
+  // something beside it waits. This one lasts until the component goes.
+  useEffect(() => () => source.close(), [source]);
   return useSyncExternalStore(source.subscribe, source.get);
 }

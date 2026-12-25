@@ -60,7 +60,7 @@ const TAB_CSS = `${SHARED_SHADOW_RESET}
 :host([selected]) .tab {
   background: var(--card);
   color: var(--card-foreground);
-  box-shadow: 0 1px 2px color-mix(in oklch, black 14%, transparent);
+  box-shadow: 0 1px 2px color-mix(in oklab, black 14%, transparent);
 }
 .tab:disabled {
   cursor: not-allowed;

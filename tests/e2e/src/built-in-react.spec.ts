@@ -1,4 +1,4 @@
-import type { Page, Response } from "@playwright/test";
+import type { Page, Response, WebSocketRoute } from "@playwright/test";
 import { fillField } from "../../../apps/cloudflare/src/sites/preview-fill.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg, createSite, writeRecords } from "./support/flamingo.ts";
@@ -109,6 +109,46 @@ test("an app answers nested routes, by link and by address", async ({ page, flam
   await page.reload();
   await expect(app.locator("#route")).toHaveText("/tasks/42");
   expect(wrong).toEqual([]);
+});
+
+test("an app's env works again after its connection broke", async ({ page, flamingo }) => {
+  const org = await bootstrapOrg(flamingo.url, "Built-in React env");
+  const siteId = await createSite(org, "env");
+  await deploySiteFiles(org, siteId, {
+    ...PROJECT,
+    "site/app.jsx": `import { useState } from "react";
+import { Button, useAction, useEnv } from "flamingo/react";
+export default function App() {
+  const env = useEnv();
+  const [count, setCount] = useState("none");
+  const read = useAction(async () => setCount((await env.DB.query({ collection: "tasks" })).records.length));
+  return <><Button onClick={read.run}>Read</Button><output>{count}</output></>;
+}
+`,
+  });
+  await writeRecords(org, siteId, "tasks", [{ id: "first", data: { title: "Write it" } }]);
+
+  // The shell holds this one for the page. The page's own connection, to the shell, stays.
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/rpc$/, (socket) => {
+    socket.connectToServer();
+    sockets.push(socket);
+  });
+  await signInToSite(page, org, siteId);
+  await page.goto(siteUrl(org, siteId));
+  const app = page.frameLocator("#flamingo-site");
+  const read = app.getByRole("button", { name: "Read" });
+  await read.click();
+  await expect(app.locator("output")).toHaveText("1");
+
+  await writeRecords(org, siteId, "tasks", [{ id: "second", data: { title: "Ship it" } }]);
+  const opened = sockets.length;
+  await Promise.all(sockets.map((socket) => socket.close({ code: 1012 })));
+  await read.click();
+  await expect(app.locator(".fl-toast-error")).toContainText("The connection to Flamingo was lost. Try again.");
+  await read.click();
+  await expect(app.locator("output")).toHaveText("2");
+  expect(sockets.length).toBeGreaterThan(opened);
 });
 
 test("site_preview fills in a field that React controls", async ({ page, flamingo }) => {

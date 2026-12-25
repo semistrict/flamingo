@@ -30,8 +30,9 @@ export interface MarkdownProps extends Omit<ComponentProps<"div">, "children"> {
 const useDocument = lazyModule(() => import("./markdown-document.tsx"));
 
 /**
- * Markdown, as elements. Safe for what others wrote: HTML in it shows as text, links go only to web,
- * mail and phone addresses, and images from elsewhere become links.
+ * Markdown, as elements. Safe for what others wrote: of the HTML in it only what gives text its form
+ * stays (`<details>`, `<kbd>`, `<p align="center">`), links go only to web and mail addresses, and
+ * images from elsewhere become links.
  */
 export function Markdown({ components, inline, breaks, className, children, ...props }: MarkdownProps) {
   const text = textOf("Markdown", children);

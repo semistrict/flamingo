@@ -267,7 +267,7 @@ function applyAtomicValue(current: unknown, value: unknown, nowIso: string): { u
 
 /** Apply a Flamingo create/update payload (including atomic operators) locally for optimistic display. */
 export function applyOptimisticData(
-  base: Record<string, unknown>,
+  base: object,
   patch: Record<string, unknown>,
   nowIso: string,
 ): Record<string, unknown> {

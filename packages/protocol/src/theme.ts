@@ -63,13 +63,13 @@ export type ThemeColorOverrides = Partial<Record<ThemeColorKey, string>>;
 const SURFACE_COLORS = {
   accentSurface: "var(--accent)",
   accentSurfaceForeground: "var(--accent-foreground)",
-  warningSurface: "color-mix(in oklch, var(--warning) 13%, var(--background))",
+  warningSurface: "color-mix(in oklab, var(--warning) 13%, var(--background))",
   warningSurfaceForeground: "var(--foreground)",
-  destructiveSurface: "color-mix(in oklch, var(--destructive) 13%, var(--background))",
+  destructiveSurface: "color-mix(in oklab, var(--destructive) 13%, var(--background))",
   destructiveSurfaceForeground: "var(--foreground)",
-  infoSurface: "color-mix(in oklch, var(--info) 13%, var(--background))",
+  infoSurface: "color-mix(in oklab, var(--info) 13%, var(--background))",
   infoSurfaceForeground: "var(--foreground)",
-  successSurface: "color-mix(in oklch, var(--success) 13%, var(--background))",
+  successSurface: "color-mix(in oklab, var(--success) 13%, var(--background))",
   successSurfaceForeground: "var(--foreground)",
 };
 

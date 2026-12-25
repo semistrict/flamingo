@@ -155,14 +155,14 @@ export class FlamingoClient {
     return this.transport.uploadAsset(asset.data, asset.filename, asset.mimeType);
   }
 
-  collection<TData extends Record<string, unknown> = Record<string, unknown>>(
+  collection<TData extends object = Record<string, unknown>>(
     collectionPath: string,
     opts?: { schema?: StandardSchemaLike<TData> },
   ) {
     return createCollectionHandle(this.collectionDeps, collectionPath, opts);
   }
 
-  collectionGroup<TData extends Record<string, unknown> = Record<string, unknown>>(
+  collectionGroup<TData extends object = Record<string, unknown>>(
     collectionName: string,
     opts?: { schema?: StandardSchemaLike<TData> },
   ) {
@@ -173,7 +173,7 @@ export class FlamingoClient {
    * Query a path prefix recursively (matching the document at `prefix` and all nested
    * subcollections/documents underneath it, or `"*"` for the whole database).
    */
-  async queryTree<TData extends Record<string, unknown> = Record<string, unknown>>(
+  async queryTree<TData extends object = Record<string, unknown>>(
     prefix: string,
     q: QueryOptions = {},
   ): Promise<QueryResponse<TData>> {
@@ -185,7 +185,7 @@ export class FlamingoClient {
    * document itself, all threads underneath it, and all replies underneath those threads).
    * Delivers `onOverflow` (or `onError` with `SUBSCRIPTION_OVERFLOW`) if updates are skipped.
    */
-  subscribeTree<TData extends Record<string, unknown> = Record<string, unknown>>(
+  subscribeTree<TData extends object = Record<string, unknown>>(
     prefix: string,
     subOpts: SubscribeOptions,
     callbacks: SubscribeCallbacks<TData>,
@@ -198,7 +198,7 @@ export class FlamingoClient {
    * Managed reactive live query over a document or collection prefix (e.g. `"issues/iss_1"`
    * watches the issue and all nested subcollections underneath it).
    */
-  liveTree<TData extends Record<string, unknown> = Record<string, unknown>>(
+  liveTree<TData extends object = Record<string, unknown>>(
     prefix: string,
     liveOpts: LiveQueryOptions = {},
   ): LiveQuery<TData> {
@@ -235,7 +235,7 @@ export class FlamingoClient {
    * room.broadcast("reaction", { emoji: "🔥" });
    * ```
    */
-  presence<TState extends Record<string, unknown> = Record<string, unknown>>(
+  presence<TState extends object = Record<string, unknown>>(
     room: string,
     options?: PresenceRoomOptions<TState>,
   ): PresenceRoom<TState> {
