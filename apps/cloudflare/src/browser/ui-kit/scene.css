@@ -1,0 +1,52 @@
+/* Things in 3D: `flamingo/3d`. */
+
+.fl-scene {
+  position: relative;
+  height: 380px;
+  overflow: hidden;
+  border-radius: var(--radius);
+}
+
+.fl-scene canvas {
+  cursor: grab;
+}
+
+.fl-scene canvas:active {
+  cursor: grabbing;
+}
+
+/* Their order is their own: they stay below the page's popups. */
+.fl-scene-labels {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  pointer-events: none;
+}
+
+.fl-scene-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+}
+
+/* The scene can be turned with the mouse on a label, but not on a control in it. */
+.fl-scene-label :is(a, button, input, select, textarea, [tabindex]) {
+  pointer-events: auto;
+}
+
+.fl-scene-loading {
+  position: absolute;
+  inset: 0;
+}
+
+.fl-scene-note {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--muted-foreground);
+  text-align: center;
+}

@@ -64,9 +64,37 @@ function noticesOf(metafiles: readonly Metafile[]): string {
   const notices = [...roots].map((root) => {
     const { name, version, license } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, string>;
     const file = readdirSync(root).find((entry) => /^licen[cs]e(\.(md|txt))?$/i.test(entry));
-    if (!file) throw new Error(`Missing license for ${name} (${license})`);
+    const text = file ? readFileSync(join(root, file), "utf8") : UNSHIPPED_LICENSES[name!];
+    if (!text) throw new Error(`Missing license for ${name} (${license})`);
     const others = join(root, "THIRD_PARTY_NOTICES");
-    return [`${name} ${version}`, readFileSync(join(root, file), "utf8"), existsSync(others) ? readFileSync(others, "utf8") : ""].join("\n\n");
+    return [`${name} ${version}`, text, existsSync(others) ? readFileSync(others, "utf8") : ""].join("\n\n");
   });
   return [...new Set(notices)].sort().join("\n\n");
 }
+
+/** Of packages that name a license but do not contain it: what their repository has. */
+const UNSHIPPED_LICENSES: Readonly<Record<string, string>> = {
+  // It also contains React's reconciler, which is under the same license, by Meta Platforms, Inc. and affiliates.
+  "@react-three/fiber": `MIT License
+
+Copyright (c) 2019-2025 Poimandres
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+`,
+};

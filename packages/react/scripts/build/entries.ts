@@ -12,6 +12,7 @@ export const KIT_ENTRIES = {
   "flamingo/command": "src/command/index.tsx",
   "flamingo/combobox": "src/combobox/index.tsx",
   "flamingo/calendar": "src/calendar/index.ts",
+  "flamingo/3d": "src/3d/index.ts",
 } as const satisfies Record<string, string>;
 
 export type KitSpecifier = keyof typeof KIT_ENTRIES;

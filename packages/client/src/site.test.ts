@@ -69,6 +69,7 @@ class FakeShellBridge extends RpcTarget {
   cache = new Map<string, string>();
   subscribedFrames: LiveQuerySubscribeFrame[] = [];
   openedUrls: string[] = [];
+  readUrls: string[] = [];
   presenceJoins: Array<{ room: string; initialState?: Record<string, unknown> }> = [];
   presenceUpdates: Array<{ room: string; state: Record<string, unknown>; merge: boolean }> = [];
   presenceBroadcasts: Array<{ room: string; event: string; payload?: unknown; includeSelf?: boolean }> = [];
@@ -81,6 +82,11 @@ class FakeShellBridge extends RpcTarget {
       siteName: "Test Site",
       viewer: { uid: "usr_1", name: "Ada", principalType: "user" as const },
     };
+  }
+
+  async readFile(url: string) {
+    this.readUrls.push(url);
+    return new Uint8Array([1, 2, 3]);
   }
 
   discover = vi.fn(async (): Promise<SiteApiStatus[]> => []);
@@ -370,6 +376,20 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
         "https://example.com/guide?ref=1",
       ]);
     });
+  });
+
+  it("reads a file by way of the shell, which gets its whole URL", async () => {
+    const shell = new FakeShellBridge();
+    vi.stubGlobal("document", { baseURI: "https://flamingo.example/sandbox/token/tasks/" });
+    try {
+      await withShell(shell, async ({ site }) => {
+        expect(await site.readFile("../chair.glb")).toEqual(new Uint8Array([1, 2, 3]));
+        await site.readFile(new URL("https://flamingo.example/v1/assets/get/one"));
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(shell.readUrls).toEqual(["https://flamingo.example/sandbox/token/chair.glb", "https://flamingo.example/v1/assets/get/one"]);
   });
 
   it("forwards site.apis.open(name).requestAccess(...) and clears cached discovery", async () => {

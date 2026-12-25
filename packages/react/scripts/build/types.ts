@@ -20,16 +20,17 @@ const fromProtocol = createRequire(join(PACKAGE, "../protocol/package.json"));
 export async function buildTypes(outdir: string): Promise<void> {
   mkdirSync(WORK, { recursive: true });
   const work = mkdtempSync(join(WORK, "build-"));
+  const packages = join(work, "packages");
   try {
     tsc(["-p", "tsconfig.types.json", "--outDir", work]);
     const entries = [...Object.entries(KIT_ENTRIES).map(([specifier, source]) => ({ name: entryName(specifier), source })), ICON_TYPES];
     await Promise.all(
       entries.map(async ({ name, source }) => {
-        const bundled = await bundle(join(work, "packages/react", declarationOf(source)), join(work, name), "bundled");
-        const types = readFileSync(bundled, "utf8");
+        const bundled = await bundle(join(packages, "react", declarationOf(source)), join(work, name), "bundled", packages);
+        const types = readFileSync(bundled, "utf8").replace(LEFT_OUT, "");
         // Again after the schemas are written out, as nothing uses them any more.
         writeFileSync(bundled, types.match(INFERRED) ? withoutSchemas(types, dirname(bundled)) : types);
-        await bundle(bundled, outdir, name);
+        await bundle(bundled, outdir, name, packages);
       }),
     );
   } finally {
@@ -41,13 +42,22 @@ function tsc(options: string[]): void {
   execFileSync(join(PACKAGE, "node_modules/.bin/tsc"), options, { cwd: PACKAGE, stdio: "inherit" });
 }
 
-async function bundle(input: string, outdir: string, name: string): Promise<string> {
+/**
+ * What a file of a package adds to another one of it, as three's shader language does to its nodes:
+ * there are no such files any more. And the package with the types of virtual reality, which editors do not have.
+ */
+const LEFT_OUT = /^declare module "\.[^]*?^}\n|^\/\/\/ <reference types=.*\n/gm;
+/** Of `flamingo/3d`: the above, and React's reconciler, which is no part of what it offers. */
+const EXPECTED_LOGS = /Relative module declaration|react-reconciler\/index\.d\.ts uses CommonJS/;
+
+async function bundle(input: string, outdir: string, name: string, packages: string): Promise<string> {
   const build = await rolldown({
     input: { [name]: input },
     external: [IS_OUTSIDE],
     resolve: { conditionNames: ["types", "import", "default"] },
-    plugins: [declarationsNear(input), dts({ dtsOnly: true, tsconfig: false, generator: "oxc" })],
+    plugins: [declarationsIn(packages), dts({ dtsOnly: true, tsconfig: false, generator: "oxc" })],
     logLevel: "warn",
+    onLog: (level, log, report) => EXPECTED_LOGS.test(log.message) || report(level, log),
     checks: { pluginTimings: false },
   });
   await build.write({ dir: outdir, format: "es" });
@@ -55,9 +65,8 @@ async function bundle(input: string, outdir: string, name: string): Promise<stri
   return join(outdir, `${name}.d.ts`);
 }
 
-/** Declarations name each other as the sources do: `./client.ts`, `@flamingo/protocol`. Those of other packages name their JavaScript. */
-function declarationsNear(input: string): Plugin {
-  const packages = resolve(input, "../../..");
+/** Those of the workspace are in `packages`. Declarations name each other as the sources do: `./client.ts`, `@flamingo/protocol`. Those of other packages name their JavaScript. */
+function declarationsIn(packages: string): Plugin {
   return {
     name: "emitted-declarations",
     resolveId: {

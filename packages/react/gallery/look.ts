@@ -6,7 +6,7 @@
 import { chromium, type BrowserContext, type Frame, type Page } from "playwright-core";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { startGallery } from "./server.ts";
+import { startGallery, type GalleryPage } from "./server.ts";
 import { THEMES, type ThemeName } from "./themes.ts";
 
 const outdir = process.argv[2];
@@ -17,19 +17,30 @@ const gallery = await startGallery();
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL ?? "chrome" });
 const problems: string[] = [];
 
-async function open(theme: ThemeName, width: number, height: number, context?: BrowserContext): Promise<{ page: Page; frame: Frame }> {
-  const page = await (context ? context.newPage() : browser.newPage({ viewport: { width, height } }));
+interface Opened {
+  page: Page;
+  frame: Frame;
+}
+
+async function openPage(theme: ThemeName, size: { width: number; height: number }, name: GalleryPage, loaded: (frame: Frame) => Promise<void>, context?: BrowserContext): Promise<Opened> {
+  const page = await (context ? context.newPage() : browser.newPage({ viewport: size }));
+  const where = `${name || "gallery"} ${theme} ${size.width}`;
   page.setDefaultTimeout(10_000);
-  page.on("pageerror", (error) => problems.push(`${theme} ${width}: ${error.message}`));
+  page.on("pageerror", (error) => problems.push(`${where}: ${error.message}`));
   page.on("console", (message) => {
     // The "Broken action" button fails on purpose.
-    if (message.type() === "error" && !/printer|favicon|404/.test(message.text())) problems.push(`${theme} ${width}: ${message.text()}`);
+    if (message.type() === "error" && !/printer|favicon|404/.test(message.text())) problems.push(`${where}: ${message.text()}`);
   });
-  await page.goto(gallery.url(theme));
+  await page.goto(gallery.url(theme, name));
   const frame = page.frames()[1]!;
-  await frame.getByText("Paint the fence", { exact: true }).waitFor();
+  await loaded(frame).catch((error: Error) => {
+    throw new Error([`${where} does not open.`, ...problems, error.message].join("\n"));
+  });
   return { page, frame };
 }
+
+const open = (theme: ThemeName, width: number, height: number, context?: BrowserContext) =>
+  openPage(theme, { width, height }, "", (frame) => frame.getByText("Paint the fence", { exact: true }).waitFor(), context);
 
 async function everything(theme: ThemeName, width: number): Promise<void> {
   const { page, frame } = await open(theme, width, 900);
@@ -214,6 +225,61 @@ async function keyboard(): Promise<void> {
   await page.close();
 }
 
+/** The page of 3D, when both of its scenes are drawn. */
+const open3d = (theme: ThemeName, width: number) =>
+  openPage(theme, { width, height: 900 }, "3d", async (frame) => {
+    await frame.locator("canvas").nth(1).waitFor();
+    await frame.locator(".fl-badge").waitFor();
+    await frame.waitForTimeout(500);
+  });
+
+async function scenesIn(theme: ThemeName, width: number): Promise<void> {
+  const { page } = await open3d(theme, width);
+  await page.screenshot({ path: join(outdir!, `${theme}-${width}-3d.png`) });
+  await page.close();
+}
+
+/** Things in 3D, by mouse: they can be chosen, turned, and scrolled past. */
+async function scenes(): Promise<void> {
+  const { page, frame } = await open3d("light", 1200);
+  const building = frame.getByRole("figure", { name: "Our building, floor by floor" });
+  const { x, y, width, height } = (await building.boundingBox())!;
+  const picture = (scene = building) => scene.locator("canvas").screenshot();
+  const [middle, low] = [x + width / 2, y + height * 0.72];
+  await page.mouse.click(middle, low);
+  await frame.locator("[data-testid=floor]", { hasText: "Lobby" }).waitFor().catch(() => problems.push("3D: a click does not choose a thing"));
+
+  const before = await picture();
+  await page.mouse.move(middle, low);
+  await page.mouse.down();
+  await page.mouse.move(middle + 120, low, { steps: 5 });
+  await page.mouse.up();
+  if (before.equals(await picture())) problems.push("3D: the mouse does not turn the scene");
+
+  const scrolled = () => frame.evaluate(() => document.scrollingElement!.scrollTop);
+  const start = await scrolled();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, 100);
+  await page.keyboard.up("Control");
+  await page.waitForTimeout(200);
+  if ((await scrolled()) !== start) problems.push("3D: Ctrl and the wheel scroll the page");
+  await page.mouse.wheel(0, 100);
+  await frame.waitForFunction((start) => document.scrollingElement!.scrollTop > start, start).catch(() => problems.push("3D: the page cannot be scrolled past a scene"));
+
+  const knot = frame.getByRole("figure", { name: "A knot" });
+  const turn = async (name: string) => {
+    await frame.getByRole("button", { name, exact: true }).click();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    const first = await picture(knot);
+    await page.waitForTimeout(300);
+    return !first.equals(await picture(knot));
+  };
+  if (!(await turn("Turn"))) problems.push("3D: useFrame does not animate");
+  if (await turn("Stop")) problems.push("3D: a scene goes on drawing when nothing moves");
+  await page.close();
+}
+
 /** On a phone, with a finger: what opens comes from the bottom, follows the finger, and goes when it is let go far enough down. */
 async function touch(): Promise<void> {
   const context = await browser.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
@@ -242,6 +308,8 @@ async function touch(): Promise<void> {
 }
 
 const themes = Object.keys(THEMES) as ThemeName[];
+await scenes();
+for (const theme of themes) await scenesIn(theme, theme.startsWith("custom") ? 390 : 1200);
 await Promise.all([keyboard(), touch(), popups("light", 390), popups("dark", 1200), popups("custom-light", 1200), popups("custom-dark", 390)]);
 await Promise.all(themes.map((theme) => everything(theme, 390)));
 await Promise.all(themes.map((theme) => everything(theme, 1200)));

@@ -18,6 +18,7 @@ import type { createScopedShellCache } from "../cache.ts";
 import { promptOpenLink } from "../link-prompt.ts";
 import type { ShellAccess } from "./access.ts";
 import type { ApiConnections } from "./api-connections.ts";
+import { readSiteFile } from "./site-files.ts";
 
 /** Cap'n Web errors carry only a message: send the canonical envelope as JSON, as the server does. */
 async function guard<T>(fn: () => Promise<T>): Promise<T> {
@@ -225,6 +226,10 @@ export class SiteBridge extends RpcTarget implements SiteBridgeRpc {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  readFile(url: string): Promise<Uint8Array> {
+    return guard(() => readSiteFile(url, this.#deps.config.sandboxBase));
   }
 
   async open(rawUrl: string): Promise<void> {

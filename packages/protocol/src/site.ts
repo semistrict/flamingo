@@ -577,6 +577,8 @@ export interface SiteBridgeApi {
   disconnectApi(apiId: string): Promise<void>;
   /** Save bytes as a file (sandboxed sites cannot start downloads themselves). */
   download(bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
+  /** The bytes of one of the site's own files, or of an asset by its signed URL. `url` is absolute. */
+  readFile(url: string): Promise<Uint8Array>;
   /** Ask the shell to open an external http(s) URL in a new tab (with viewer confirmation for off-site URLs). */
   open(url: string): Promise<void>;
   /**

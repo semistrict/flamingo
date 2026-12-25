@@ -282,6 +282,11 @@ export interface FlamingoSite {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
   /** Save data as a file in the viewer's browser (sites cannot start downloads themselves). */
   download(data: Blob | Uint8Array | string, filename: string, mimeType?: string): Promise<void>;
+  /**
+   * The bytes of one of the site's own files (`import url from "./chair.glb"`), or of an asset by its URL.
+   * The page has no network of its own to load them with. Images, video and audio need none: use their URL.
+   */
+  readFile(url: string | URL): Promise<Uint8Array>;
   /** Ask the Flamingo shell to open an external http(s) URL in a new tab (confirms off-site links with the viewer). */
   open(url: string | URL): Promise<void>;
 }
@@ -506,6 +511,14 @@ class SiteHandle implements FlamingoSite {
     const type = mimeType ?? (data instanceof Blob && data.type ? data.type : typeof data === "string" ? "text/plain;charset=utf-8" : "application/octet-stream");
     try {
       await this.bridge.download(bytes, filename, type);
+    } catch (err) {
+      throw normalizeRpcError(err);
+    }
+  }
+
+  async readFile(url: string | URL): Promise<Uint8Array> {
+    try {
+      return await this.bridge.readFile(new URL(url, document.baseURI).href);
     } catch (err) {
       throw normalizeRpcError(err);
     }

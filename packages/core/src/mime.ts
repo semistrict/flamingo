@@ -38,6 +38,7 @@ const MIME_BY_EXT: Record<string, MimeInfo> = {
   ".mp3": { type: "audio/mpeg", text: false },
   ".mp4": { type: "video/mp4", text: false },
   ".webm": { type: "video/webm", text: false },
+  ".glb": { type: "model/gltf-binary", text: false },
   ".zip": { type: "application/zip", text: false },
 };
 

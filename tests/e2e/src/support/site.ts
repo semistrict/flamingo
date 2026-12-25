@@ -73,7 +73,7 @@ export function siteUrl(org: Pick<Org, "baseUrl" | "orgId">, siteId: string, rou
 export async function deploySiteFiles(
   org: Pick<Org, "baseUrl" | "orgId" | "token">,
   siteId: string,
-  files: Record<string, string>,
+  files: Record<string, string | Uint8Array>,
   { message = "Deploy E2E site files", branch = "main" }: { message?: string; branch?: string } = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "flamingo-e2e-site-"));
@@ -90,7 +90,7 @@ export async function deploySiteFiles(
     for (const [relPath, content] of Object.entries(files)) {
       const target = join(dir, relPath.replace(/^\/+/, ""));
       await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, content, "utf8");
+      await writeFile(target, content);
     }
     await git(["add", "-A"]);
     await git(["commit", "--allow-empty", "-m", message]);

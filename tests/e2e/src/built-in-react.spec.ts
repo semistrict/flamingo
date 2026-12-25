@@ -2,6 +2,7 @@ import type { Page, Response, WebSocketRoute } from "@playwright/test";
 import { finishFilling, startFilling } from "../../../apps/cloudflare/src/sites/preview-fill.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg, createSite, writeRecords } from "./support/flamingo.ts";
+import { triangleGlb } from "./support/glb.ts";
 import { deploySiteFiles, signInToSite, siteUrl } from "./support/site.ts";
 
 /**
@@ -183,6 +184,43 @@ export default function App() {
     await field.evaluate(finishFilling);
   }
   await expect(app.locator("p")).toHaveText("one two m");
+});
+
+test("an app shows a 3D model from a file of its own, and reads no other", async ({ page, flamingo }) => {
+  const org = await bootstrapOrg(flamingo.url, "Built-in React 3D");
+  const siteId = await createSite(org, "model");
+  await deploySiteFiles(org, siteId, {
+    ...PROJECT,
+    "site/triangle.glb": triangleGlb(),
+    "site/app.jsx": `import { useState } from "react";
+import { Button, useAction, useSite } from "flamingo/react";
+import { Model, Scene } from "flamingo/3d";
+import triangle from "./triangle.glb";
+
+export default function App() {
+  const { site } = useSite();
+  const [clicks, setClicks] = useState(0);
+  const other = useAction(() => site.readFile("/console"));
+  return (
+    <>
+      <Scene aria-label="A triangle"><Model src={triangle} onClick={() => setClicks((count) => count + 1)} /></Scene>
+      <output>{clicks}</output>
+      <Button onClick={other.run}>Read another</Button>
+    </>
+  );
+}
+`,
+  });
+  await signInToSite(page, org, siteId);
+  await page.goto(siteUrl(org, siteId));
+  const app = page.frameLocator("#flamingo-site");
+  // It is there once a click in the middle hits it.
+  await expect(async () => {
+    await app.locator("canvas").click();
+    await expect(app.locator("output")).not.toHaveText("0", { timeout: 500 });
+  }).toPass();
+  await app.getByRole("button", { name: "Read another" }).click();
+  await expect(app.locator(".fl-toast-error")).toContainText("site.readFile() cannot read");
 });
 
 test("a push that does not compile says where, and the site stays as it was", async ({ page, flamingo }) => {

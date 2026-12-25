@@ -15,12 +15,13 @@ use crate::position::{Position, Positions};
 /// Stylesheets a browser cannot read until something has turned them into CSS.
 const PREPROCESSED: [&str; 4] = ["less", "sass", "scss", "styl"];
 
-/// Files imported as their URL: the ones Vite treats so.
-const ASSETS: [&str; 34] = [
+/// Files imported as their URL: the ones Vite treats so, and models, which it is told of when a site is ejected.
+const ASSETS: [&str; 35] = [
     "apng", "avif", "bmp", "cur", "gif", "ico", "jfif", "jpeg", "jpg", "jxl", "pjp", "pjpeg", "png", "svg", "webp",
     "aac", "flac", "m4a", "mov", "mp3", "mp4", "ogg", "opus", "vtt", "wav", "webm",
     "eot", "otf", "ttf", "woff", "woff2",
     "pdf", "txt", "webmanifest",
+    "glb",
 ];
 
 #[derive(Clone, Copy, PartialEq)]

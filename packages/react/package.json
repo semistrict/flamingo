@@ -17,13 +17,16 @@
   "dependencies": {
     "@base-ui/react": "^1.10.0",
     "@flamingo/client": "workspace:*",
+    "@react-three/drei": "10.7.9",
+    "@react-three/fiber": "9.8.2",
     "@tanstack/charts": "1.6.1",
     "cmdk": "1.1.1",
     "highlight.js": "^11.13.0",
     "lucide-react": "1.96.0",
     "marked": "^18.4.4",
     "mermaid": "13.0.0",
-    "react-day-picker": "10.0.3"
+    "react-day-picker": "10.0.3",
+    "three": "0.188.0"
   },
   "peerDependencies": {
     "react": "^19.3.1",
@@ -37,6 +40,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@types/three": "0.188.0",
     "es-module-lexer": "^2.3.2",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",

@@ -10,7 +10,7 @@ import { isCompiled } from "./paths.ts";
 const STATIC_FILE_EXTENSIONS = new Set(
   (
     "js mjs cjs ts tsx jsx mdx css map json xml txt csv svg png jpg jpeg gif webp avif ico bmp " +
-    "woff woff2 ttf otf eot wasm pdf zip gz mp3 mp4 webm ogg wav"
+    "woff woff2 ttf otf eot wasm pdf zip gz mp3 mp4 webm ogg wav glb"
   ).split(" "),
 );
 
@@ -46,6 +46,7 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   mp4: "video/mp4",
   webm: "video/webm",
   mp3: "audio/mpeg",
+  glb: "model/gltf-binary",
 };
 
 /** The content type of an app's pages, which have no file. */

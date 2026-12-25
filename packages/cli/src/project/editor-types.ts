@@ -11,7 +11,7 @@ export const EDITOR_DIR = ".flamingo";
 /** Files a module imports as their URL (`ASSETS` in the compiler's `imports.rs`). */
 export const ASSET_EXTENSIONS = (
   "apng avif bmp cur gif ico jfif jpeg jpg jxl pjp pjpeg png svg webp " +
-  "aac flac m4a mov mp3 mp4 ogg opus vtt wav webm eot otf ttf woff woff2 pdf txt webmanifest"
+  "aac flac m4a mov mp3 mp4 ogg opus vtt wav webm eot otf ttf woff woff2 pdf txt webmanifest glb"
 ).split(" ");
 
 /** The packages a site can import, and the files that declare them. */
@@ -23,6 +23,7 @@ const PACKAGE_TYPES = {
   "flamingo/command": "flamingo-command.d.ts",
   "flamingo/combobox": "flamingo-combobox.d.ts",
   "flamingo/calendar": "flamingo-calendar.d.ts",
+  "flamingo/3d": "flamingo-3d.d.ts",
   "flamingo/mdx": "flamingo-mdx.d.ts",
   "flamingo/icons/*": "flamingo-icon.d.ts",
   react: "react/index.d.ts",

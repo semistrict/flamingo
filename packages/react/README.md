@@ -157,6 +157,37 @@ import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, C
 `DatePicker` takes and gives a text such as `2026-03-05`, or null, and is the device's own where there are fingers.
 `Calendar` has `Date` objects, one, several (`mode="multiple"`) or a range.
 
+## 3D
+
+```tsx
+import { Html, Model, Scene, useThemeColor } from "flamingo/3d";
+import chair from "./chair.glb";
+
+<Scene aria-label="Our chair, which can be turned">
+  <Model src={chair} />
+</Scene>
+
+<Scene aria-label="The building, floor by floor" shadows>
+  {floors.map((floor, level) => (
+    <mesh key={floor.id} position={[0, level * 0.7, 0]} onClick={() => setChosen(floor)}>
+      <boxGeometry args={[2, 0.6, 1.6]} />
+      <meshStandardMaterial color={color} />
+      {floor === chosen ? <Html center><Badge>{floor.name}</Badge></Html> : null}
+    </mesh>
+  ))}
+</Scene>
+```
+
+A `Scene` comes with light, a camera that has everything in view, and can be turned; `lights`, `fit` and `orbit` switch
+those off. The page still scrolls over it: with the wheel, coming closer needs ⌘ or Ctrl. It is drawn when something changes, or all
+the time while something in it uses `useFrame((state, seconds) => …)`. `Html` is a piece of the page at a place in the
+scene, and `useThemeColor("--chart-1")` a color of the theme for a material.
+
+`Model` shows `.glb` files: one of the site, an asset (`src={product.data.model}`), or what someone chose in a file field. For what else there
+is, elements are those of [React Three Fiber](https://r3f.docs.pmnd.rs), `THREE` is [three.js](https://threejs.org), and
+`Center`, `ContactShadows`, `Edges`, `Grid`, `Line` and `RoundedBox` are as in [Drei](https://drei.docs.pmnd.rs). three.js is
+large, some 285 KB compressed, and only in pages that import this.
+
 ## Documents in MDX
 
 `app.mdx` instead of `app.jsx` makes the site a document: Markdown with components in it.

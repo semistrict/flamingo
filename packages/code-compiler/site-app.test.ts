@@ -124,7 +124,7 @@ const Report = () => import("./report"); const Undo = () => import("flamingo/ico
 });
 
 describe("imports an app cannot have", () => {
-  const NPM = "Built in are 'react', 'react-dom', 'flamingo/react', 'flamingo/charts', 'flamingo/table', 'flamingo/csv', 'flamingo/command', 'flamingo/combobox', 'flamingo/calendar', 'flamingo/mdx' and 'flamingo/icons/<name>'. Run 'npx @semistrict/flamingo eject' to use npm packages.";
+  const NPM = "Built in are 'react', 'react-dom', 'flamingo/react', 'flamingo/charts', 'flamingo/table', 'flamingo/csv', 'flamingo/command', 'flamingo/combobox', 'flamingo/calendar', 'flamingo/3d', 'flamingo/mdx' and 'flamingo/icons/<name>'. Run 'npx @semistrict/flamingo eject' to use npm packages.";
   it.each([
     ["left-pad", `This site cannot import 'left-pad'. ${NPM}`],
     ["bootstrap/dist/bootstrap.css", `This site cannot import 'bootstrap/dist/bootstrap.css'. ${NPM}`],
