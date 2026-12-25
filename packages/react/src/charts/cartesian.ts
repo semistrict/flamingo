@@ -41,9 +41,12 @@ export function cartesianDefinition<T>(input: CartesianInput<T>): ChartDefinitio
 
   const marks = marksOf(input, horizontal);
   const scale = placeScale(input);
+  // With room for all of its times, the axis has those. The scale's own are between them too: the hours of a day, each written as that day.
+  const times = type !== "bar" && points.xKind === "time" ? timesOf(points.all) : [];
   const draw = (width: number) => {
     // Times are at days and months, of which a small space may otherwise have but one.
-    const ticks = { format: writeName, size: 0, padding: 8, count: Math.max(4, Math.round(width / 90)) };
+    const count = Math.max(4, Math.round(width / 90));
+    const ticks = { format: writeName, size: 0, padding: 8, ...(times.length > 0 && times.length <= count ? { values: times } : { count }) };
     const places = { scale, axis: { line: false, tickLabels: LABELS, ticks } };
     return { marks, scales: horizontal ? { x: values, y: places } : { x: places, y: values }, color: { domain: points.series, range: colors } };
   };
@@ -121,6 +124,11 @@ export function placeFormats<T>({ all, xKind }: Points<T>, language: string | un
   const [axis, full] = [axisTimeFormat(times, language), fullTimeFormat(times, language)];
   const time = (place: Point<T>["x"]) => new Date(place);
   return { axis: (place) => axis(time(place)), full: (place) => full(time(place)) };
+}
+
+/** Every time there is a point at, in order. */
+function timesOf<T>(all: readonly Point<T>[]): Date[] {
+  return [...new Set(all.map((point) => placeKey(point) as number))].sort((a, b) => a - b).map((time) => new Date(time));
 }
 
 function totalsOf<T>(all: readonly Point<T>[]): Map<string | number, number> {

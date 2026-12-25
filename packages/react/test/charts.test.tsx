@@ -34,6 +34,13 @@ describe("the points of a chart", () => {
   });
 });
 
+it("a time axis with few days on it names each one once", () => {
+  const days = ["2026-03-01", "2026-03-02", "2026-03-03"].map((day, n) => ({ day, n }));
+  const { container } = render(<Chart type="line" data={days} x="day" y="n" aria-label="Days" />);
+  const labels = [...container.querySelectorAll("svg text")].map((label) => label.textContent).filter((label) => label?.startsWith("Mar"));
+  expect(labels).toEqual(["Mar 1", "Mar 2", "Mar 3"]);
+});
+
 describe("times", () => {
   it("are what the viewer's clock shows", () => {
     const noon = new Date(2026, 0, 5, 12, 30);
