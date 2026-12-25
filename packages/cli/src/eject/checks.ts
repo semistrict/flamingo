@@ -16,7 +16,7 @@ export interface EjectableProject {
   manifest: SiteProjectManifest;
   /** The site directory from the project's, with forward slashes. */
   siteDir: string;
-  /** `app.jsx` or `app.tsx`. */
+  /** `app.jsx`, `app.tsx` or `app.mdx`. */
   entry: string;
 }
 
@@ -61,7 +61,7 @@ async function requireAppEntry(absoluteDir: string, siteDir: string): Promise<st
   const files = new Set(await readdir(absoluteDir).catch(() => []));
   const entry = findSiteAppEntry(files);
   if (!entry) {
-    throw new FlamingoError("NOT_FOUND", `This site has no app to eject: there is no ${siteDir}/app.jsx or ${siteDir}/app.tsx.`, {
+    throw new FlamingoError("NOT_FOUND", `This site has no app to eject: there is no ${siteDir}/app.jsx, app.tsx or app.mdx.`, {
       hint: "Eject is for sites written in built-in React. Pages of plain HTML need no build.",
     });
   }

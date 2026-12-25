@@ -1,3 +1,4 @@
+import { isDocument } from "@flamingo/core";
 import type { SiteAppDescriptor } from "@flamingo/protocol";
 import type { ReactRuntime } from "../react-runtime.ts";
 import { escapeHtml, jsonForScript } from "./shared.ts";
@@ -50,8 +51,6 @@ const START = {
   app: "mount(App);",
   document: 'import { documentPage } from "flamingo/mdx";\nmount(documentPage(App));',
 };
-
-const isDocument = (entry: string) => entry.endsWith(".mdx");
 
 /**
  * The file at `path` as a URL's path, written exactly as a browser writes the URL of a module that

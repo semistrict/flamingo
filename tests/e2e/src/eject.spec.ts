@@ -20,10 +20,13 @@ import { REPO_DIR } from "./support/worker-process.ts";
 
 const run = promisify(execFile);
 
-/** Uses what a site can have: a file imported, one named by address, a stylesheet, a module for later. */
+/** Uses what a site can have: a file imported, one named by address, a stylesheet, a module for later, a document, a chart and an icon. */
 const APP = `import { lazy, Suspense } from "react";
 import { Card, Page, useLive, useLocation } from "flamingo/react";
+import { Sparkline } from "flamingo/charts";
+import Rocket from "flamingo/icons/rocket";
 import logo from "./images/logo.svg";
+import Notes from "./notes.mdx";
 import { unit } from "./items";
 import "./app.css";
 
@@ -39,6 +42,9 @@ export default function App() {
         <img alt="Logo" src={logo} />
         <p id="route">{path}</p>
         <p id="items">{loading ? "…" : records.length + " " + unit}</p>
+        <Rocket aria-label="Rocket" />
+        <Sparkline values={[1, 3, 2]} aria-label="Items by day" />
+        <Notes />
         <Suspense>
           <Later />
         </Suspense>
@@ -54,6 +60,7 @@ const SITE = {
   // Beside the route /items, whose page must not be taken for it.
   "site/items.jsx": `export const unit = "items";\n`,
   "site/later.jsx": `export default () => <p id="later">Loaded later</p>;\n`,
+  "site/notes.mdx": `---\ntitle: Notes\n---\n\nimport { unit } from "./items";\n\n## What is new\n\n| Version | Of |\n| --- | --- |\n| Two | {unit} |\n`,
   "site/app.css": `#route { color: rgb(1, 2, 3); background: url("./images/logo.svg") }\n`,
   "site/images/logo.svg": LOGO,
   "site/report.html": `<!doctype html><title>Report</title><h1>Report</h1><script type="module" src="./report.js"></script>`,
@@ -133,6 +140,10 @@ async function expectApp(page: Page, url: string, version: string): Promise<void
   await expect(app.locator("#items")).toHaveText("0 items");
   await expect(app.locator("#later")).toHaveText("Loaded later");
   await expect(app.getByRole("img", { name: "Logo" })).toHaveJSProperty("naturalWidth", 20);
+  await expect(app.getByRole("img", { name: "Rocket" })).toBeVisible();
+  await expect(app.getByRole("img", { name: "Items by day" })).toBeVisible();
+  await expect(app.getByRole("heading", { name: "What is new" })).toHaveId("what-is-new");
+  await expect(app.getByRole("row", { name: "Two items" })).toBeVisible();
   await expect(page).toHaveTitle(/Our items/);
 }
 

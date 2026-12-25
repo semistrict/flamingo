@@ -1,3 +1,4 @@
+import { isDocument } from "@flamingo/core";
 import { REACT_VERSIONS } from "@flamingo/react/versions";
 import pkg from "../../package.json" with { type: "json" };
 
@@ -5,6 +6,8 @@ import pkg from "../../package.json" with { type: "json" };
 
 /** The versions Flamingo itself is built and tested with (`files.test.ts` compares them). */
 export const TOOL_VERSIONS = { "@vitejs/plugin-react": "^6.3.1", vite: "^8.4.1" };
+/** What compiles documents in MDX as Flamingo does, for projects that have one. */
+export const MDX_VERSIONS = { "@mdx-js/rollup": "^3.1.1", "remark-frontmatter": "^5.0.0", "remark-gfm": "^4.0.1" };
 export const TYPE_VERSIONS = { "@types/react": "^19.3.3", "@types/react-dom": "^19.3.0" };
 
 const DEV_PORT = 5173;
@@ -16,21 +19,21 @@ export const DEV_SETTINGS = {
 /** Without its list of files, of which `flamingo/react` alone makes almost 200 (its diagrams, loaded when used). */
 export const BUILD_COMMAND = "vite build --logLevel warn";
 
-export function packageJson({ isTypeScript }: { isTypeScript: boolean }): string {
+export function packageJson({ isTypeScript, hasDocuments }: { isTypeScript: boolean; hasDocuments: boolean }): string {
   const manifest = {
     private: true,
     type: "module",
     dependencies: { flamingo: `npm:@semistrict/flamingo-react@${pkg.version}`, ...REACT_VERSIONS },
-    devDependencies: { ...(isTypeScript ? TYPE_VERSIONS : {}), ...TOOL_VERSIONS },
+    devDependencies: { ...(isTypeScript ? TYPE_VERSIONS : {}), ...(hasDocuments ? MDX_VERSIONS : {}), ...TOOL_VERSIONS },
   };
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
 /** `siteDir` and `outDir` are paths from the project's directory. */
-export function viteConfig({ siteDir, outDir }: { siteDir: string; outDir: string }): string {
+export function viteConfig({ siteDir, outDir, hasDocuments }: { siteDir: string; outDir: string; hasDocuments: boolean }): string {
   return `import { cp } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import react from "@vitejs/plugin-react";
+${hasDocuments ? MDX_IMPORTS : ""}import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 const site = ${JSON.stringify(siteDir)};
@@ -42,12 +45,12 @@ export default defineConfig({
   base: "./",
   // flamingo/react and React are most of the first file, which is a little over Vite's limit of 500 kB.
   build: { outDir: resolve(out), emptyOutDir: true, chunkSizeWarningLimit: 1000 },
-  plugins: [react(), otherFiles()],
+  plugins: [${hasDocuments ? "documents(), " : ""}react(), otherFiles()],
 });
 
-/** Images, pages of plain HTML and all else that is not compiled keeps its address in the site. */
+${hasDocuments ? MDX_PLUGIN : ""}/** Images, pages of plain HTML and all else that is not compiled keeps its address in the site. */
 function otherFiles() {
-  const compiled = /\\.(jsx|tsx?)$/;
+  const compiled = /\\.(jsx|tsx?|mdx)$/;
   const page = join(site, "index.html");
   const isFlamingos = (id) => id.startsWith("/__flamingo/");
   return {
@@ -61,6 +64,18 @@ function otherFiles() {
 }
 `;
 }
+
+const MDX_IMPORTS = `import mdx from "@mdx-js/rollup";
+import remarkFrontmatter from "remark-frontmatter";
+import remarkGfm from "remark-gfm";
+`;
+
+const MDX_PLUGIN = `/** Documents in MDX, which look as flamingo/mdx has it. */
+function documents() {
+  return { enforce: "pre", ...mdx({ providerImportSource: "flamingo/mdx", remarkPlugins: [remarkFrontmatter, remarkGfm] }) };
+}
+
+`;
 
 /** `entryModule` is a file beside the page. */
 export function indexHtml({ title, entryModule }: { title: string; entryModule: string }): string {
@@ -81,10 +96,11 @@ export function indexHtml({ title, entryModule }: { title: string; entryModule: 
 }
 
 export function entryModule(entry: string): string {
-  return `import { mount } from "flamingo/react";
+  const document = isDocument(entry);
+  return `${document ? 'import { documentPage } from "flamingo/mdx";\n' : ""}import { mount } from "flamingo/react";
 import App from "./${entry}";
 
-mount(App);
+mount(${document ? "documentPage(App)" : "App"});
 `;
 }
 

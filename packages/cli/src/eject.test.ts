@@ -8,7 +8,7 @@ import cloudflare from "../../../apps/cloudflare/package.json" with { type: "jso
 import react from "../../react/package.json" with { type: "json" };
 import cli from "../package.json" with { type: "json" };
 import { runCli } from "./cli.ts";
-import { TOOL_VERSIONS, TYPE_VERSIONS } from "./eject/files.ts";
+import { MDX_VERSIONS, TOOL_VERSIONS, TYPE_VERSIONS } from "./eject/files.ts";
 
 let project: string;
 
@@ -137,12 +137,20 @@ describe("flamingo eject", () => {
     expect(existsSync(join(project, ".flamingo"))).toBe(false);
   });
 
+  it("compiles documents in MDX as Flamingo does, when there are any", async () => {
+    commit({ "flamingo.jsonc": "{}", "site/app.mdx": "# Hello\n" });
+    expect((await eject()).code).toBe(0);
+    expect(read("site/main.jsx")).toContain("mount(documentPage(App));");
+    expect(read("vite.config.js")).toContain("plugins: [documents(), react(), otherFiles()]");
+    expect(JSON.parse(read("package.json"))).toMatchObject({ devDependencies: MDX_VERSIONS });
+  });
+
   it.each<[why: string, files: Record<string, string>, message: string, hint: string]>([
     ["there is no project", { "flamingo.jsonc": "" }, "There is no flamingo.jsonc", "eject <dir>"],
     ["it has a build", { "flamingo.jsonc": `{ "site": { "dir": "out", "build": "make" } }` }, "'site.build' in flamingo.jsonc is 'make'", "nothing to eject from"],
     ["it has a package.json", { "package.json": "{}" }, "already has a package.json", "delete it"],
     ["it has a Vite config", { "vite.config.ts": "" }, "already has a vite.config.ts", "Delete it"],
-    ["there is no app", { "site/app.jsx": "", "site/index.html": "<p>" }, "there is no site/app.jsx or site/app.tsx", "plain HTML"],
+    ["there is no app", { "site/app.jsx": "", "site/index.html": "<p>" }, "there is no site/app.jsx, app.tsx or app.mdx", "plain HTML"],
     ["a page takes the app's place", { "site/index.html": "<p>" }, "has both site/index.html and site/app.jsx", "commit it"],
     ["the site is the whole project", { "flamingo.jsonc": `{ "site": { "dir": "." } }`, "app.jsx": APP["site/app.jsx"] }, "a directory of its own", "site/"],
     ["site.ignore would leave out the build", { "flamingo.jsonc": `{ "site": { "ignore": ["assets"] } }` }, "such as assets/index.js", "more exactly"],
