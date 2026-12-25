@@ -15,3 +15,4 @@ test-results/
 .cloudflare/
 packages/emulator/generated/
 tests/evals/results/
+tests/e2e/build.log
