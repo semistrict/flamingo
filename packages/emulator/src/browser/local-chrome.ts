@@ -73,26 +73,28 @@ async function startChrome(executable: string): Promise<RunningChrome> {
   };
 
   let stderr = "";
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
     const devtoolsUrl = await new Promise<string>((resolve, reject) => {
-      const deadline = setTimeout(
+      deadline = setTimeout(
         () => reject(chromeError(executable, `no DevTools port within ${START_DEADLINE_MS / 1000}s.`, stderr)),
         START_DEADLINE_MS,
       );
       child.once("error", (err) => reject(chromeError(executable, err.message, stderr)));
-      child.once("exit", (code, signal) => reject(chromeError(executable, `it exited (${signal ?? code}).`, stderr)));
+      // Not `exit`, which can come before the last of what it printed.
+      child.once("close", (code, signal) => reject(chromeError(executable, `it exited (${signal ?? code}).`, stderr)));
       child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
         stderr = (stderr + chunk).slice(-2 * KEPT_STDERR_CHARS);
         const url = /DevTools listening on (ws:\/\/\S+)/.exec(stderr)?.[1];
-        if (!url) return;
-        clearTimeout(deadline);
-        resolve(url);
+        if (url) resolve(url);
       });
     });
     return { devtoolsUrl, isRunning: () => !hasExited(child), stop };
   } catch (err) {
     await stop();
     throw err;
+  } finally {
+    clearTimeout(deadline);
   }
 }
 
