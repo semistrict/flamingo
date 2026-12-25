@@ -2,6 +2,9 @@ import type { LiveQueryServerFrame, PresenceServerFrame } from "@flamingo/protoc
 
 export type PresenceUpdate = "connecting" | "offline" | Extract<LiveQueryServerFrame, { op: "presence" }>;
 
+/** The server allows two reports of the page a second, and an error on the socket fails the page's live queries. */
+const PAGE_REPORT_INTERVAL_MS = 1000;
+
 /**
  * One shell's cookie-authenticated socket. HttpTransport owns query registration,
  * replay cursors and reconnects. Its last unsubscribe releases its listeners while
@@ -18,6 +21,10 @@ export class ShellRealtime {
   #idle?: ReturnType<typeof setTimeout>;
   #backoff = 1000;
   #hidden = false;
+  /** The page the server knows this viewer to be on. */
+  #reportedPage: string | null = null;
+  #pageReport?: ReturnType<typeof setTimeout>;
+  #nextPageReportAt = 0;
 
   constructor(private readonly url: string, private readonly presence: boolean) {
     this.#connect();
@@ -50,10 +57,18 @@ export class ShellRealtime {
     }
   }
 
+  /** Report the page this viewer is on now. After a quick run through several, only the last is reported. */
   pageChanged(): void {
-    if (this.presence && this.#socket?.readyState === WebSocket.OPEN) {
-      this.#socket.send(JSON.stringify({ op: "presence", page: location.pathname }));
-    }
+    if (!this.presence) return;
+    clearTimeout(this.#pageReport);
+    this.#pageReport = setTimeout(() => this.#reportPage(), Math.max(0, this.#nextPageReportAt - Date.now()));
+  }
+
+  #reportPage(): void {
+    const page = location.pathname;
+    if (page === this.#reportedPage || !this.sendFrame({ op: "presence", page })) return;
+    this.#reportedPage = page;
+    this.#nextPageReportAt = Date.now() + PAGE_REPORT_INTERVAL_MS;
   }
 
   hide(): void {
@@ -61,6 +76,7 @@ export class ShellRealtime {
     clearTimeout(this.#idle);
     clearTimeout(this.#retry);
     clearInterval(this.#ping);
+    clearTimeout(this.#pageReport);
     this.#socket?.close(1000, "pagehide");
     this.#socket = null;
   }
@@ -81,7 +97,8 @@ export class ShellRealtime {
     socket.addEventListener("open", () => {
       if (socket !== this.#socket) return;
       this.#backoff = 1000;
-      this.pageChanged();
+      this.#reportedPage = null;
+      this.#reportPage();
       this.onSocketOpen?.();
       this.#ping = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "ping" }));
