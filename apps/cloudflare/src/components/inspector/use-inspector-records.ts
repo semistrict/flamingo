@@ -19,7 +19,6 @@ export interface UseInspectorRecordsOptions {
   initialRecords: InspectorRecordsPage;
   initialRecordsError: string | null;
   activeTab: InspectorTab;
-  isExplicitTabRoute: boolean;
   urlCollection?: string;
 }
 
@@ -34,7 +33,6 @@ export function useInspectorRecords({
   initialRecords,
   initialRecordsError,
   activeTab,
-  isExplicitTabRoute,
   urlCollection,
 }: UseInspectorRecordsOptions) {
   const navigate = useNavigate();
@@ -271,21 +269,12 @@ export function useInspectorRecords({
 
   async function selectCollection(colPath: string, preferPath?: string, initialSearch?: string) {
     if (urlCollection !== colPath) {
-      if (isExplicitTabRoute || activeTab !== "records") {
-        void navigate({
-          to: "/console/sites/$siteId/$tab",
-          params: { siteId: databaseId, tab: activeTab },
-          search: { collection: colPath },
-          replace: false,
-        });
-      } else {
-        void navigate({
-          to: "/console/sites/$siteId",
-          params: { siteId: databaseId },
-          search: { collection: colPath },
-          replace: false,
-        });
-      }
+      void navigate({
+        to: "/console/sites/$siteId/$tab",
+        params: { siteId: databaseId, tab: activeTab },
+        search: { collection: colPath },
+        replace: false,
+      });
     }
     await loadCollection(colPath, preferPath, initialSearch);
   }

@@ -43,8 +43,8 @@ export function CommandPalette({
   const effectiveDatabases = databases ?? fetchedDatabases ?? [];
 
   const routeContext = useMemo(
-    () => resolveRouteContext(location.pathname, currentDatabaseId),
-    [currentDatabaseId, location.pathname],
+    () => resolveRouteContext({ pathname: location.pathname, searchStr: location.searchStr }, currentDatabaseId),
+    [currentDatabaseId, location.pathname, location.searchStr],
   );
 
   useEffect(() => {

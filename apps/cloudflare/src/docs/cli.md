@@ -292,7 +292,7 @@ Every site hosts its sandboxed live app at `/sites/<orgId>/<siteId>/` (and `/s/<
 ```sh
 # Open the live site or Console Inspector in your default browser
 npx @semistrict/flamingo open
-npx @semistrict/flamingo open --console [--tab rules|records|git|logs]
+npx @semistrict/flamingo open --console [--tab source|records|rules|logs]
 
 # Visually preview a deployed site route (dark mode default; supports desktop/mobile/tablet & light mode)
 npx @semistrict/flamingo site preview --route / --out preview.png

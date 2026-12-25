@@ -12,10 +12,10 @@ test("the Source tab shows a site's files, commits, diffs and branches, and foll
   const { consoleUrl, push } = await createSiteInConsole(page, flamingo.url, "Recipes");
   const sourceUrl = `${consoleUrl}/source`;
 
+  // A site opens on its first tab, Source.
   await page.goto(consoleUrl);
   await expect(page.getByRole("tab").first()).toHaveText("Source");
-  await page.getByRole("tab", { name: "Source" }).click();
-  await expect(page).toHaveURL(new RegExp(`${sourceUrl}(\\?|$)`));
+  await expect(page.getByRole("tab", { name: "Source" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("Nothing has been pushed yet")).toBeVisible();
 
   // The first push shows up in the open page.
@@ -61,6 +61,17 @@ test("the Source tab shows a site's files, commits, diffs and branches, and foll
   await expect(files(page)).toHaveText([/^site/, /^README\.md/, /^draft\.txt/]);
   await view(page, "Commits").click();
   await expect(commits(page)).toHaveText([/^Think about cake/, /^Bread, not soup/, /^Add soup/]);
+});
+
+test("a site's address that names a collection opens the Database tab", async ({ page, flamingo }) => {
+  const { consoleUrl } = await createSiteInConsole(page, flamingo.url, "Recipes");
+
+  await page.goto(`${consoleUrl}?collection=soups`);
+  await expect(page.getByRole("tab", { name: "Database" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Source" }).click();
+  await expect(page.getByText("Nothing has been pushed yet")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("tab", { name: "Database" })).toHaveAttribute("aria-selected", "true");
 });
 
 test("addresses that name nothing in the repository say so", async ({ page, flamingo }) => {

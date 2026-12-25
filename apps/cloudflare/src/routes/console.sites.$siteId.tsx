@@ -5,7 +5,7 @@ import { useSessionRefresh } from "@/lib/use-session-refresh.ts";
 import { DatabaseInspector } from "@/components/database-inspector";
 import {
   buildLoginReturnUrl,
-  isInspectorRouteTab,
+  resolveInspectorTab,
   validateInspectorSearch,
 } from "@/components/console-ux-helpers.ts";
 import { GIT_ROOT, parseGitLocation } from "@/components/inspector/git/git-location.ts";
@@ -45,7 +45,6 @@ function SiteInspectorLayoutRoute() {
   useSessionRefresh(data.signIn.configured && data.authenticated);
   // Only the Source tab has pages of its own, under `source/$`.
   const childTab = childParams._splat === undefined ? childParams.tab : "source";
-  const tabFromPath = isInspectorRouteTab(childTab) ? childTab : undefined;
 
   if (!data.authenticated) {
     const loginHref = buildLoginReturnUrl(location.pathname, location.searchStr, {
@@ -108,8 +107,7 @@ function SiteInspectorLayoutRoute() {
         initialCollection={data.selectedCollection}
         initialRecords={data.records}
         initialRecordsError={data.recordsError}
-        activeTab={tabFromPath ?? "records"}
-        isExplicitTabRoute={tabFromPath !== undefined}
+        activeTab={resolveInspectorTab(childTab, search)}
         collection={search.collection}
         gitLocation={parseGitLocation(childParams._splat ?? "") ?? GIT_ROOT}
         gitRevision={search.ref}

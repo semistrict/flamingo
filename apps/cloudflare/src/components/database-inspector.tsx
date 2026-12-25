@@ -61,8 +61,7 @@ interface DatabaseInspectorProps {
   initialCollection: string | null;
   initialRecords: InspectorRecordsPage;
   initialRecordsError: string | null;
-  activeTab?: InspectorTab;
-  isExplicitTabRoute?: boolean;
+  activeTab: InspectorTab;
   collection?: string;
   gitLocation: GitLocation;
   gitRevision?: string;
@@ -74,8 +73,7 @@ export function DatabaseInspector({
   initialCollection,
   initialRecords,
   initialRecordsError,
-  activeTab: requestedTab = "records",
-  isExplicitTabRoute = false,
+  activeTab: requestedTab,
   collection,
   gitLocation,
   gitRevision,
@@ -141,7 +139,6 @@ export function DatabaseInspector({
     initialRecords,
     initialRecordsError,
     activeTab,
-    isExplicitTabRoute,
     urlCollection: collection,
   });
 

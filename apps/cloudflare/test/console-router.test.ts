@@ -7,6 +7,7 @@ import {
   WORKSPACE_VIEW_PATHS,
   isCanonicalSettingsSection,
   isInspectorRouteTab,
+  resolveInspectorTab,
   resolveSettingsSection,
   resolveWorkspaceViewFromPath,
   sectionNeedsServerData,
@@ -172,12 +173,24 @@ describe("Source tab locations", () => {
     expect(labels("a".repeat(40))[0]).toBe("commit aaaaaaa");
   });
 
-  it("keeps the site and tab of deeper Git pages in the command palette", () => {
-    expect(resolveRouteContext("/console/sites/site_1/source/files/site/a.html")).toEqual({
+  it("opens a site on Source, and on Database when the address names a collection", () => {
+    expect(resolveInspectorTab(undefined, {})).toBe("source");
+    expect(resolveInspectorTab(undefined, { collection: "tasks" })).toBe("records");
+    expect(resolveInspectorTab("rules", { collection: "tasks" })).toBe("rules");
+    expect(resolveInspectorTab("source", { collection: "tasks" })).toBe("source");
+  });
+
+  it("gives the command palette the site and tab the page shows", () => {
+    const contextOf = (pathname: string, searchStr = "") => resolveRouteContext({ pathname, searchStr });
+    expect(contextOf("/console/sites/site_1/source/files/site/a.html")).toEqual({
       databaseId: "site_1",
       activeTab: "source",
     });
-    expect(resolveRouteContext("/console/sites/site_1")).toEqual({ databaseId: "site_1", activeTab: "records" });
+    expect(contextOf("/console/sites/site_1")).toEqual({ databaseId: "site_1", activeTab: "source" });
+    expect(contextOf("/console/sites/site_1", "?collection=tasks")).toEqual({
+      databaseId: "site_1",
+      activeTab: "records",
+    });
   });
 });
 

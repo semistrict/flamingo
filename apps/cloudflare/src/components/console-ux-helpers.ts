@@ -346,6 +346,18 @@ export function isInspectorRouteTab(value: string | undefined | null): value is 
   return Boolean(value && INSPECTOR_TAB_SET.has(value));
 }
 
+/**
+ * The tab a site's Console address opens. One that names no tab opens Source, unless it names a
+ * collection (as inbox events and shared queries do), which is the Database tab's to show.
+ */
+export function resolveInspectorTab(
+  pathTab: string | undefined,
+  search: Pick<InspectorSearch, "collection">,
+): InspectorTab {
+  if (isInspectorRouteTab(pathTab)) return pathTab;
+  return search.collection ? "records" : "source";
+}
+
 export function validateInspectorSearch(search: Record<string, unknown>): InspectorSearch {
   const out: InspectorSearch = {};
   for (const key of ["collection", "ref"] as const) {

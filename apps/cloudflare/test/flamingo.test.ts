@@ -2897,7 +2897,7 @@ match /approvals/{approvalId} {
       expect(settingsHtml).toContain("Mint Token");
 
       // 7d-2. Database Inspector SSR route renders database metadata & owner tabs for signed-in owner
-      const inspectorRes = await SELF.fetch(`${appOrigin}/console/sites/${createdDb.id}`, {
+      const inspectorRes = await SELF.fetch(`${appOrigin}/console/sites/${createdDb.id}/records`, {
         headers: { Cookie: sessionCookie },
       });
       expect(inspectorRes.status).toBe(200);

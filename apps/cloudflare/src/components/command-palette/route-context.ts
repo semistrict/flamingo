@@ -1,8 +1,9 @@
+import { resolveInspectorTab, validateInspectorSearch } from "../console-ux-helpers.ts";
 import type { PaletteRouteContext } from "./types.ts";
 
 /** The site and Inspector tab a Console address is in, however deep in the tab. */
 export function resolveRouteContext(
-  pathname: string,
+  { pathname, searchStr }: { pathname: string; searchStr: string },
   currentDatabaseId?: string,
 ): PaletteRouteContext {
   const match = /^\/console\/sites\/([^/]+)(?:\/([^/]+)(?:\/.*)?)?\/?$/.exec(pathname);
@@ -15,7 +16,8 @@ export function resolveRouteContext(
     }
   }
   const databaseId = currentDatabaseId ?? routeDbId;
+  const search = validateInspectorSearch(Object.fromEntries(new URLSearchParams(searchStr)));
   const activeTab =
-    routeDbId && databaseId === routeDbId ? (match?.[2] || "records") : undefined;
+    routeDbId && databaseId === routeDbId ? resolveInspectorTab(match?.[2], search) : undefined;
   return { databaseId, activeTab };
 }

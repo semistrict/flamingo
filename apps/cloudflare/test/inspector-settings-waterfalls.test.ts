@@ -162,7 +162,7 @@ describe("Wave 34A — Inspector single-RTT DatabaseDO load & guest enforcement"
       });
 
       // End-to-end SSR HTTP route renders the expected first collection and record
-      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/sites/${created.id}`, {
+      const ssrRes = await SELF.fetch(`${APP_ORIGIN}/console/sites/${created.id}/records`, {
         headers: { Cookie: cookie },
       });
       expect(ssrRes.status).toBe(200);
