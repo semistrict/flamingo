@@ -1,14 +1,9 @@
-import { execFile } from "node:child_process";
-import { cp, mkdtemp, readdir, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
-import { expect, type FrameLocator, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 import { runCli } from "./support/cli.ts";
 import { test } from "./support/fixtures.ts";
-import { bootstrapOrg, type Org } from "./support/flamingo.ts";
-import { signInToSite, siteUrl } from "./support/site.ts";
+import { bootstrapOrg } from "./support/flamingo.ts";
+import { installTemplate, openSite, REPO } from "./support/template.ts";
 
 /**
  * The templates as users get them: deployed with the real CLI (`flamingo deploy --create` +
@@ -16,83 +11,6 @@ import { signInToSite, siteUrl } from "./support/site.ts";
  * exercise stored bindings and the charts exercise CSV import, subscriptions and the outside API
  * bridge.
  */
-
-const execFileAsync = promisify(execFile);
-const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-
-/** Every file under `dir` with its size and modification time: what the CLI must leave alone. */
-async function snapshot(dir: string): Promise<string[]> {
-  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
-  const files = await Promise.all(
-    entries
-      .filter((e) => e.isFile())
-      .map(async (e) => {
-        const path = join(e.parentPath, e.name);
-        const s = await stat(path);
-        return `${path} ${s.size} ${s.mtimeMs}`;
-      }),
-  );
-  return files.sort();
-}
-
-/** A new site with `template` (a directory under templates/) deployed via Git by the CLI, seed included. */
-async function installTemplate(org: Org, template: string, seed = true): Promise<string> {
-  const dir = join(REPO, "templates", template);
-  const before = await snapshot(dir);
-  // A temp home and standalone Git copy so nothing of whoever runs the tests or the monorepo applies.
-  const workRoot = await mkdtemp(join(tmpdir(), "flamingo-e2e-cli-"));
-  const home = join(workRoot, "home");
-  const projectDir = join(workRoot, template);
-  const cliEnv = {
-    ...process.env,
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    FLAMINGO_URL: org.baseUrl,
-    FLAMINGO_TOKEN: org.token,
-    FLAMINGO_ORG_ID: org.orgId,
-  };
-  let siteId = "";
-  try {
-    await cp(dir, projectDir, { recursive: true });
-    const git = (args: string[]) => execFileAsync("git", args, { cwd: projectDir });
-    await git(["init", "-b", "main"]);
-    await git(["config", "user.name", "E2E"]);
-    await git(["config", "user.email", "e2e@flamingo.test"]);
-    await git(["add", "-A"]);
-    await git(["commit", "-m", `Initial ${template} commit`]);
-
-    const deployOut = await runCli(["deploy", projectDir, "--create", "--name", template], cliEnv);
-    const deployed = JSON.parse(deployOut) as { deployed: boolean; siteId: string };
-    expect(deployed).toMatchObject({ deployed: true });
-    expect(deployed.siteId.startsWith("site_")).toBe(true);
-    siteId = deployed.siteId;
-
-    if (seed) {
-      const seedOut = await runCli(["seed", projectDir, "--site", siteId], cliEnv);
-      expect(JSON.parse(seedOut)).toMatchObject({ siteId });
-    }
-  } finally {
-    await rm(workRoot, { recursive: true, force: true });
-  }
-  // Deploying from a copy never writes into templates/.
-  expect(await snapshot(dir)).toEqual(before);
-  return siteId;
-}
-
-/**
- * Open the template's site as the organization's admin, viewing as a member (Security Rules apply),
- * and collect what the page and its shell log as errors (none are expected).
- */
-async function openSite(page: Page, org: Org, siteId: string): Promise<{ site: FrameLocator; errors: string[] }> {
-  const errors: string[] = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") errors.push(message.text());
-  });
-  page.on("pageerror", (error) => errors.push(error.message));
-  await signInToSite(page, org, siteId, 5 * 60_000);
-  await page.goto(siteUrl(org, siteId, "/?viewAs=member"));
-  return { site: page.frameLocator("#flamingo-site"), errors };
-}
 
 test("templates/polls: deployed by the CLI, its page opens, votes, changes a vote and closes polls only through POLLS", async ({
   page,

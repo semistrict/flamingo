@@ -1,26 +1,33 @@
 // The small things several parts of the page are made of.
 import { Button, Input } from "flamingo/react";
+import Clock from "flamingo/icons/clock";
+import Ellipsis from "flamingo/icons/ellipsis";
+import ListChecks from "flamingo/icons/list-checks";
+import ListFilter from "flamingo/icons/list-filter";
+import Menu from "flamingo/icons/menu";
+import Paperclip from "flamingo/icons/paperclip";
+import Plus from "flamingo/icons/plus";
+import Smile from "flamingo/icons/smile";
+import Tag from "flamingo/icons/tag";
+import X from "flamingo/icons/x";
 import { useBoard } from "./board.jsx";
 
-const PATHS = {
-  close: "M6 6l12 12M18 6L6 18",
-  plus: "M12 5v14M5 12h14",
-  filter: "M4 7h16M7 12h10M10 17h4",
-  attach: "M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7L9.2 17.2a1.7 1.7 0 0 1-2.4-2.4L14.5 7",
-  label: "M4 4h8l8 8-8 8-8-8zM8 8h.01",
-  task: "M4 6l1.5 1.5L8 5M4 16l1.5 1.5L8 15M11 6h9M11 17h9",
-  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
-  react: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9 10h.01M15 10h.01M8.5 14.5a4.5 4.5 0 0 0 7 0",
-  more: "M5 12h.01M12 12h.01M19 12h.01",
-  menu: "M4 7h16M4 12h16M4 17h16",
+const ICONS = {
+  close: X,
+  plus: Plus,
+  filter: ListFilter,
+  attach: Paperclip,
+  label: Tag,
+  task: ListChecks,
+  clock: Clock,
+  react: Smile,
+  more: Ellipsis,
+  menu: Menu,
 };
 
 export function Icon({ name }) {
-  return (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={PATHS[name]} />
-    </svg>
-  );
+  const Shape = ICONS[name];
+  return <Shape size={18} strokeWidth={1.7} />;
 }
 
 export function IconButton({ icon, label, ...props }) {
