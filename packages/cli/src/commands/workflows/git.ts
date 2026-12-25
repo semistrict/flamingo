@@ -138,6 +138,21 @@ function gitCredentialHelperValue(custom?: string): string {
   return "!npx @semistrict/flamingo git-credential";
 }
 
+/**
+ * Have plain `git` in `cwd` ask `helper`, and nobody else, for this site's credentials. The empty
+ * value first drops the helpers configured for every host: a keychain would keep each short-lived
+ * token, and answer with it before `helper` can once it has expired.
+ */
+async function configureCredentialHelper(
+  gitUrl: string,
+  helper: string,
+  opts: { cwd: string; env?: Record<string, string | undefined> },
+): Promise<void> {
+  const key = `credential.${gitUrl}.helper`;
+  await runGit(["config", "--replace-all", key, ""], opts);
+  await runGit(["config", "--add", key, helper], opts);
+}
+
 function isNonFastForwardStderr(stderr: string): boolean {
   const lower = stderr.toLowerCase();
   return (
@@ -233,10 +248,7 @@ const cloneCommand: CliCommand = {
       const helper = gitCredentialHelperValue(
         typeof options["credential-helper"] === "string" ? options["credential-helper"] : undefined,
       );
-      await runGit(["config", `credential.${status.gitUrl}.helper`, helper], {
-        cwd: targetDir,
-        env: ctx.io.env,
-      });
+      await configureCredentialHelper(status.gitUrl, helper, { cwd: targetDir, env: ctx.io.env });
     }
 
     if (options["no-link"] !== true) {
@@ -487,10 +499,7 @@ const deployCommand: CliCommand = {
       });
       if (existingOrigin.code !== 0) {
         await runGit(["remote", "add", "origin", gitStatus.gitUrl], { cwd: targetDir, env: ctx.io.env });
-        await runGit(["config", `credential.${gitStatus.gitUrl}.helper`, gitCredentialHelperValue()], {
-          cwd: targetDir,
-          env: ctx.io.env,
-        });
+        await configureCredentialHelper(gitStatus.gitUrl, gitCredentialHelperValue(), { cwd: targetDir, env: ctx.io.env });
       }
     }
 

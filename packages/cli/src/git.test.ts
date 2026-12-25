@@ -206,6 +206,9 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(await readFile(join(devB, "src/message.txt"), "utf8")).toBe("Version 1 from Git");
     const linkCfg = JSON.parse(await readFile(join(devB, ".flamingo.json"), "utf8")) as { site: string };
     expect(linkCfg.site).toBe(emu.siteId);
+    // Plain `git` asks Flamingo alone: the empty value drops a keychain set for every host, which would answer with an expired token.
+    const helpers = await gitOk(["config", "--local", "--null", "--get-all", `credential.${emu.gitUrl}.helper`], devB);
+    expect(helpers.split("\0")).toEqual(["", "!npx @semistrict/flamingo git-credential", ""]);
 
     // 3. Dev B edits, commits, and deploys v2!
     await writeFile(join(devB, "src/message.txt"), "Version 2 from Dev B", "utf8");

@@ -240,7 +240,7 @@ npx @semistrict/flamingo deploy ./my-app --dry-run
 npx @semistrict/flamingo seed ./my-app [--dry-run]
 ```
 
-- **Standard Git works directly:** `flamingo clone` and `flamingo deploy` configure `origin` and `credential.<url>.helper` (`!npx @semistrict/flamingo git-credential`), so plain `git push`, `git pull`, branches, tags, and code review work natively. Non-fast-forward pushes are rejected with `VERSION_CONFLICT` so concurrent edits are never silently overwritten.
+- **Standard Git works directly:** `flamingo clone` and `flamingo deploy` configure `origin` and `credential.<url>.helper` (`!npx @semistrict/flamingo git-credential`, in place of any helper set for every host, such as a keychain, which would answer with expired tokens), so plain `git push`, `git pull`, branches, tags, and code review work natively. Non-fast-forward pushes are rejected with `VERSION_CONFLICT` so concurrent edits are never silently overwritten.
 - **Who can open it:** `deploy` ends by saying who can open the site: anyone signed in to your organization. `npx @semistrict/flamingo org members` lists them.
 - **Browse the repository in the Console:** The Site Inspector's **Source** tab (`/console/sites/<siteId>/source`, or `flamingo open --console --tab source`) shows files, the commit log, what each commit changed, and every branch and tag, and marks the deployed commit. Whoever may clone the site may browse it.
 - **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored in SQLite `_secrets` on the live site) or use `npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <field>` to generate a one-time secret entry link for a site owner.
