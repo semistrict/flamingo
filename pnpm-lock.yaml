@@ -178,6 +178,10 @@ importers:
       capnweb:
         specifier: ^0.13.1
         version: 0.13.1
+    devDependencies:
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
 
   packages/code-compiler:
     devDependencies:

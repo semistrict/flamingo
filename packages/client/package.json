@@ -14,5 +14,8 @@
   "dependencies": {
     "@flamingo/protocol": "workspace:*",
     "capnweb": "^0.13.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

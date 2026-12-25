@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { DEFAULT_LIVE_QUERY_LIMIT, MAX_LIVE_QUERY_LIMIT } from "../limits.ts";
+import {
+  DEFAULT_LIVE_QUERY_LIMIT,
+  MAX_LIVE_QUERY_LIMIT,
+  MAX_PRESENCE_EVENT_NAME_LEN,
+  MAX_PRESENCE_ROOM_NAME_LEN,
+} from "../limits.ts";
 import type { PrincipalType } from "./auth.ts";
 import {
   knownFieldsObject,
@@ -65,12 +70,6 @@ export interface RecordsWatchResponse<TData extends Record<string, unknown> = Re
   timedOut: boolean;
   reason: RecordsWatchStopReason;
 }
-
-export const MAX_PRESENCE_ROOMS_PER_SOCKET = 8;
-export const MAX_PRESENCE_ROOM_NAME_LEN = 64;
-export const MAX_PRESENCE_STATE_BYTES = 4096;
-export const MAX_PRESENCE_EVENT_NAME_LEN = 64;
-export const RESERVED_SHELL_PRESENCE_ROOM = "flamingo:shell";
 
 export interface PresenceController {
   /** Verified human controller UID (`usr_...`), when known. */

@@ -57,3 +57,11 @@ export const MAX_TRANSACTION_OPS = 500;
 export const MAX_TRANSACTION_READS = 1000;
 export const MAX_IN_ITEMS = 30;
 export const MAX_OR_BRANCHES = 10;
+
+export const MAX_PRESENCE_ROOMS_PER_SOCKET = 8;
+export const MAX_PRESENCE_ROOM_NAME_LEN = 64;
+export const MAX_PRESENCE_STATE_BYTES = 4096;
+export const MAX_PRESENCE_EVENT_NAME_LEN = 64;
+
+/** At most this many site log entries are sent at once. */
+export const MAX_SITE_LOG_BATCH = 50;

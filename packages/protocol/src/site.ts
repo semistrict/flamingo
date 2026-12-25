@@ -58,6 +58,9 @@ export const SITE_TOOL_RESULT_MESSAGE = "flamingo:tool-result";
 /** Sent by a page suggesting a prompt for the app around it. */
 export const SITE_SUGGEST_PROMPT_MESSAGE = "flamingo:suggest-prompt";
 
+/** The presence room site shells keep for themselves (shared cursors, selections and reactions). */
+export const RESERVED_SHELL_PRESENCE_ROOM = "flamingo:shell";
+
 /** What the shell and a page say about the app around them (each with the page's `sandboxBase`). */
 export type SiteHostMessage = { type: typeof SITE_HOST_MESSAGE; host: EmbedHostInfo };
 export type SiteToolsMessage = { type: typeof SITE_TOOLS_MESSAGE; tools: EmbedTool[] };

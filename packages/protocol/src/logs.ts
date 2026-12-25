@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { MAX_SITE_LOG_BATCH } from "./limits.ts";
+import { LOG_LEVELS, LOG_SOURCES, type LogLevel, type LogSource } from "./log-levels.ts";
 import type { AuditActor } from "./types.ts";
 
 /**
@@ -13,18 +15,10 @@ import type { AuditActor } from "./types.ts";
  * - `code`: console output and failures of `code_execute` code and of stored bindings (`flamingo:bindings`).
  */
 
-export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
+export * from "./log-levels.ts";
+
 export const LogLevelSchema = z.enum(LOG_LEVELS);
-export type LogLevel = z.infer<typeof LogLevelSchema>;
-
-export const LOG_SOURCES = ["site", "request", "api", "code"] as const;
 export const LogSourceSchema = z.enum(LOG_SOURCES);
-export type LogSource = z.infer<typeof LogSourceSchema>;
-
-/** Whether `level` is at least `minLevel` (`debug` < `info` < `warn` < `error`). */
-export function logLevelAtLeast(level: LogLevel, minLevel: LogLevel): boolean {
-  return LOG_LEVELS.indexOf(level) >= LOG_LEVELS.indexOf(minLevel);
-}
 
 /** A database keeps its newest entries up to this many… */
 export const LOG_RETENTION_ENTRIES = 10_000;
@@ -101,6 +95,4 @@ export const SiteLogInputSchema = z.object({
 });
 export type SiteLogInput = z.infer<typeof SiteLogInputSchema>;
 
-/** At most this many site entries are sent at once. */
-export const MAX_SITE_LOG_BATCH = 50;
 export const SiteLogBatchSchema = z.array(SiteLogInputSchema).max(MAX_SITE_LOG_BATCH);

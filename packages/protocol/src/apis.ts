@@ -19,6 +19,8 @@ import {
 import { SecretValueSchema } from "./secrets.ts";
 import { ApiWebhookSchema } from "./webhooks.ts";
 
+export * from "./api-ids.ts";
+
 /**
  * Outside APIs a database's hosted pages may call (`flamingo:apis`).
  *
@@ -189,11 +191,6 @@ export const ProviderPresetSchema = z.enum([...PROVIDER_CATALOG.map(provider => 
 
 /** Portable request for a maintainer-approved org connection. No credentials or grant IDs on disk. */
 export const ConnectionNameSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
-export const API_ID_RE = /^(?!\.{1,2}$)[a-zA-Z0-9._-]{1,128}$/;
-
-export function isValidApiId(id: string): boolean {
-  return API_ID_RE.test(id) && !id.includes("..");
-}
 const hostname = z.string().regex(HOST_RE);
 const headerValue = z.string().max(8192).regex(/^[^\r\n\0]*$/);
 const destination = {
