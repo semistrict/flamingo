@@ -131,4 +131,27 @@ describe.skipIf(!findChrome())("site_preview with the Chrome on this machine", (
     expect(profiles().filter((name) => !before.includes(name))).toEqual([]);
     // Starting a browser can take a busy machine longer than a test's usual 5 seconds.
   }, 30_000);
+
+  it("fills and clicks in an app, which hears of it as of a person's typing", async () => {
+    const siteDir = makeTempDir();
+    writeFileSync(
+      join(siteDir, "app.jsx"),
+      `import { useState } from "react";
+       export default function App() {
+         const [text, setText] = useState("");
+         return (
+           <>
+             <input value={text} onChange={(event) => setText(event.target.value)} />
+             <button disabled={!text} onClick={() => console.log("sent " + text)}>Send</button>
+           </>
+         );
+       }`,
+    );
+    const emulator = await start({ siteDir });
+    const preview = await emulator.asUser("owner").mcpCall<Record<string, unknown>>("site_preview", {
+      siteId: emulator.siteId,
+      actions: [{ op: "fill", selector: "input", value: "hello" }, { op: "click", selector: "button" }],
+    });
+    expect(preview).toMatchObject({ console: [{ type: "log", text: "sent hello" }], pageErrors: [], failedRequests: [] });
+  }, 30_000);
 });

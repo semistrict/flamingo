@@ -7,7 +7,7 @@ import UI_CSS from "../../dist-browser/ui.css.txt?raw";
 import { SANDBOX_RESOURCE_HEADERS } from "./security.ts";
 
 /** FNV-1a: a content version for cache busting and ETags (not security-relevant). */
-function contentVersion(text: string): string {
+export function contentVersion(text: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);

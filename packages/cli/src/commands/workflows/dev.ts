@@ -2,6 +2,8 @@ import { resolve } from "node:path";
 import { FlamingoError } from "@flamingo/protocol";
 import { printJson, type CliCommand } from "../../cli-command.ts";
 import { existingProjectDir, seedEmulatorProject, startProjectEmulator } from "../../project/local-emulator.ts";
+import { readProjectManifestOnly } from "../../project/build.ts";
+import { writeEditorTypes } from "../../project/editor-types.ts";
 import { devPreviewCommand } from "./dev-preview.ts";
 import { withProcessSignals } from "./shared.ts";
 
@@ -21,7 +23,7 @@ const devCommand: CliCommand = {
   category: CATEGORY,
   summary: "Run a local SQLite Flamingo emulator serving your project directory directly with multi-user testing and optional HMR proxy",
   description:
-    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves static files from site.dir straight from disk (or proxies --upstream http://localhost:5173 for HMR), loads flamingo.rules / flamingo.jsonc / apis/* in-process, and watches only config paths for instant rule/API reloads. `flamingo dev preview` takes a screenshot of a page with the Chrome on this machine. The emulator cannot run code: stored bindings, schedules and code_execute need a deployed site. When the page looks right, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
+    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves site.dir straight from disk, compiling an app.jsx or app.tsx in memory (or proxies --upstream http://localhost:5173 for HMR), and loads flamingo.rules / flamingo.jsonc / apis/* in-process. Saving a file of the site reloads the pages that are open, and saving rules or APIs loads them again. What does not compile is listed here and on the page, with its file and line. `flamingo dev preview` takes a screenshot of a page with the Chrome on this machine. The emulator cannot run code: stored bindings, schedules and code_execute need a deployed site. When the page looks right, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     port: { type: "string", valueName: "port", description: "Port to listen on (default: 8787; use 0 for any free port)" },
@@ -41,7 +43,7 @@ const devCommand: CliCommand = {
     "no-build": { type: "boolean", description: "Skip running site.build from flamingo.jsonc on startup" },
     seed: { type: "boolean", description: "Insert missing records from seed.jsonc / seed.json on startup" },
     "no-bar": { type: "boolean", description: "Leave out the bar on pages that switches between local users" },
-    "no-watch": { type: "boolean", description: "Load project config once on startup without watching config files" },
+    "no-watch": { type: "boolean", description: "Leave open pages alone when files change, and load the project's rules and APIs only once" },
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = await existingProjectDir(ctx.cwd, dir);
@@ -57,6 +59,9 @@ const devCommand: CliCommand = {
       typeof options["site-dir"] === "string" && options["site-dir"].trim()
         ? resolve(targetDir, options["site-dir"].trim())
         : undefined;
+
+    const made = await writeEditorTypes(targetDir, (await readProjectManifestOnly(targetDir))?.manifest);
+    for (const path of made) ctx.io.stderr(`Made ${path}, for your editor to know React's types. Commit it.`);
 
     const { emulator, siteDir: localSiteDir } = await startProjectEmulator({
       io: ctx.io,

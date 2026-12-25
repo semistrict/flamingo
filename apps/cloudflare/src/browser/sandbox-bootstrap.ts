@@ -593,14 +593,13 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
     removeEventListener("click", handleSameSiteClick);
     addEventListener("click", handleSameSiteClick);
     reportMeta();
-    const titleEl = document.querySelector("title");
-    if (titleEl) {
-      new MutationObserver(() => reportMeta()).observe(titleEl, {
-        childList: true,
-        characterData: true,
-        subtree: true,
-      });
-    }
+    // The whole head: a script can give the page a `<title>` element of its own, as React does.
+    let title = document.title;
+    new MutationObserver(() => {
+      if (document.title === title) return;
+      title = document.title;
+      reportMeta();
+    }).observe(document.head, { childList: true, characterData: true, subtree: true });
   });
 
   send({ type: SITE_READY_MESSAGE });

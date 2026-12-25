@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "./cli.ts";
 import type { CliIo } from "./cli-command.ts";
 
@@ -18,6 +18,29 @@ afterEach(() => {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
+
+/** Run `flamingo dev` until `stop`, which answers its exit code. `info` is the JSON it starts with. */
+async function startDev(args: string[]) {
+  const stderr: string[] = [];
+  const abort = new AbortController();
+  let started!: (info: Record<string, unknown>) => void;
+  const info = new Promise<Record<string, unknown>>((resolve) => (started = resolve));
+  const io: CliIo = {
+    stdout: (text) => started(JSON.parse(text) as Record<string, unknown>),
+    stderr: (line) => stderr.push(line),
+    env: { ...process.env },
+    cwd: args[0]!,
+  };
+  const exitCode = runCli(["dev", ...args, "--port", "0"], { io, signal: abort.signal });
+  const exited = exitCode.then((code) => {
+    throw new Error(`flamingo dev exited early with code ${code}: ${stderr.join("\n")}`);
+  });
+  const stop = () => {
+    abort.abort();
+    return exitCode;
+  };
+  return { info: await Promise.race([info, exited]), stderr, stop };
+}
 
 describe("flamingo dev", () => {
   it.each([["dev"], ["dev", "preview"]])("says so when the directory it is given is not there: %s %s", async (...path) => {
@@ -78,44 +101,7 @@ writeFileSync("dist/bundle.js", "import { createSiteClient } from '/__flamingo/c
       "utf8",
     );
 
-    const stdoutChunks: string[] = [];
-    const stderrChunks: string[] = [];
-    const ac = new AbortController();
-
-    let resolvedStartup!: (info: Record<string, unknown>) => void;
-    const startupReady = new Promise<Record<string, unknown>>((resolve) => {
-      resolvedStartup = resolve;
-    });
-
-    const io: CliIo = {
-      stdout: (msg) => {
-        stdoutChunks.push(msg);
-        try {
-          const parsed = JSON.parse(msg) as Record<string, unknown>;
-          if (parsed.emulator === true) resolvedStartup(parsed);
-        } catch {
-          // ignore non-JSON
-        }
-      },
-      stderr: (msg) => stderrChunks.push(msg),
-      stdoutBytes: () => {},
-      isTTY: false,
-      isInteractive: false,
-      env: { ...process.env },
-      cwd: projectDir,
-    };
-
-    const runPromise = runCli(
-      ["dev", projectDir, "--port", "0", "--data-dir", dataDir, "--seed", "--no-watch"],
-      { io, signal: ac.signal },
-    );
-
-    const info = await Promise.race([
-      startupReady,
-      runPromise.then((code) => {
-        throw new Error(`flamingo dev exited early with code ${code}: ${stderrChunks.join("\n")}`);
-      }),
-    ]);
+    const { info, stop } = await startDev([projectDir, "--data-dir", dataDir, "--seed", "--no-watch"]);
 
     try {
       expect(info.emulator).toBe(true);
@@ -137,10 +123,30 @@ writeFileSync("dist/bundle.js", "import { createSiteClient } from '/__flamingo/c
       expect(sandboxRes.status).toBe(200);
       expect(await sandboxRes.text()).toContain("Compiled OK");
     } finally {
-      ac.abort();
+      expect(await stop()).toBe(0);
     }
+  });
 
-    const exitCode = await runPromise;
-    expect(exitCode).toBe(0);
+  it("runs an app of three files, and tells its errors and that they are gone", async () => {
+    const projectDir = makeTempDir("flamingo-proj-");
+    const entry = join(projectDir, "site/app.jsx");
+    mkdirSync(join(projectDir, "site"));
+    writeFileSync(join(projectDir, "flamingo.jsonc"), `{ "name": "tasks" }`);
+    writeFileSync(join(projectDir, "flamingo.rules"), "");
+    writeFileSync(entry, "export default () => <p>One</p>;\n");
+
+    const { stderr, stop } = await startDev([projectDir, "--data-dir", makeTempDir("flamingo-data-")]);
+    try {
+      expect(stderr.join("\n")).not.toContain("compile");
+      writeFileSync(entry, "export default () => <p>Two;\n");
+      await vi.waitFor(() => expect(stderr.join("\n")).toMatch(/does not compile:\n {2}site\/app\.jsx:\d+:\d+: /));
+      writeFileSync(entry, "export default () => <p>Three</p>;\n");
+      await vi.waitFor(() => expect(stderr.at(-1)).toBe("The site's app compiles again."));
+      // Types for the editor, and nothing that was compiled.
+      expect(readdirSync(projectDir).sort()).toEqual([".flamingo", "flamingo.jsonc", "flamingo.rules", "site"]);
+      expect(readdirSync(join(projectDir, "site"))).toEqual(["app.jsx"]);
+    } finally {
+      expect(await stop()).toBe(0);
+    }
   });
 });

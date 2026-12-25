@@ -17,7 +17,7 @@ import type { DbMeta } from "./database-lifecycle.ts";
 import type { GitRefs } from "./git-refs.ts";
 import type { SiteBuilds, SiteBuildSourceFile } from "./site-builds.ts";
 import type { SiteDeploys } from "./site-deploys.ts";
-import { inferSiteContentType, readSiteSettings, type SiteIndex, type SiteServingSettings } from "./site-serving.ts";
+import { readSiteSettings, siteFileEntries, type SiteIndex, type SiteServingSettings } from "./site-serving.ts";
 
 /**
  * Before sites had builds, `flamingo deploy` committed what a site serves to a ref of its Git
@@ -117,9 +117,7 @@ export class LegacyDeployRef {
         revision: commitOid,
         updatedAt,
         settings: commit.settings,
-        files: new Map(
-          [...commit.files].map(([path, oid]) => [`/${path}`, { contentId: oid, contentType: inferSiteContentType(`/${path}`) }]),
-        ),
+        files: siteFileEntries([...commit.files].map(([path, contentId]) => ({ path, contentId })), { app: false }),
         locate: (oid) => gitObjects.locateBlob(oid),
       }
     );
@@ -168,9 +166,8 @@ export class LegacyDeployRef {
     const by = recorded?.ref === DEPLOY_REF ? recorded.deployedBy : null;
     const commit = await readDeployCommit(gitObjects, ref.oid);
     // The site was moved, not deployed: its files are stored already, so a full quota is no reason to stop.
-    const buildId =
-      commit &&
-      (await builds.store({ ...commit, files: sourceFiles(gitObjects, commit), createdBy: by, ignoreQuota: true }));
+    const attempt = { createdBy: by, ignoreQuota: true, resumable: true };
+    const buildId = commit && (await builds.store({ ...commit, files: sourceFiles(gitObjects, commit), ...attempt }));
     this.#deps.transactionSync(() => {
       // Someone deployed meanwhile.
       if (unmoved.currentSync()?.oid !== ref.oid) return;

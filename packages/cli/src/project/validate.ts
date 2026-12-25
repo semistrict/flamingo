@@ -1,12 +1,13 @@
 import { prepareRulesBundle } from "@flamingo/core";
 import { FlamingoError } from "@flamingo/protocol";
 import { loadProject, loadSeedDocuments } from "./load.ts";
+import { compileProjectApp } from "./site-app.ts";
 import { collectSiteFiles } from "./site-files.ts";
 import type { OfflineProjectValidationResult } from "./types.ts";
 
 /**
  * Validate a project directory completely offline (manifest, rules + indexes, APIs, bindings,
- * static pages, and seed document paths/IDs) before creating a database or during `deploy --dry-run`.
+ * static pages or the site's app, and seed document paths/IDs) before creating a database or during `deploy --dry-run`.
  */
 export async function validateProjectOffline(
   dir: string,
@@ -51,7 +52,12 @@ export async function validateProjectOffline(
   let siteOut: OfflineProjectValidationResult["site"];
   if (project.siteDir) {
     const files = await collectSiteFiles({ dir: project.dir, siteDir: project.siteDir, ignore: manifest.site?.ignore });
-    siteOut = { count: files.length, routes: files.map((f) => `/${f.path}`) };
+    const compiled = await compileProjectApp(project, files);
+    siteOut = {
+      count: files.length,
+      routes: files.map((f) => `/${f.path}`),
+      ...(compiled ? { app: compiled.app.entry } : {}),
+    };
   }
 
   let seedOut: OfflineProjectValidationResult["seed"];

@@ -10,7 +10,15 @@ import {
 import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 import { ORIGIN, setupOrg } from "./encryption-helpers.ts";
 import { env } from "./env.ts";
-import { deployTestSiteDo, pushTestFilesHttp, testBuildFile, type DeployTestSiteOptions, type TestSiteFiles } from "./git-site-helper.ts";
+import {
+  deployTestSiteDo,
+  moveBranchHttp,
+  pushTestFilesHttp,
+  testBuildFile,
+  tryPushTestFilesHttp,
+  type DeployTestSiteOptions,
+  type TestSiteFiles,
+} from "./git-site-helper.ts";
 
 export type BuildFile = Awaited<ReturnType<typeof testBuildFile>>;
 
@@ -59,10 +67,17 @@ export async function openSite(label: string) {
       const headers = { ...address.headers, [BUILD_FOLLOWS_HEADER]: "1" };
       return (await pushTestFilesHttp(SELF.fetch.bind(SELF), { ...address, headers, files, ...options })).commitOid;
     },
+    /** A push that may be refused, and what `git push` would show of it. */
+    tryPush: (files: TestSiteFiles) => tryPushTestFilesHttp(SELF.fetch.bind(SELF), { ...address, files }),
+    /** Push a commit the site has on another branch to `main`. */
+    tryPushCommit: (commitOid: string) => moveBranchHttp(SELF.fetch.bind(SELF), { ...address, commitOid }),
     builds: async () => (await org.mcp<SiteBuildList>("site_inspect", { siteId: databaseId, section: "builds" })).body,
     goBackTo: (buildId: string) =>
       org.mcp<SiteBuildInfo & { error?: { code: string } }>("site_manage", { action: "publish_build", siteId: databaseId, buildId }),
     gitStatus: async () => await dbStub.getGitStatus(org.owner),
+    /** What a visitor's browser gets for a route. */
+    open: async (route: string, headers?: HeadersInit): Promise<Response> =>
+      SELF.fetch(`${ORIGIN}/sandbox/${await mintSandboxToken(env, org.owner, databaseId)}/${route}`, { headers }),
     /** The status and text visitors get for a route. */
     page: async (route: string): Promise<[number, string]> => {
       const token = await mintSandboxToken(env, org.owner, databaseId);

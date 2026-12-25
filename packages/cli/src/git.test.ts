@@ -403,6 +403,44 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(await fetchLiveSiteHtml()).toContain("Second");
   });
 
+  it("deploys an app by the push alone, uploads it compiled when Git holds another, and refuses one with an error", async () => {
+    const { workspace, cliJson, baseEnv, fetchLiveSiteHtml } = await startSite();
+    type Deployed = { build?: { id: string }; deploy: { commit: string; buildId: string | null } };
+    const project = join(workspace, "app");
+    const entry = join(project, "site/app.jsx");
+    await mkdir(join(project, "site"), { recursive: true });
+    await writeFile(join(project, "flamingo.jsonc"), JSON.stringify({ name: "app" }));
+    await writeFile(entry, "export default () => <h1>Committed</h1>;\n");
+    await gitOk(["init", "-b", "main"], project);
+    await gitOk(["add", "-A"], project);
+    await gitOk(["commit", "-m", "app"], project);
+
+    expect(await cliJson(["deploy", "--dry-run"], project)).toMatchObject({
+      wouldUploadBuild: false,
+      validation: { site: { app: "app.jsx" } },
+    });
+    const pushed = await cliJson<Deployed>(["deploy"], project);
+    expect(pushed).not.toHaveProperty("build");
+    expect(await fetchLiveSiteHtml()).toMatch(/<script type="importmap">.*\/app\.jsx/s);
+    // What the site compiled from the commit is live already.
+    expect(await cliJson(["deploy"], project)).not.toHaveProperty("build");
+
+    await writeFile(entry, "export default () => <h1>Not committed</h1>;\n");
+    const dirty = await cliJson<Deployed>(["deploy", "--allow-dirty"], project);
+    expect(dirty.deploy.buildId).toBe(dirty.build!.id);
+    expect(await fetchLiveSiteHtml()).toMatch(/<script type="importmap">.*\/app\.jsx/s);
+
+    await writeFile(entry, "export default () => <h1>;\n");
+    await gitOk(["commit", "-am", "broken"], project);
+    for (const args of [["deploy", "--dry-run"], ["deploy"]]) {
+      const refused = await execCli(args, { cwd: project, env: baseEnv });
+      expect(refused.code).not.toBe(0);
+      expect(refused.stderr).toContain("site/app.jsx:1:");
+      expect(refused.stderr).not.toContain("Pushing");
+    }
+    expect((await cliJson<{ deploy: unknown }>(["site", "inspect", "git"], project)).deploy).toEqual(dirty.deploy);
+  });
+
   it("goes back to an earlier build, and deploys normally after that", async () => {
     const { workspace, fetchLiveSiteHtml, cliJson } = await startSite();
     const project = join(workspace, "built");

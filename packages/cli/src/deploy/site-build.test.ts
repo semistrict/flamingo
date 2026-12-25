@@ -71,6 +71,42 @@ describe("planSiteBuild", () => {
     });
   });
 
+  describe("for an app", () => {
+    const app = { "site/app.jsx": `import { Row } from "./row";\nexport default () => <Row />;\n`, "site/row.jsx": "export const Row = () => <p>1</p>;\n" };
+
+    it("uploads nothing when the push alone puts it live, and otherwise what it compiles to", async () => {
+      await write({ "flamingo.jsonc": manifest({ hideChrome: true }), ...app });
+      await commitAll();
+      expect(await plan()).toBeNull();
+
+      await write({ "site/row.jsx": "export const Row = () => <p>2</p>;\n" });
+      const build = (await plan())!;
+      expect(build).toMatchObject({
+        reason: "the site directory differs from the commit",
+        settings: { hideChrome: true, app: { entry: "app.jsx", modules: ["app.jsx", "row.jsx"], styles: [] } },
+      });
+      const [entry, row] = build.files.map(({ bytes }) => new TextDecoder().decode(bytes));
+      expect(entry).toContain('"./row.jsx"');
+      expect(row).toContain('"2"');
+      expect(row).not.toContain("<p>");
+    });
+
+    it("lists every error with its place", async () => {
+      await write({ "flamingo.jsonc": manifest({ spa: false }), ...app, "site/row.jsx": "export const Row = () => <p>;\n" });
+      await commitAll();
+      const message = expect.stringMatching(/does not compile:\n {2}flamingo\.jsonc: .*\n {2}site\/row\.jsx:1:\d+: /);
+      await expect(plan({ pushRef: null })).rejects.toMatchObject({ code: "INVALID_QUERY", message });
+    });
+
+    it("leaves an app.jsx that site.build wrote as it is", async () => {
+      await write({ "flamingo.jsonc": manifest({ build: "true" }), "site/app.jsx": "as it is" });
+      await commitAll();
+      const build = (await plan())!;
+      expect(build.settings.app).toBeUndefined();
+      expect(new TextDecoder().decode(build.files[0]!.bytes)).toBe("as it is");
+    });
+  });
+
   it("refuses a site.build that wrote nothing", async () => {
     await write({ "flamingo.jsonc": manifest({ build: "true" }), "site/.gitkeep": "" });
     await commitAll();

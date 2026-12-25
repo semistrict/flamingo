@@ -3,6 +3,7 @@ import {
   buildPackfile,
   concatBytes,
   createGitCommit,
+  decodePktLines,
   encodePktLine,
   FLUSH_PKT,
   ZERO_OID,
@@ -82,20 +83,24 @@ function parseRefOid(infoRefsBody: string, refName: string): string {
   return match?.[1] ?? ZERO_OID;
 }
 
+function packTestCommit(files: TestSiteFiles, parentOid: string, options?: PushTestFilesOptions) {
+  const { rootTreeOid, objects } = buildGitTreeFromFiles(normalizeFileMap(files));
+  const commit = createGitCommit({
+    tree: rootTreeOid,
+    parents: parentOid !== ZERO_OID && !options?.force ? [parentOid] : [],
+    message: options?.message ?? "Push test files",
+    timestampSec: Math.floor(Date.now() / 1000),
+  });
+  return { commit, rootTreeOid, pack: buildPackfile([...objects, commit]) };
+}
+
 function buildReceivePackPayload(
   files: TestSiteFiles,
   oldOid: string,
   refName: string,
   options?: PushTestFilesOptions,
 ): { commitOid: string; treeOid: string; body: Uint8Array } {
-  const { rootTreeOid, objects } = buildGitTreeFromFiles(normalizeFileMap(files));
-  const commit = createGitCommit({
-    tree: rootTreeOid,
-    parents: oldOid !== ZERO_OID && !options?.force ? [oldOid] : [],
-    message: options?.message ?? "Push test files",
-    timestampSec: Math.floor(Date.now() / 1000),
-  });
-  const pack = buildPackfile([...objects, commit]);
+  const { commit, rootTreeOid, pack } = packTestCommit(files, oldOid, options);
   const body = concatBytes([
     encodePktLine(`${oldOid} ${commit.oid} ${refName}\0report-status\n`),
     FLUSH_PKT,
@@ -280,6 +285,49 @@ export async function pushTestFilesHttp(
     throw new Error(`git-receive-pack failed (${pushRes.status}): ${replyText}`);
   }
   return { commitOid, treeOid, ref };
+}
+
+export interface PushReply {
+  /** Why the ref did not move; `null` when it did. */
+  refused: string | null;
+  /** What `git push` shows as `remote:` lines. */
+  remote: string[];
+}
+
+/** Move a branch to a commit the site has already, as `git push` does, and answer what Git would show. */
+export async function moveBranchHttp(
+  fetchFn: FetchFn,
+  params: TestSiteAddress & { ref?: string; commitOid: string; pack?: Uint8Array },
+): Promise<PushReply> {
+  const ref = params.ref ?? MAIN_REF;
+  const command = `${await refOidHttp(fetchFn, params, ref)} ${params.commitOid} ${ref}`;
+  const res = await fetchFn(`${siteApiUrl(params)}/git/git-receive-pack`, {
+    method: "POST",
+    headers: { ...params.headers, "Content-Type": "application/x-git-receive-pack-request" },
+    body: new Uint8Array(
+      concatBytes([encodePktLine(`${command}\0report-status side-band-64k\n`), FLUSH_PKT, params.pack ?? new Uint8Array(0)]),
+    ),
+  });
+  if (!res.ok) throw new Error(`git-receive-pack failed (${res.status}): ${await res.text()}`);
+  const bands = decodePktLines(new Uint8Array(await res.arrayBuffer())).lines.flatMap((line) => (line.kind === "data" ? [line.bytes] : []));
+  const band = (channel: number) => concatBytes(bands.filter((bytes) => bytes[0] === channel).map((bytes) => bytes.subarray(1)));
+  const report = decodePktLines(band(1)).lines.flatMap((line) => (line.kind === "data" ? [line.text.trimEnd()] : []));
+  const status = report.find((line) => line === `ok ${ref}` || line.startsWith(`ng ${ref} `));
+  if (!status) throw new Error(`git-receive-pack answered no status: ${report.join(" | ")}`);
+  return {
+    refused: status.startsWith("ok ") ? null : status.slice(`ng ${ref} `.length),
+    remote: textDecoder.decode(band(2)).split("\n").filter(Boolean),
+  };
+}
+
+/** Like {@link pushTestFilesHttp}, for a push that may be refused. */
+export async function tryPushTestFilesHttp(
+  fetchFn: FetchFn,
+  params: TestSiteAddress & { files: TestSiteFiles } & PushTestFilesOptions,
+): Promise<PushReply> {
+  const ref = params.ref ?? MAIN_REF;
+  const { commit, pack } = packTestCommit(params.files, await refOidHttp(fetchFn, params, ref), params);
+  return moveBranchHttp(fetchFn, { ...params, ref, commitOid: commit.oid, pack });
 }
 
 /** The requests that make a build live, over HTTP or on a `DatabaseDO` stub. */

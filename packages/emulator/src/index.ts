@@ -6,6 +6,8 @@ export {
   type StartEmulatorOptions,
 } from "./emulator.ts";
 export { findChrome } from "./browser/find-chrome.ts";
+export { reactRuntimeDir } from "./react-runtime.ts";
+export type { SiteCompileEvent } from "./site/local-site.ts";
 export { findRunningEmulator, type RunningEmulator } from "./running.ts";
 export {
   resetDataDir,

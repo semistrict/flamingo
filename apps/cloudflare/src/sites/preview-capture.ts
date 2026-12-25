@@ -5,6 +5,7 @@ import {
   type SitePreviewAction,
   type SitePreviewStep,
 } from "@flamingo/protocol";
+import { fillField } from "./preview-fill.ts";
 import { SITE_FRAME_ELEMENT_ID } from "./shell-config.ts";
 
 /** Waiting for, acting in, and photographing the page `site_preview` has open. */
@@ -153,22 +154,7 @@ async function runPreviewAction(
     await frame.click(action.selector);
     return;
   }
-  await frame.evaluate(
-    (selector: string, value: string) => {
-      const el = document.querySelector(selector) as
-        | HTMLInputElement
-        | HTMLTextAreaElement
-        | HTMLSelectElement
-        | null;
-      if (!el) throw new Error(`Element not found for fill: ${selector}`);
-      el.focus();
-      el.value = value;
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-    },
-    action.selector,
-    action.value,
-  );
+  await frame.evaluate(fillField, action.selector, action.value);
 }
 
 /** Run `actions` in the page, in order; the screenshots they ask for come back in order too. */

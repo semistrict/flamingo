@@ -12,7 +12,6 @@
   // "indexes": [{ "name": "latest", "collection": "tasks", "fields": [{ "field": "createdAt", "dir": "desc" }] }],
   "site": {
     "dir": "site",
-    "spa": true,
     "theme": "inherit", // "inherit" | "flamingo" | "none"
   },
   // Outside APIs: drop <id>.jsonc files in apis/ or declare inline under "apis": { ... }

@@ -6,7 +6,7 @@ import {
   parseJsonc,
   PROJECT_MANIFEST_FILENAMES,
 } from "@flamingo/protocol";
-import { inferSiteContentType, readSiteSettings, type SiteFileEntry, type SiteServingSettings } from "./site-serving.ts";
+import { readSiteSettings, siteFileEntries, type SiteFileEntry, type SiteServingSettings } from "./site-serving.ts";
 
 /** The site a commit holds: the files of its site directory, and the `site` settings of its `flamingo.jsonc`. */
 export interface CommitSite {
@@ -14,6 +14,8 @@ export interface CommitSite {
   treeOid: string;
   /** Whether `site.build` makes what the site is to serve, so that these files are not all of it. */
   declaresBuild: boolean;
+  /** The site's directory, from the project's root: empty when it is all of the project. */
+  dir: string;
   files: ReadonlyMap<string, SiteFileEntry>;
   settings: SiteServingSettings;
 }
@@ -23,12 +25,16 @@ export async function readCommitSite(objects: GitObjectReader, commitOid: string
   const treeOid = (await readCommit(objects, commitOid))?.tree;
   if (!treeOid) return null;
   const config = await readSiteConfig(objects, treeOid);
-  const ignore = Array.isArray(config.ignore) ? config.ignore.filter((pattern) => typeof pattern === "string") : [];
+  const { ignore, app: _, ...settings } = config;
+  const patterns = Array.isArray(ignore) ? ignore.filter((pattern) => typeof pattern === "string") : [];
+  const dir = await siteDirectory(objects, treeOid, config.dir);
   return {
     treeOid,
     declaresBuild: typeof config.build === "string" && config.build.trim() !== "",
-    files: await readSiteDirectory(objects, treeOid, config.dir, ignore),
-    settings: readSiteSettings(config),
+    dir: dir ?? DEFAULT_SITE_DIR,
+    files: dir === null ? new Map() : siteFileEntries(await listSiteFiles(objects, treeOid, dir, patterns), { app: false }),
+    // Whether a commit's site is an app shows in its files, never in what someone wrote there.
+    settings: readSiteSettings(settings),
   };
 }
 
@@ -48,31 +54,35 @@ async function readSiteConfig(objects: GitObjectReader, treeOid: string): Promis
   return {};
 }
 
-async function readSiteDirectory(
-  objects: GitObjectReader,
-  rootOid: string,
-  configuredDir: unknown,
-  ignore: readonly string[],
-): Promise<Map<string, SiteFileEntry>> {
-  const files = new Map<string, SiteFileEntry>();
-  const dir =
-    typeof configuredDir === "string"
-      ? configuredDir.split("/").filter((part) => part !== "" && part !== ".").join("/")
-      : await defaultSiteDir(objects, rootOid);
-  if (dir === null) return files;
-  const isProjectDir = dir === "";
-  const entry = isProjectDir ? null : await findTreeEntry(objects, rootOid, dir);
-  const treeOid = isProjectDir ? rootOid : entry && isTreeMode(entry.mode) ? entry.oid : null;
-  if (treeOid) await addFiles(objects, treeOid, "", (path) => isIgnoredSiteFile(path, ignore, { isProjectDir }), files);
-  return files;
-}
-
-/** `site`, or else the top of the repository if it has a page. */
-async function defaultSiteDir(objects: GitObjectReader, rootOid: string): Promise<string | null> {
+/** `site.dir`, or else `site`, or else the top of the repository if it has a page. */
+async function siteDirectory(objects: GitObjectReader, rootOid: string, configured: unknown): Promise<string | null> {
+  if (typeof configured === "string") {
+    return configured.split("/").filter((part) => part !== "" && part !== ".").join("/");
+  }
   const siteDir = await findTreeEntry(objects, rootOid, DEFAULT_SITE_DIR);
   if (siteDir && isTreeMode(siteDir.mode)) return DEFAULT_SITE_DIR;
   const page = await findTreeEntry(objects, rootOid, "index.html");
   return page && isFileMode(page.mode) ? "" : null;
+}
+
+async function listSiteFiles(
+  objects: GitObjectReader,
+  rootOid: string,
+  dir: string,
+  ignore: readonly string[],
+): Promise<CommitFile[]> {
+  const isProjectDir = dir === "";
+  const entry = isProjectDir ? null : await findTreeEntry(objects, rootOid, dir);
+  const treeOid = isProjectDir ? rootOid : entry && isTreeMode(entry.mode) ? entry.oid : null;
+  const files: CommitFile[] = [];
+  if (treeOid) await addFiles(objects, treeOid, "", (path) => isIgnoredSiteFile(path, ignore, { isProjectDir }), files);
+  return files;
+}
+
+interface CommitFile {
+  path: string;
+  /** The blob's ID. */
+  contentId: string;
 }
 
 async function addFiles(
@@ -80,7 +90,7 @@ async function addFiles(
   treeOid: string,
   prefix: string,
   isIgnored: (path: string) => boolean,
-  files: Map<string, SiteFileEntry>,
+  files: CommitFile[],
 ): Promise<void> {
   const tree = await objects.readObject(treeOid);
   if (tree?.type !== "tree") return;
@@ -89,8 +99,8 @@ async function addFiles(
     if (isIgnored(path)) continue;
     if (isTreeMode(mode)) {
       await addFiles(objects, oid, `${path}/`, isIgnored, files);
-    } else if (isFileMode(mode) && files.size < MAX_SITE_BUILD_FILES) {
-      files.set(`/${path}`, { contentId: oid, contentType: inferSiteContentType(`/${path}`) });
+    } else if (isFileMode(mode) && files.length < MAX_SITE_BUILD_FILES) {
+      files.push({ path, contentId: oid });
     }
   }
 }

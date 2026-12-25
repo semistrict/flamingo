@@ -2,7 +2,6 @@ import { RpcTarget } from "cloudflare:workers";
 import { missingFeatureError } from "@flamingo/commands";
 import { FlamingoError, toFlamingoError, type CodeCaller, type CodeLogLine, type WatchEvent } from "@flamingo/protocol";
 import {
-  CODE_CPU_LIMIT_MS,
   type BindingHost,
   type CodeHost,
   type CodeLogs,
@@ -15,13 +14,13 @@ import {
   type OpenOutcome,
   type Watch,
 } from "@flamingo/core";
-import { COMPILER_VERSION, compilerModules, type CompileResult } from "@flamingo/code-compiler";
+import type { CompileResult, CompilerEntrypoint } from "@flamingo/code-compiler";
 import { InFlight } from "../in-flight.ts";
+import { CODE_COMPATIBILITY_DATE } from "./compatibility.ts";
+import { compilerIsolate } from "./compiler-isolate.ts";
+import { isCpuLimitError, plain } from "./isolate-rpc.ts";
 import HARNESS_SOURCE from "./harness.js?raw";
 import TRANSACTION_SOURCE from "./transaction.js?raw";
-
-/** The compatibility date code isolates run at (the Worker's own). */
-export const CODE_COMPATIBILITY_DATE = "2026-12-04";
 
 /** A binding's instance as the harness hands it over: its public face (a stub) and a control to end it. */
 type HarnessOpen =
@@ -33,11 +32,6 @@ interface CodeHarness {
   execute(bindings: string[], caller: CodeCaller, host: EnvHostTarget, db: unknown): Promise<CodeOutcome & Partial<Disposable>>;
   open(bindings: string[], caller: CodeCaller, host: BindingHostTarget): Promise<HarnessOpen>;
   inspect(): Promise<{ methods: string[] }>;
-}
-
-/** The compiler isolate's entrypoint (`@flamingo/code-compiler`'s `isolate.js`). */
-interface Compiler {
-  compile(source: string, options: { declarations: boolean }): Promise<CompileResult & Partial<Disposable>>;
 }
 
 /** How many compiled modules (stored bindings, by key) an isolate of the Worker keeps. */
@@ -149,20 +143,8 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
     });
   }
 
-  /**
-   * The compiler isolate (`@flamingo/code-compiler`: oxc, as wasm), which only parses what it is
-   * given (it never runs it), so one isolate serves every database. Its wasm loads lazily, on the
-   * isolate's first start.
-   */
-  #compiler(): Compiler {
-    return this.#worker()
-      .get(`flamingo-compiler:${COMPILER_VERSION}`, async () => ({
-        compatibilityDate: CODE_COMPATIBILITY_DATE,
-        ...(await compilerModules()),
-        globalOutbound: null,
-        limits: { cpuMs: CODE_CPU_LIMIT_MS },
-      }))
-      .getEntrypoint() as unknown as Compiler;
+  #compiler(): CompilerEntrypoint {
+    return compilerIsolate(this.#worker());
   }
 
   /** The harness in an isolate for `module` (compiled: `js`): a fresh one (a run), or one reused by the module's key. */
@@ -324,20 +306,11 @@ async function hostCall<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A Workers RPC result as plain data, the result itself disposed. */
-function plain<T>(result: T & Partial<Disposable>): T {
-  try {
-    return structuredClone(result);
-  } finally {
-    result[Symbol.dispose]?.();
-  }
-}
-
 /** The isolate itself failed (not the code, whose throws come back as an outcome). */
 function sandboxFailure(err: unknown): FlamingoError {
   if (err instanceof FlamingoError) return err;
   const message = err instanceof Error ? err.message : String(err);
-  if (/cpu/i.test(message) && /(limit|exceeded)/i.test(message)) {
+  if (isCpuLimitError(message)) {
     return new FlamingoError("CODE_TIMEOUT", `The code used up its CPU time: ${message}`, { details: { reason: "cpu" } });
   }
   return new FlamingoError("CODE_ERROR", `The code could not run: ${message}`, { details: { reason: "sandbox" } });

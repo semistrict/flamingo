@@ -10,8 +10,9 @@ export interface SiteDeploy {
    */
   commit: string | null;
   /**
-   * The branch the site follows. `null` while a build is live, and while the site stays at `commit`
-   * because a build of what its branch has moved to is to come.
+   * The branch the site follows: it serves the files there, as they are or compiled. `null` while a
+   * build someone uploaded or chose is live, and while the site stays at `commit` because a build of
+   * what its branch has moved to is to come.
    */
   ref: string | null;
   buildId: string | null;
@@ -86,7 +87,7 @@ export class SiteDeploys {
     return this.#meta.getSync(KEYS.buildId);
   }
 
-  /** Whether whatever its branch moves to goes live: there is no build, nor one to come. */
+  /** Whether whatever its branch moves to goes live: there is no build of someone's own, nor one to come. */
   followsBranchSync(): boolean {
     if (this.#deps.unmoved.currentSync()) return false;
     const deploy = this.currentSync();

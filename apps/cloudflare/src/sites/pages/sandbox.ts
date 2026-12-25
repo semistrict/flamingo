@@ -5,12 +5,29 @@ import type { Env } from "../../env.ts";
 import { jsonError } from "../../http.ts";
 import type { ServerTiming } from "../../lib/server-timing.ts";
 import { serveStoredObject } from "../../object-response.ts";
+import { contentVersion, UI_CSS_URL } from "../bundles.ts";
+import { reactRuntime } from "../react-runtime.ts";
 import { readSandboxToken } from "../sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp } from "../security.ts";
 import { currentSiteAuth } from "../viewer.ts";
+import { renderAppDocument } from "./app-document.ts";
 import { expiredSandboxHtml, injectSandboxBootstrap } from "./html.ts";
+import { loadFromSiteRoot } from "./nested-route.ts";
 import { resolveServedPage } from "./served-page.ts";
 import { isHtml, loadTheme } from "./shared.ts";
+
+/** An app's page has no file: its HTML is written here, and changes with whatever goes into it. */
+function withAppDocument(page: ResolvedSitePage, env: Env, sandboxBase: string): ResolvedSitePage {
+  if (!page.app) return page;
+  const body = renderAppDocument({
+    descriptor: page.app,
+    runtime: reactRuntime(env.EMULATOR ? "development" : "production"),
+    base: sandboxBase,
+    title: page.databaseName,
+    uiCss: UI_CSS_URL,
+  });
+  return { ...page, body, etag: `"app-${contentVersion(body)}"` };
+}
 
 /** Inside another app, that app decides between light and dark, whatever the organization's theme says. */
 function followingApp(record: OrgThemeRecord | null): OrgThemeRecord | null {
@@ -36,6 +53,10 @@ export async function serveSandbox(
     return new Response(expiredSandboxHtml(), { status: 403, headers });
   }
 
+  const sandboxBase = `/sandbox/${token}`;
+  const siteBase =
+    sandbox.siteBase ?? `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
+
   if (env.EMULATOR?.serveUpstreamSandbox) {
     try {
       await timing.measure("auth", () => currentSiteAuth(env, sandbox.auth, sandbox.databaseId));
@@ -44,9 +65,6 @@ export async function serveSandbox(
       return jsonError(err, headers);
     }
     const themeState = await loadTheme(env, sandbox.orgId, timing);
-    const sandboxBase = `/sandbox/${token}`;
-    const siteBase =
-      sandbox.siteBase ?? `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
     const injectPageBridge = !sandbox.hideChrome;
     const themeRecord = sandbox.embed ? followingApp(themeState.record) : themeState.record;
     return env.EMULATOR.serveUpstreamSandbox({
@@ -80,6 +98,8 @@ export async function serveSandbox(
     headers.set("Cache-Control", "no-store");
     return new Response(null, { status: 308, headers });
   }
+
+  page = withAppDocument(page, env, sandboxBase);
 
   const inject = isHtml(page.contentType);
   const themeMode: SiteThemeMode = page.themeMode ?? "inherit";
@@ -134,7 +154,7 @@ export async function serveSandbox(
   const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
   const injectPageBridge = inject && !page.hideChrome && page.comments !== false && !sandbox.hideChrome;
   const etag = inject
-    ? page.etag.replace(/"$/, `-sandbox9-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
+    ? page.etag.replace(/"$/, `-sandbox10-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);
@@ -166,9 +186,7 @@ export async function serveSandbox(
   }
   if (request.method === "HEAD") return new Response(null, { headers });
   if (inject && typeof body === "string") {
-    const sandboxBase = `/sandbox/${token}`;
-    const siteBase =
-      sandbox.siteBase ?? `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
+    if (page.pageId === "/index.html" && route.includes("/")) body = loadFromSiteRoot(body, sandboxBase);
     const themeMarkup = renderSiteThemeHeadMarkup(
       sandbox.embed ? followingApp(themeState.record) : themeState.record,
       themeMode,

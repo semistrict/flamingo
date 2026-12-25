@@ -6,7 +6,7 @@ import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { clearBouncerIdentityCaches } from "../src/bouncer/identity.ts";
 import { handleCommandApiRequest } from "../src/command-api.ts";
 import type { Env } from "../src/env.ts";
-import { CODE_COMPATIBILITY_DATE } from "../src/code/worker-loader-runtime.ts";
+import { CODE_COMPATIBILITY_DATE } from "../src/code/compatibility.ts";
 import { InFlight } from "../src/in-flight.ts";
 import IN_FLIGHT_SOURCE from "../src/in-flight.ts?raw";
 import { handleMcpRequest } from "../src/mcp-handler.ts";

@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@bouncer/client": "^0.18.0",
+    "@flamingo/code-compiler": "workspace:*",
     "@flamingo/commands": "workspace:*",
     "@flamingo/core": "workspace:*",
     "@flamingo/emulator": "workspace:*",

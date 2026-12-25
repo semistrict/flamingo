@@ -105,6 +105,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: latest
         version: 5.20261210.1
+      '@flamingo/react':
+        specifier: workspace:*
+        version: link:../../packages/react
       '@noble/post-quantum':
         specifier: ^0.7.1
         version: 0.7.1
@@ -141,6 +144,9 @@ importers:
       '@bouncer/client':
         specifier: ^0.18.0
         version: 0.18.0
+      '@flamingo/code-compiler':
+        specifier: workspace:*
+        version: link:../code-compiler
       '@flamingo/commands':
         specifier: workspace:*
         version: link:../commands
@@ -232,6 +238,9 @@ importers:
       '@flamingo/client':
         specifier: workspace:*
         version: link:../client
+      '@flamingo/code-compiler':
+        specifier: workspace:*
+        version: link:../code-compiler
       '@flamingo/commands':
         specifier: workspace:*
         version: link:../commands
@@ -269,6 +278,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: latest
         version: 5.20261217.1
+      '@flamingo/react':
+        specifier: workspace:*
+        version: link:../react
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
@@ -300,16 +312,6 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
-
-  packages/templates:
-    dependencies:
-      '@flamingo/protocol':
-        specifier: workspace:*
-        version: link:../protocol
-    devDependencies:
-      '@types/node':
-        specifier: ^22.0.0
-        version: 22.20.7
 
   packages/react:
     dependencies:
@@ -377,6 +379,16 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+
+  packages/templates:
+    dependencies:
+      '@flamingo/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.7
 
   tests/e2e:
     dependencies:

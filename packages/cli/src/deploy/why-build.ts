@@ -34,9 +34,9 @@ export async function whyBuildIsNeeded(facts: DeployFacts): Promise<string | nul
   if (pushRef === null) return "the commit is not pushed";
   const served = servedRef(repo, pushRef);
   if (pushRef !== served) return `the commit goes to ${pushRef}, and the site is served from ${served}`;
-  // Only a push that moves the branch puts it live.
+  // Only a push that moves the branch puts it live, and the site may not follow its branch.
   const isPushed = repo?.refs.some((ref) => ref.name === served && ref.oid === commit) ?? false;
-  if (isPushed && (repo?.deploy?.buildId || repo?.deploy?.commit !== commit)) {
+  if (isPushed && (repo?.deploy?.commit !== commit || repo.deploy.ref === null)) {
     return "the site already has this commit, and serves something else";
   }
 

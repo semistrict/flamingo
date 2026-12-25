@@ -30,7 +30,8 @@ export interface OfflineProjectValidationResult {
   rules?: { valid: true; indexesCount: number };
   apis?: { count: number; ids: string[] };
   bindings?: { count: number; names: string[] };
-  site?: { count: number; routes: string[] };
+  /** `app` is the entry of the site's app, which compiled. */
+  site?: { count: number; routes: string[]; app?: string };
   seed?: { total: number };
 }
 

@@ -1,4 +1,5 @@
 import { structuredPatch } from "diff";
+import { siteContentType } from "@flamingo/core";
 import { GITLINK_MODE, type GitCommitDetails } from "@flamingo/core/git";
 import type { AuthContext } from "@flamingo/protocol";
 import type { DatabaseDO } from "../dos/database-do.ts";
@@ -11,7 +12,6 @@ import {
   type GitLogPage,
   type GitPathContent,
 } from "../dos/git-browse.ts";
-import { inferSiteContentType } from "../dos/site-serving.ts";
 
 /** What the Inspector's Source tab shows of a site's repository, shaped here so that the site's Durable Object only reads. */
 
@@ -84,7 +84,7 @@ function decodeText(content: Uint8Array): string {
 function fileView(path: string, { content }: GitFileBody): InspectorGitFile {
   if (!content) return { kind: "too_large" };
   if (!isBinary(content)) return { kind: "text", text: decodeText(content) };
-  const contentType = inferSiteContentType(path);
+  const contentType = siteContentType(path, { app: false });
   return contentType.startsWith("image/")
     ? { kind: "image", dataUrl: `data:${contentType};base64,${Buffer.from(content).toString("base64")}` }
     : { kind: "binary" };

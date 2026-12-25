@@ -93,6 +93,13 @@ export async function pushSource({ git, repo, token, commit, ref, force, buildFo
         hint: "Pull and rebase onto the latest remote commits (`git pull --rebase`), then re-run `npx @semistrict/flamingo deploy`. Pass --force only to intentionally overwrite remote history.",
       });
     }
+    const refusal = remoteRefusal(stderr);
+    if (refusal) {
+      throw new FlamingoError("INVALID_QUERY", `The site refused the commit, and stays as it was:\n${refusal}`, {
+        details: { siteId, gitUrl, commit, ref },
+        hint: "Fix what is listed, commit it, then re-run `npx @semistrict/flamingo deploy`.",
+      });
+    }
     throw new FlamingoError("INTERNAL_ERROR", `Git push failed: ${stderr || `exit ${pushed.code}`}`, {
       details: { siteId, gitUrl, commit, ref, exitCode: pushed.code },
     });
@@ -105,7 +112,14 @@ export async function pushSource({ git, repo, token, commit, ref, force, buildFo
   }
 }
 
+/** `[rejected]` is Git's own word, and `[remote rejected]` the site's, for which being behind is one reason of many. */
 function isNonFastForwardStderr(stderr: string): boolean {
-  const lower = stderr.toLowerCase();
-  return ["non-fast-forward", "fetch first", "rejected", "stale"].some((words) => lower.includes(words));
+  return /^\s*! \[(?:rejected\]|remote rejected\].*non-fast-forward)/m.test(stderr);
+}
+
+/** What the site said on refusing a push; null when it was not the site that did. */
+function remoteRefusal(stderr: string): string | null {
+  if (!/^\s*! \[remote rejected\]/m.test(stderr)) return null;
+  const said = [...stderr.matchAll(/^remote: (.*)$/gm)].map(([, line]) => line!.trimEnd()).filter(Boolean);
+  return (said.length > 0 ? said : [stderr]).map((line) => `  ${line}`).join("\n");
 }

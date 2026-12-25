@@ -82,6 +82,19 @@ async function organization(init: { temporary?: boolean } = {}) {
   };
 }
 
+const admin = (orgId: string): AuthContext => ({
+  orgId,
+  principalType: "user",
+  uid: createId("user"),
+  issuer: null,
+  member: { id: createId("member"), roles: ["admin"], siteGrants: ["*"] },
+  siteRoles: [],
+  agent: null,
+  session: null,
+  claims: {},
+  scopes: ["*"],
+});
+
 describe("the templates Flamingo ships, in every organization", () => {
   it("imports each as a site with its history, configuration and seed records, once", async () => {
     const t = await organization();
@@ -138,29 +151,53 @@ describe("the templates Flamingo ships, in every organization", () => {
     expect(await t.ledger()).toMatchObject([{ state: "diverged", due_at: null }]);
   });
 
+  it("compiles a template that is an app, and keeps bringing it up to date", async () => {
+    const t = await organization();
+    const tracker = project("tracker");
+    const app = (title: string) => {
+      const { "pages/index.html": _, ...rest } = files("");
+      return { ...rest, "pages/app.jsx": `export default () => <p>${title}</p>;` };
+    };
+    const live = async (siteId: string) => {
+      const { liveBuildId, builds } = await t.site(siteId).listSiteBuilds(admin(t.orgId));
+      return { liveBuildId, kept: builds.length };
+    };
+
+    await t.start([tracker.release(app("v1"))]);
+    const [site] = await t.sites();
+    expect(site).toMatchObject({ hasSite: true, siteRoute: "/" });
+    const v1 = await live(site!.id);
+    expect(v1).toEqual({ liveBuildId: expect.any(String), kept: 1 });
+
+    await t.start([tracker.release({ ...app("v1"), "README.md": "The same app" })]);
+    expect(await live(site!.id)).toEqual(v1);
+
+    await t.start([tracker.release(app("v2"))]);
+    const v2 = await live(site!.id);
+    expect(v2.kept).toBe(2);
+    expect(v2.liveBuildId).not.toBe(v1.liveBuildId);
+
+    await t.start([tracker.release(app("v3</p>"))]);
+    expect(await t.ledger()).toMatchObject([{ attempts: 1 }]);
+    expect(await live(site!.id)).toEqual(v2);
+
+    const plain = tracker.release(files("plain"));
+    await t.start([plain]);
+    expect(await live(site!.id)).toEqual({ liveBuildId: null, kept: 2 });
+    expect(await t.ledger()).toMatchObject([{ state: "imported", applied_commit: plain.commit }]);
+  });
+
   it("leaves a site alone once someone deployed a build to it", async () => {
     const t = await organization();
     const tracker = project("tracker");
     const v1 = tracker.release(files("v1"));
     await t.start([v1]);
     const [site] = await t.sites();
-    const admin: AuthContext = {
-      orgId: t.orgId,
-      principalType: "user",
-      uid: createId("user"),
-      issuer: null,
-      member: { id: createId("member"), roles: ["admin"], siteGrants: ["*"] },
-      siteRoles: [],
-      agent: null,
-      session: null,
-      claims: {},
-      scopes: ["*"],
-    };
-    const build = await deployTestSiteDo(t.site(site!.id), admin, { "index.html": "built" });
+    const build = await deployTestSiteDo(t.site(site!.id), admin(t.orgId), { "index.html": "built" });
 
     await t.start([tracker.release(files("v2"))]);
     expect(await t.page(site!.id)).toBe("v1");
-    expect(await t.site(site!.id).listSiteBuilds(admin)).toMatchObject({ liveBuildId: build.id });
+    expect(await t.site(site!.id).listSiteBuilds(admin(t.orgId))).toMatchObject({ liveBuildId: build.id });
     expect(await t.ledger()).toMatchObject([{ state: "diverged", due_at: null, applied_commit: v1.commit }]);
   });
 

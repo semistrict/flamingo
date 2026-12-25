@@ -1,4 +1,4 @@
-import { isDatabaseOwner } from "@flamingo/core";
+import { isDatabaseOwner, normalizeSiteRoute, SITE_PAGE_CONTENT_TYPE, siteContentType, siteRouteAnswers } from "@flamingo/core";
 import {
   FlamingoError,
   hasScope,
@@ -80,87 +80,6 @@ const NO_SITE: DatabaseSiteSummary = { hasSite: false, siteRoute: null, siteUpda
 
 const textDecoder = new TextDecoder();
 
-/** Known static asset extensions that must return 404 rather than SPA-falling back to `/index.html`. */
-const STATIC_ASSET_EXTENSIONS = new Set([
-  "js",
-  "mjs",
-  "cjs",
-  "ts",
-  "tsx",
-  "jsx",
-  "css",
-  "map",
-  "json",
-  "xml",
-  "txt",
-  "svg",
-  "png",
-  "jpg",
-  "jpeg",
-  "gif",
-  "webp",
-  "avif",
-  "ico",
-  "bmp",
-  "woff",
-  "woff2",
-  "ttf",
-  "otf",
-  "eot",
-  "wasm",
-  "pdf",
-  "zip",
-  "gz",
-  "mp3",
-  "mp4",
-  "webm",
-  "ogg",
-  "wav",
-  "csv",
-]);
-
-function normalizeSiteRoute(rawRoute: string): string | null {
-  const withoutQuery = (rawRoute.split(/[?#]/, 1)[0] ?? "").trim();
-  const collapsed = `/${withoutQuery.replace(/^\/+/, "")}`.replace(/\/{2,}/g, "/");
-  const trimmed = collapsed.length > 1 ? collapsed.replace(/\/+$/, "") : collapsed;
-  const segments = trimmed.split("/").filter(Boolean);
-  for (const seg of segments) {
-    if (seg === "." || seg === "..") return null;
-  }
-  return trimmed || "/";
-}
-
-export function inferSiteContentType(route: string): string {
-  const lower = route.toLowerCase();
-  if (lower.endsWith(".html") || lower.endsWith(".htm") || lower === "/") return "text/html; charset=utf-8";
-  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
-    return "application/javascript; charset=utf-8";
-  }
-  if (lower.endsWith(".css")) return "text/css; charset=utf-8";
-  if (lower.endsWith(".json") || lower.endsWith(".map")) return "application/json; charset=utf-8";
-  if (lower.endsWith(".svg")) return "image/svg+xml";
-  if (lower.endsWith(".png")) return "image/png";
-  if (lower.endsWith(".webp")) return "image/webp";
-  if (lower.endsWith(".avif")) return "image/avif";
-  if (lower.endsWith(".gif")) return "image/gif";
-  if (lower.endsWith(".ico")) return "image/x-icon";
-  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-  if (lower.endsWith(".woff2")) return "font/woff2";
-  if (lower.endsWith(".woff")) return "font/woff";
-  if (lower.endsWith(".ttf")) return "font/ttf";
-  if (lower.endsWith(".otf")) return "font/otf";
-  if (lower.endsWith(".wasm")) return "application/wasm";
-  if (lower.endsWith(".pdf")) return "application/pdf";
-  if (lower.endsWith(".xml")) return "application/xml; charset=utf-8";
-  if (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv")) {
-    return "text/plain; charset=utf-8";
-  }
-  if (lower.endsWith(".mp4")) return "video/mp4";
-  if (lower.endsWith(".webm")) return "video/webm";
-  if (lower.endsWith(".mp3")) return "audio/mpeg";
-  return "application/octet-stream";
-}
-
 function isTextContentType(contentType: string): boolean {
   const mime = contentType.split(";", 1)[0]!.trim().toLowerCase();
   return (
@@ -170,14 +89,6 @@ function isTextContentType(contentType: string): boolean {
     mime === "application/xml" ||
     mime === "image/svg+xml"
   );
-}
-
-function hasStaticAssetExtension(route: string): boolean {
-  const lastSegment = route.slice(route.lastIndexOf("/") + 1);
-  const dotIdx = lastSegment.lastIndexOf(".");
-  if (dotIdx <= 0 || dotIdx === lastSegment.length - 1) return false;
-  const ext = lastSegment.slice(dotIdx + 1).toLowerCase();
-  return STATIC_ASSET_EXTENSIONS.has(ext);
 }
 
 function extractHtmlTitle(html: string): string | undefined {
@@ -210,28 +121,47 @@ function readRedirects(raw: unknown): Record<string, string> | undefined {
   return Object.keys(redirects).length > 0 ? redirects : undefined;
 }
 
+/** The files of an index, from their paths within the site, which have no leading slash. */
+export function siteFileEntries(
+  files: Iterable<{ path: string; contentId: string }>,
+  site: { app: boolean },
+): Map<string, SiteFileEntry> {
+  return new Map(
+    Array.from(files, ({ path, contentId }) => [`/${path}`, { contentId, contentType: siteContentType(`/${path}`, site) }]),
+  );
+}
+
 export function summarizeSite(index: SiteIndex | null): DatabaseSiteSummary {
   if (!index) return NO_SITE;
-  const siteRoute = index.files.has("/index.html")
-    ? "/"
-    : [...index.files.keys()].filter((route) => inferSiteContentType(route).startsWith("text/html")).sort()[0];
+  const siteRoute =
+    index.settings.app || index.files.has("/index.html")
+      ? "/"
+      : [...index.files]
+          .filter(([, { contentType }]) => contentType === SITE_PAGE_CONTENT_TYPE)
+          .map(([route]) => route)
+          .sort()[0];
   if (siteRoute === undefined) return NO_SITE;
   return { hasSite: true, siteRoute, siteUpdatedAt: index.updatedAt, siteRevision: index.revision };
 }
 
+/** Routes of the site's files, and of an app's page, which has none. */
 export function listSitePages(index: SiteIndex | null): Array<{ route: string; contentType: string }> {
-  return [...(index?.files ?? [])]
-    .map(([route, { contentType }]) => ({ route, contentType }))
-    .sort((a, b) => a.route.localeCompare(b.route))
-    .slice(0, MAX_LISTED_PAGES);
+  if (!index) return [];
+  const pages = [...index.files].map(([route, { contentType }]) => ({ route, contentType }));
+  if (index.settings.app) pages.push({ route: "/", contentType: SITE_PAGE_CONTENT_TYPE });
+  return pages.sort((a, b) => a.route.localeCompare(b.route)).slice(0, MAX_LISTED_PAGES);
 }
 
-/** The route of the file to answer `route` with. */
-function matchFile({ files, settings }: SiteIndex, route: string): string | null {
-  const candidates = route === "/" ? ["/index.html"] : [route, `${route}.html`, `${route}/index.html`];
-  // Unless it looks like a missing asset, a page the site's own router may know.
-  if (settings.spa !== false && !hasStaticAssetExtension(route)) candidates.push("/index.html");
-  return candidates.find((candidate) => files.has(candidate)) ?? null;
+type Answer = { file: string; entry: SiteFileEntry } | { app: SiteAppDescriptor };
+
+/** What the index has for `route`. */
+function findAnswer({ files, settings: { app, spa } }: SiteIndex, route: string): Answer | null {
+  const answers = siteRouteAnswers(route, { app: app !== undefined, spa });
+  for (const file of answers.files) {
+    const entry = files.get(file);
+    if (entry) return { file, entry };
+  }
+  return answers.app && app ? { app } : null;
 }
 
 export async function resolveSitePage(
@@ -252,7 +182,7 @@ export async function resolveSitePage(
 
   const requested = normalizeSiteRoute(rawRoute);
   if (!requested || !index) return null;
-  const { settings, files } = index;
+  const { settings } = index;
 
   const redirectTo = settings.redirects?.[requested];
   if (redirectTo) {
@@ -261,31 +191,45 @@ export async function resolveSitePage(
       route: redirectTo,
       redirectTo,
       databaseName: meta.name,
-      contentType: inferSiteContentType(redirectTo),
+      contentType: siteContentType(redirectTo, { app: false }),
       cacheControl: "no-store",
       etag: "",
     };
   }
 
-  const matched = matchFile(index, requested);
-  if (!matched) return null;
-  const { contentId, contentType } = files.get(matched)!;
-  const content = await index.locate(contentId);
-  if (!content) return null;
+  const answer = findAnswer(index, requested);
+  if (!answer) return null;
   const themeMode = settings.theme === "inherit" ? undefined : settings.theme;
-  return {
-    pageId: matched,
-    route: matched === "/index.html" ? "/" : matched,
+  const served = {
     databaseName: meta.name,
-    contentType,
     cacheControl: contentCacheControl(settings.cacheControl ?? "no-store"),
-    etag: `"${contentId}"`,
     viewerIsOwner: isDatabaseOwner(hydrated),
     ...(settings.hideChrome === true ? { hideChrome: true } : {}),
     ...(settings.comments === false ? { comments: false } : {}),
     ...(settings.presence === false ? { presence: false } : {}),
     ...(themeMode ? { themeMode } : {}),
-    ...("object" in content ? { object: content.object } : pageBody(content.bytes, contentType)),
+  };
+  if ("app" in answer) {
+    return {
+      ...served,
+      pageId: "/",
+      route: "/",
+      contentType: SITE_PAGE_CONTENT_TYPE,
+      etag: `"${index.revision}"`,
+      app: answer.app,
+    };
+  }
+
+  const { file, entry } = answer;
+  const content = await index.locate(entry.contentId);
+  if (!content) return null;
+  return {
+    ...served,
+    pageId: file,
+    route: file === "/index.html" ? "/" : file,
+    contentType: entry.contentType,
+    etag: `"${entry.contentId}"`,
+    ...("object" in content ? { object: content.object } : pageBody(content.bytes, entry.contentType)),
   };
 }
 

@@ -14,6 +14,7 @@ import {
   planRefUpdates,
   ZERO_OID,
   type GitRef,
+  type GitRefRefusal,
   type GitRefUpdateCommand,
   type GitRefUpdateResult,
   type GitRepoStore,
@@ -21,12 +22,13 @@ import {
 } from "@flamingo/core/git";
 import {
   FlamingoError,
-  toFlamingoError,
   type AuditActor,
   type AuthContext,
   type SiteChangeArea,
 } from "@flamingo/protocol";
 import type { AuditLogStore } from "./audit-log.ts";
+import type { BranchSites, PreparedBranchSite } from "./branch-sites.ts";
+import { allChecks, refusalOf } from "./commit-refusal.ts";
 import type { DatabaseBindingsStore } from "./database-bindings.ts";
 import type { DbMeta } from "./database-lifecycle.ts";
 import type { DatabaseRulesStore } from "./database-rules.ts";
@@ -41,7 +43,6 @@ import {
 } from "./git-config-activation.ts";
 import { GIT_OBJECTS_TABLE_SQL, type GitObjects } from "./git-objects.ts";
 import { GIT_REFS_TABLES_SQL, MAIN_REF, servedBranch, type GitRefs } from "./git-refs.ts";
-import { readCommitSite } from "./git-site-serving.ts";
 import type { LegacyDeployRef } from "./legacy-deploy-ref.ts";
 import type { PageApiStore } from "./page-apis.ts";
 import type { SiteCodeAccess } from "./site-code-access.ts";
@@ -63,8 +64,8 @@ export interface GitRepoStatus {
 interface PushPlan {
   /** The valid configuration each ref's new commit brings. */
   configs: Map<string, PreparedGitConfig>;
-  /** Refs whose new commit holds all the site is to serve, without a build. */
-  servesItself: Set<string>;
+  /** What each ref's new commit makes of the site: its app is compiled and stored by now. */
+  sites: Map<string, PreparedBranchSite>;
   /** Whoever pushes is about to deploy a build of it, so what is live stays until then. */
   buildFollows: boolean;
   actor: AuditActor;
@@ -97,6 +98,7 @@ export interface DatabaseGitDependencies {
   refs: GitRefs;
   objects: GitObjects;
   deploys: SiteDeploys;
+  branchSites: Pick<BranchSites, "compile" | "store" | "goLiveSync" | "discardSync">;
   access: SiteCodeAccess;
   legacyDeploys: Pick<LegacyDeployRef, "settle" | "isDeployRef" | "isDeployPush" | "receiveDeploy">;
   audit: Pick<AuditLogStore, "recordSync">;
@@ -162,7 +164,7 @@ export class DatabaseGitStore {
     const isOrgAdmin = Boolean(caller.member?.roles.includes("admin"));
     const plan = this.#newPlan({ actor, deployedBy: by, isOrgAdmin, buildFollows });
     const effect = noEffect();
-    const refusals = new Map<string, string>();
+    const refusals = new Map<string, GitRefRefusal>();
     const validateRefUpdates = async (commands: readonly GitRefUpdateCommand[]) => {
       for (const { refName, newOid } of commands) {
         try {
@@ -173,12 +175,12 @@ export class DatabaseGitStore {
             await this.#addToPlan(plan, refName, newOid);
           }
         } catch (err) {
-          refusals.set(refName, toFlamingoError(err).message);
+          refusals.set(refName, refusalOf(err));
         }
       }
       return refusals;
     };
-    const { contentType, body, updatedRefs } = await objects.whileWriting(() =>
+    const { contentType, body, updatedRefs } = await this.#carryOut(plan, () =>
       handleGitReceivePack(this.#repoStore({ plan, effect }), requestBody, { validateRefUpdates }),
     );
 
@@ -205,14 +207,29 @@ export class DatabaseGitStore {
   /* ----------------------------- Moving refs ----------------------------- */
 
   #newPlan(pushedBy: PushedBy): PushPlan {
-    return { buildFollows: false, ...pushedBy, configs: new Map(), servesItself: new Set() };
+    return { buildFollows: false, ...pushedBy, configs: new Map(), sites: new Map() };
   }
 
-  /** Validate the configuration `commitOid` would bring to a branch that activates it, and look at its site. */
+  /** Validate the configuration `commitOid` would bring to a branch that activates it, and compile and store its app. */
   async #addToPlan(plan: PushPlan, refName: string, commitOid: string): Promise<void> {
-    plan.configs.set(refName, await this.#prepareConfig(commitOid));
-    const site = await readCommitSite(this.#deps.objects, commitOid);
-    if (site && !site.declaresBuild && site.files.size > 0) plan.servesItself.add(refName);
+    const { branchSites } = this.#deps;
+    if (plan.buildFollows) {
+      // The build may well be coming because the commit alone would not compile.
+      plan.configs.set(refName, await this.#prepareConfig(commitOid));
+      return;
+    }
+    const [config, site] = await allChecks([this.#prepareConfig(commitOid), branchSites.compile(commitOid)]);
+    plan.configs.set(refName, config);
+    plan.sites.set(refName, await branchSites.store(site, plan.deployedBy));
+  }
+
+  /** Do what `plan` is made for, and keep nothing of it that did not go live. */
+  async #carryOut<T>({ sites }: PushPlan, work: () => Promise<T>): Promise<T> {
+    try {
+      return await this.#deps.objects.whileWriting(work);
+    } finally {
+      this.#deps.branchSites.discardSync(sites.values());
+    }
   }
 
   /** Move refs, activate the configuration they bring, and put the site live, all or nothing. */
@@ -246,11 +263,11 @@ export class DatabaseGitStore {
   }
 
   /**
-   * Move refs, and record what that puts live: the commit the site's branch is at now, unless a build
-   * is live or to come and that commit cannot do without one. Answers whether the site changed.
+   * Move refs, and record what that puts live: what the plan has for the commit the site's branch is
+   * at now, unless a build is to follow. Answers whether the site changed.
    */
   #moveRefsSync(moves: readonly GitRefUpdateCommand[], plan: PushPlan, now: string): boolean {
-    const { refs, deploys } = this.#deps;
+    const { refs, deploys, branchSites } = this.#deps;
     const before = deploys.liveSync();
     const followsBranch = deploys.followsBranchSync();
     const branch = servedAfter(refs, moves);
@@ -260,12 +277,14 @@ export class DatabaseGitStore {
       else refs.setSync(refName, newOid, now);
     }
 
-    const tip = moves.find(({ refName, newOid }) => refName === branch && newOid !== ZERO_OID)?.newOid;
+    const commit = moves.find(({ refName, newOid }) => refName === branch && newOid !== ZERO_OID)?.newOid;
+    const site = plan.sites.get(branch);
+    const isBuildOfOthers = !followsBranch && before !== null && before.kind !== "commit";
     if (plan.buildFollows) {
       deploys.keepSync(before, now);
-    } else if (tip && (followsBranch || plan.servesItself.has(branch))) {
-      deploys.recordSync({ commit: tip, ref: branch, buildId: null, deployedAt: now, deployedBy: plan.deployedBy });
-    } else if ((before === null || before.kind === "commit") && refs.getSync(deploys.currentSync()?.ref ?? branch) === null) {
+    } else if (commit && site) {
+      branchSites.goLiveSync(site, { ref: branch, commit }, { by: plan.deployedBy, atIso: now });
+    } else if (!isBuildOfOthers && refs.getSync(deploys.currentSync()?.ref ?? branch) === null) {
       deploys.clearSync();
     }
     return !isSameSite(before, deploys.liveSync());
@@ -389,7 +408,7 @@ export class DatabaseGitStore {
     const update: GitRefUpdateCommand = { refName: MAIN_REF, oldOid: main ?? ZERO_OID, newOid: commit };
     let orphanedCommits = true;
     try {
-      const moved = await objects.whileWriting(async () => {
+      const moved = await this.#carryOut(plan, async () => {
         await objects.put(imported);
         await this.#addToPlan(plan, MAIN_REF, commit);
         // Someone deployed a build meanwhile.
@@ -433,7 +452,7 @@ export class DatabaseGitStore {
     const activates = isConfigBranchRef(refName, refs.headSync(), refs.listSync().length === 0);
     const effect = noEffect();
     try {
-      await objects.whileWriting(async () => {
+      await this.#carryOut(plan, async () => {
         await objects.put([...files, commit]);
         if (activates) await this.#addToPlan(plan, refName, commit.oid);
         this.#moveBranch({ refName, oldOid: parent ?? ZERO_OID, newOid: commit.oid }, plan, effect);

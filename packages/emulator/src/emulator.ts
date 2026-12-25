@@ -2,15 +2,13 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { createClient, type FlamingoClient } from "@flamingo/client";
+import { nodeSiteCompiler } from "@flamingo/code-compiler/node";
 import { doNames, FlamingoError, type ProjectDevUserSpec } from "@flamingo/protocol";
 import { WebSocketServer, type WebSocket as NodeWs } from "ws";
 import { findChrome } from "./browser/find-chrome.ts";
 import { localChrome } from "./browser/local-chrome.ts";
-import {
-  collectLocalConfigFiles,
-  resolveLocalSitePageFromDir,
-  watchLocalProjectConfig,
-} from "./local-project.ts";
+import { collectLocalConfigFiles } from "./project/config-files.ts";
+import { watchLocalProjectConfig } from "./project/watch-config.ts";
 import { LocalDiskR2Bucket } from "./runtime/disk-r2.ts";
 import { installEmulatorGlobals } from "./runtime/globals.ts";
 import { WORKER_RUNTIME, type EmulatorHooks, type EmulatorWorkerEnv } from "./runtime/load-worker.ts";
@@ -21,13 +19,11 @@ import {
   type LocalWebSocket,
   type NodeUpgradeResponse,
 } from "./runtime/websockets.ts";
-import {
-  EMULATOR_BAR_SCRIPT_URL,
-  handleEmulatorRequest,
-  sitePathFor,
-  subdomainSiteUrlFor,
-} from "./routes.ts";
+import { handleEmulatorRequest, sitePathFor, subdomainSiteUrlFor } from "./routes.ts";
 import { announceRunning } from "./running.ts";
+import { CHANGES_PATH, SHELL_SCRIPT_URL, type ShellScriptParts } from "./shell-script.ts";
+import { LocalSite, type SiteCompileEvent } from "./site/local-site.ts";
+import { ChangeWatcher } from "./site/watch.ts";
 import {
   createInitialPersistedState,
   loadPersistedState,
@@ -53,8 +49,16 @@ export interface StartEmulatorOptions {
   dataDir?: string;
   /** Optional project directory used to derive a stable per-project default `dataDir` and load local config. */
   projectDir?: string;
-  /** Optional local directory of static site files served straight from disk (zero DB/Git upload on save). */
+  /**
+   * Optional local directory of the site's files, served straight from disk (zero DB/Git upload on save).
+   * With an `app.jsx` or `app.tsx` in it, and no `site.build` in `projectDir`, it is an app in built-in
+   * React, compiled when a page is asked for.
+   */
   siteDir?: string;
+  /** Reload open pages whenever a file of `siteDir` is saved. */
+  watchSite?: boolean;
+  /** Told when the site's app stops compiling, why, and when it compiles again. */
+  onSiteCompile?: (event: SiteCompileEvent) => void;
   /** Load `flamingo.rules`, `flamingo.jsonc`, and `apis/*.jsonc` from `projectDir` into `DatabaseDO` on startup. */
   loadProjectConfig?: boolean;
   /** Watch declarative config paths (`flamingo.rules`, `flamingo.jsonc`, `apis/`) and reload on change. */
@@ -336,6 +340,29 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
 
   const localSiteDir = !upstream && options.siteDir?.trim() ? options.siteDir.trim() : undefined;
 
+  const localSite = localSiteDir
+    ? new LocalSite({
+        siteDir: localSiteDir,
+        projectDir: options.projectDir,
+        siteName: options.siteName ?? state.defaultSiteName ?? "local-app",
+        reloads: options.watchSite === true,
+        onCompile: options.onSiteCompile,
+      })
+    : undefined;
+  /** Shells that wait to hear of changes to the site's files. */
+  const waitingShells = new Set<NodeWs>();
+  const siteWatcher =
+    localSite && options.watchSite
+      ? new ChangeWatcher(
+          () => localSite.watched(),
+          async (revision) => {
+            await localSite.compile();
+            for (const shell of waitingShells) shell.send(revision);
+          },
+        )
+      : undefined;
+  const shellScript: ShellScriptParts = { userBar: options.userBar !== false, reload: siteWatcher !== undefined };
+
   let userStore!: EmulatedUserStore;
   const emulatorHooks: EmulatorHooks = {
     readSession: (request) => userStore.readBrowserSession(request),
@@ -346,22 +373,18 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
         getPort: () => actualPort,
         getDataDir: () => dataDir,
         getUpstream: () => upstream,
+        shellScript,
       }),
     handleRpc: (request, mainTarget, rpcOptions) => handleNodeCapnwebRpc(request, mainTarget, rpcOptions),
-    ...(options.userBar === false ? {} : { shellBarScriptUrl: EMULATOR_BAR_SCRIPT_URL }),
-    ...(localSiteDir
+    siteCompiler: nodeSiteCompiler(),
+    ...(shellScript.userBar || shellScript.reload ? { shellBarScriptUrl: SHELL_SCRIPT_URL } : {}),
+    ...(localSite
       ? {
           resolveLocalSitePage: ({ orgId: targetOrgId, siteId: targetSiteId, route, viewerIsOwner }) => {
             if (targetOrgId !== userStore.defaultOrg.orgId || targetSiteId !== userStore.defaultSiteId) {
               return Promise.resolve(null);
             }
-            return resolveLocalSitePageFromDir({
-              siteDir: localSiteDir,
-              projectDir: options.projectDir,
-              siteName: options.siteName ?? state.defaultSiteName ?? "local-app",
-              route,
-              viewerIsOwner,
-            });
+            return localSite.resolvePage(route, viewerIsOwner);
           },
         }
       : {}),
@@ -421,10 +444,8 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
     await userStore.upsertUser(extra);
   }
 
-  const reloadProjectConfig = async (): Promise<{ files: string[] }> => {
-    if (!options.projectDir) return { files: [] };
-    const collected = await collectLocalConfigFiles(options.projectDir);
-    if (collected.files.size === 0) return { files: [] };
+  const commitConfig = async (files: ReadonlyMap<string, string>): Promise<void> => {
+    if (files.size === 0) return;
     const dbStub = workerEnv.DATABASE_DO.getByName(doNames.site(userStore.defaultOrg.orgId, siteId));
     await (
       dbStub.commitSiteFiles as (input: {
@@ -436,12 +457,18 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       }) => Promise<unknown>
     )({
       ref: "refs/heads/main",
-      files: collected.files,
+      files,
       message: "Load local project config",
       syncOrg: true,
       isOrgAdmin: true,
     });
-    return { files: [...collected.files.keys()].sort() };
+  };
+
+  const reloadProjectConfig = async (): Promise<{ files: string[] }> => {
+    if (!options.projectDir) return { files: [] };
+    const { files } = await collectLocalConfigFiles(options.projectDir);
+    await commitConfig(files);
+    return { files: [...files.keys()].sort() };
   };
 
   let configWatcher: { close(): void } | null = null;
@@ -449,24 +476,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
   if (options.projectDir && options.loadProjectConfig) {
     const initialCollected = await collectLocalConfigFiles(options.projectDir);
     skippedConfig = initialCollected.skipped;
-    if (initialCollected.files.size > 0) {
-      const dbStub = workerEnv.DATABASE_DO.getByName(doNames.site(userStore.defaultOrg.orgId, siteId));
-      await (
-        dbStub.commitSiteFiles as (input: {
-          ref?: string;
-          files: ReadonlyMap<string, string>;
-          message?: string;
-          syncOrg?: boolean;
-          isOrgAdmin?: boolean;
-        }) => Promise<unknown>
-      )({
-        ref: "refs/heads/main",
-        files: initialCollected.files,
-        message: "Load local project config",
-        syncOrg: true,
-        isOrgAdmin: true,
-      });
-    }
+    await commitConfig(initialCollected.files);
     if (options.watchConfig) {
       configWatcher = watchLocalProjectConfig(
         options.projectDir,
@@ -534,6 +544,19 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       const webReq = incomingToWebRequest(req, getOrigin());
       const url = new URL(webReq.url);
 
+      if (url.pathname === CHANGES_PATH && siteWatcher) {
+        wss.handleUpgrade(req, socket, head, (shell) => {
+          activeSockets.add(shell);
+          waitingShells.add(shell);
+          shell.once("close", () => {
+            activeSockets.delete(shell);
+            waitingShells.delete(shell);
+          });
+          if (siteWatcher.revision !== null) shell.send(siteWatcher.revision);
+        });
+        return;
+      }
+
       // Upstream HMR WebSockets (non-Flamingo paths when `--upstream` is configured).
       const isFlamingoWs =
         url.pathname === "/rpc" ||
@@ -571,6 +594,10 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       rejectUpgrade(socket, 500, "Internal Server Error");
     }
   });
+
+  // Before the first page is asked for, so that what does not compile is said at once.
+  await localSite?.compile();
+  await siteWatcher?.start();
 
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
@@ -700,6 +727,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       await chrome?.close();
       configWatcher?.close();
       configWatcher = null;
+      siteWatcher?.close();
       for (const ws of activeSockets) {
         try {
           ws.terminate();

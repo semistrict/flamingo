@@ -19,10 +19,10 @@ import type { DatabaseObjects } from "./database-objects.ts";
 import { SiteBuildRows, type NewSiteBuild, type SiteBuildRow } from "./site-builds/rows.ts";
 import type { SiteCodeAccess } from "./site-code-access.ts";
 import type { SiteDeploys } from "./site-deploys.ts";
-import { inferSiteContentType, readSiteSettings, type SiteIndex } from "./site-serving.ts";
+import { readSiteSettings, siteFileEntries, type SiteIndex } from "./site-serving.ts";
 import type { StoredContents } from "./stored-contents.ts";
 
-export { SITE_BUILD_TABLES_SQL } from "./site-builds/rows.ts";
+export { SITE_BUILD_COLUMN_MIGRATIONS, SITE_BUILD_TABLES_SQL } from "./site-builds/rows.ts";
 
 /** How long a build may take from its creation to going live. */
 const UNPUBLISHED_BUILD_MS = 24 * 60 * 60_000;
@@ -47,6 +47,8 @@ export interface StoreSiteBuildInput extends Omit<NewSiteBuild, "files" | "force
   files: readonly SiteBuildSourceFile[];
   /** Store it even when the organization's storage quota is used up. */
   ignoreQuota?: boolean;
+  /** Keep what was stored when this fails, for the next attempt at the same build to go on from. */
+  resumable?: boolean;
 }
 
 export interface GoLiveOptions {
@@ -55,6 +57,8 @@ export interface GoLiveOptions {
   atIso: string;
   /** Someone picked a kept build: the next deploy may still build on what was live before. */
   chosen?: boolean;
+  /** The branch the build was compiled from, and the commit that branch is at now. */
+  branch?: { ref: string; commit: string };
 }
 
 export interface SiteBuildsDeps {
@@ -162,8 +166,7 @@ export class SiteBuilds {
 
   /**
    * Store a complete build and answer its ID. It shows once {@link goLiveSync} or {@link deploy} is
-   * called, and goes like an unfinished upload if neither is. After a failure, storing the same
-   * build again goes on where that one stopped.
+   * called, and goes like an unfinished upload if neither is.
    */
   async store(input: StoreSiteBuildInput): Promise<string> {
     const files: HashedSourceFile[] = [];
@@ -172,7 +175,18 @@ export class SiteBuilds {
       files.push(...hashed.filter((file) => file !== null));
     }
     const build = { ...input, force: false, files: files.map(({ path, hash, size }) => ({ path, hash, size })) };
-    const buildId = this.#rows.findUnpublishedSync(build) ?? this.#createSync(build).buildId;
+    const unfinished = input.resumable ? this.#rows.findUnpublishedSync(build) : null;
+    const buildId = unfinished ?? this.#createSync(build).buildId;
+    try {
+      await this.#storeMissing(buildId, files, input.ignoreQuota);
+    } catch (err) {
+      if (!input.resumable) this.discardSync([buildId]);
+      throw err;
+    }
+    return buildId;
+  }
+
+  async #storeMissing(buildId: string, files: readonly HashedSourceFile[], ignoreQuota?: boolean): Promise<void> {
     const byHash = new Map(files.map((file) => [file.hash, file]));
     for (const batch of inStoreBatches(this.#rows.missingSync(buildId).map((hash) => byHash.get(hash)!))) {
       const contents = await Promise.all(
@@ -182,9 +196,19 @@ export class SiteBuilds {
           return { hash, content };
         }),
       );
-      await this.#storeContents(buildId, contents, input.ignoreQuota);
+      await this.#storeContents(buildId, contents, ignoreQuota);
     }
-    return buildId;
+  }
+
+  /** The kept build compiled from what `compiledFrom` names: there is no need for another. */
+  findCompiledSync(compiledFrom: string): string | null {
+    return this.#rows.compiledSync(compiledFrom);
+  }
+
+  /** Delete those of `buildIds` that never went live: nobody is going to publish them. */
+  discardSync(buildIds: readonly string[]): void {
+    const unused = buildIds.filter((id) => this.#rows.getSync(id)?.publishedAt === null);
+    if (unused.length > 0) this.#deps.transactionSync(() => this.#removeSync(unused));
   }
 
   /**
@@ -231,10 +255,18 @@ export class SiteBuilds {
    * Call it in a transaction, which may do more; the caller has decided that the build may go live,
    * and tells the rest of the world once it is.
    */
-  goLiveSync(buildId: string, { by, atIso, chosen }: GoLiveOptions): void {
-    const build = this.#buildSync(buildId);
+  goLiveSync(buildId: string, { by, atIso, chosen, branch }: GoLiveOptions): void {
+    const { sourceCommit } = this.#buildSync(buildId);
     this.#assertComplete(buildId);
-    const deploy = { commit: build.sourceCommit, ref: null, buildId, deployedAt: atIso, deployedBy: by };
+    // A build that is used again is by now made from a later commit than when it was stored.
+    if (branch) this.#rows.setSourceCommitSync(buildId, branch.commit);
+    const deploy = {
+      commit: branch?.commit ?? sourceCommit,
+      ref: branch?.ref ?? null,
+      buildId,
+      deployedAt: atIso,
+      deployedBy: by,
+    };
     if (chosen) this.#deps.deploys.recordChoiceSync(deploy);
     else this.#deps.deploys.recordSync(deploy);
     this.#rows.markPublishedSync(buildId, atIso);
@@ -250,10 +282,9 @@ export class SiteBuilds {
       revision: buildId,
       updatedAt,
       settings: readSiteSettings(settings),
-      files: new Map(
-        this.#rows
-          .filesSync(buildId)
-          .map(({ path, hash }) => [`/${path}`, { contentId: hash, contentType: inferSiteContentType(`/${path}`) }]),
+      files: siteFileEntries(
+        this.#rows.filesSync(buildId).map(({ path, hash }) => ({ path, contentId: hash })),
+        { app: settings.app !== undefined },
       ),
       locate: async (hash) => {
         const row = this.#rows.contentSync(hash);

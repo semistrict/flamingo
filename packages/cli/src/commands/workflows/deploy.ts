@@ -16,6 +16,7 @@ import { ensureGitExcludeEntry, type GitStatusInfo } from "../../git/site-repo.t
 import { loadProject, seedProject, validateProjectOffline, type SeedProjectResult } from "../../project.ts";
 import { readProjectManifestOnly, runProjectSiteBuild } from "../../project/build.ts";
 import { unseenProjectNote, whoCanOpen } from "../../project/deploy-notes.ts";
+import { requireCompilingApp } from "../../project/site-app.ts";
 import { deriveProjectSiteName } from "../../project/site-name.ts";
 
 const deployCommand: CliCommand = {
@@ -25,8 +26,8 @@ const deployCommand: CliCommand = {
   supportsDryRun: true,
   description:
     SITE_AUTHORING_HINT +
-    "\n\nGit-native deployment for Flamingo projects: verifies a clean Git working tree, pushes HEAD to the site's built-in Git repository (atomically activating flamingo.rules, flamingo.jsonc indexes/schedules, apis/*, and bindings/* while rejecting non-fast-forward conflicts), runs site.build if configured, and optionally seeds seed.jsonc when --seed is passed." +
-    "\n\nWithout site.build, the push alone puts the site's files live. When the pushed commit does not hold exactly what the site should serve (site.build is set, the commit is not pushed to the site's main branch, the project is in a subdirectory of its repository, or the site directory has changes that are not committed), the site directory is uploaded as a build. Builds are kept outside Git: list them with `flamingo site inspect builds`, and go back to one with `flamingo site publish-build --build-id <id>`.",
+    "\n\nGit-native deployment for Flamingo projects: verifies a clean Git working tree, pushes HEAD to the site's built-in Git repository (atomically activating flamingo.rules, flamingo.jsonc indexes/schedules, apis/*, and bindings/* while rejecting non-fast-forward conflicts), compiles the site's app.jsx or app.tsx or runs site.build if configured, and optionally seeds seed.jsonc when --seed is passed." +
+    "\n\nWithout site.build, the push alone puts the site live, and Flamingo compiles its app. What does not compile is refused, and the site stays as it was. When the pushed commit does not hold exactly what the site should serve (site.build is set, the commit is not pushed to the site's main branch, the project is in a subdirectory of its repository, or the site directory has changes that are not committed), the site directory is uploaded as a build, an app compiled on this machine. Builds are kept outside Git: list them with `flamingo site inspect builds`, and go back to one with `flamingo site publish-build --build-id <id>`.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     create: { type: "boolean", description: "Create a new site from the manifest name and write .flamingo.json" },
@@ -145,6 +146,7 @@ const deployCommand: CliCommand = {
     // 2. Push before building, so that conflicts and invalid config fail early.
     const token = await ctx.resolveToken();
     if (willPush) {
+      await requireCompilingApp(targetDir);
       ctx.io.stderr(`Pushing ${commit.slice(0, 12)} → ${gitUrl} (${targetRef})...`);
       const buildFollows = buildCommand !== undefined || plannedBeforePush !== null;
       await pushSource({ git, repo, token, commit, ref: targetRef, force: isForce, buildFollows });

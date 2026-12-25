@@ -1,5 +1,6 @@
 import { FlamingoError, type SiteBuildSettings, type SiteProjectManifest } from "@flamingo/protocol";
 import type { LoadedProject } from "../project/types.ts";
+import { compileProjectApp } from "../project/site-app.ts";
 import { collectSiteFiles, type SiteFile } from "../project/site-files.ts";
 import { whyBuildIsNeeded, type DeployFacts } from "./why-build.ts";
 
@@ -7,6 +8,7 @@ import { whyBuildIsNeeded, type DeployFacts } from "./why-build.ts";
 export interface PlannedSiteBuild {
   /** Why pushing the commit is not enough. */
   reason: string;
+  /** What to serve: an app's modules compiled. */
   files: SiteFile[];
   settings: SiteBuildSettings;
 }
@@ -27,7 +29,11 @@ export async function planSiteBuild(
     });
   }
   const reason = await whyBuildIsNeeded({ ...facts, project: { ...project, siteDir }, files });
-  return reason === null ? null : { reason, files, settings: buildSettings(manifest) };
+  if (reason === null) return null;
+  const compiled = await compileProjectApp(project, files);
+  const settings = buildSettings(manifest);
+  if (!compiled) return { reason, files, settings };
+  return { reason, files: compiled.files, settings: { ...settings, app: compiled.app } };
 }
 
 function buildSettings({ site = {} }: SiteProjectManifest): SiteBuildSettings {

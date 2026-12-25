@@ -7,14 +7,20 @@
  * - `dist-browser/page-bridge.js`: generic Cap'n Web Page Bridge for sandboxed pages (IIFE).
  * - `dist-browser/ui.js`: Flamingo Hosted-Page UI Kit custom elements & helpers (ES module).
  * - `dist-browser/ui.css.txt`: Flamingo Hosted-Page UI Kit theme-integrated CSS primitives (minified).
+ * - `dist-browser/react-manifest.json`: which files of built-in React the pages of apps load.
  * Each is built separately so none needs shared chunks. The emulator's runtime builds its own set,
  * into the directory it passes as the argument.
+ *
+ * Built-in React's files are static assets of the Worker instead: `public/__flamingo/react/`. The
+ * emulator serves them itself.
  */
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { build, type InlineConfig } from "vite";
+import { copyReactFiles, writeReactManifest } from "./react-runtime.ts";
 
-const outDir = resolve(process.argv[2] ?? "dist-browser");
+const emulatorDir = process.argv[2];
+const outDir = resolve(emulatorDir ?? "dist-browser");
 
 const entries: Array<{
   entry: string;
@@ -82,3 +88,6 @@ if (!minifiedCss) {
   throw new Error("Failed to emit minified ui.css.txt from src/browser/ui-kit.css");
 }
 await writeFile(resolve(outDir, "ui.css.txt"), minifiedCss, "utf8");
+
+writeReactManifest(resolve(outDir, "react-manifest.json"));
+if (!emulatorDir) copyReactFiles(resolve("public/__flamingo/react"));

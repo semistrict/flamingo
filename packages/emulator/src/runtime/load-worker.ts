@@ -1,3 +1,5 @@
+import type { SiteCompiler } from "@flamingo/core";
+import type { SiteAppDescriptor } from "@flamingo/protocol";
 import type { RpcSessionOptions } from "capnweb";
 import "./globals.ts";
 import type { DurableObjectConstructor, NodeDurableObjectInstance } from "./sqlite-do.ts";
@@ -26,6 +28,8 @@ export interface LocalResolvedSitePage {
   comments?: boolean;
   presence?: boolean;
   themeMode?: "inherit" | "flamingo" | "none";
+  /** The page is an app's: the Worker writes its HTML from this. */
+  app?: SiteAppDescriptor;
   body?: string;
   bodyBytes?: Uint8Array<ArrayBuffer>;
 }
@@ -40,6 +44,8 @@ export interface EmulatorHooks {
   handleRequest?(request: Request, url: URL): Promise<Response | null>;
   handleRpc?(request: Request, mainTarget: unknown, options: RpcSessionOptions): Promise<Response>;
   shellBarScriptUrl?: string;
+  /** Compiles the apps in commits pushed here, where there are no isolates to do it in. */
+  siteCompiler: SiteCompiler;
   resolveLocalSitePage?(input: {
     orgId: string;
     siteId: string;

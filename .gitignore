@@ -15,6 +15,7 @@ test-results/
 !.env.example
 .DS_Store
 .cloudflare/
+apps/cloudflare/public/__flamingo/
 packages/emulator/generated/
 tests/evals/results/
 tests/e2e/build.log

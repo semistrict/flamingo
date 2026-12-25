@@ -1,4 +1,5 @@
 import type { BrowserWorker } from "@cloudflare/puppeteer";
+import type { SiteCompiler } from "@flamingo/core";
 import type { OrgThemeRecord, SiteThemeMode } from "@flamingo/protocol";
 import type { RpcSessionOptions } from "capnweb";
 import type { BrowserSession } from "./bouncer/types.ts";
@@ -29,6 +30,8 @@ export interface EmulatorHooks {
     route: string;
     viewerIsOwner: boolean;
   }): Promise<ResolvedSitePage | null>;
+  /** Compiles pushed apps where there is no {@link Env.LOADER} to do it in. */
+  siteCompiler?: SiteCompiler;
   /** True when proxying sandbox requests to a local upstream dev server (e.g. Vite HMR). */
   upstreamConfigured?: boolean;
   /** Serve `/sandbox/<token>/*` from the upstream dev server while preserving Flamingo's sandbox contract. */

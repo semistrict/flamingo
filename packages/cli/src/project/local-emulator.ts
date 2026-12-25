@@ -11,6 +11,7 @@ import {
 import type { CliIo } from "../cli-command.ts";
 import { readProjectManifestOnly, runProjectSiteBuild } from "./build.ts";
 import { loadProject, loadSeedDocuments } from "./load.ts";
+import { listSiteErrors } from "./site-app.ts";
 import { deriveProjectSiteName } from "./site-name.ts";
 
 /** A project served by the local emulator, for `flamingo dev` and `flamingo dev preview`. */
@@ -62,7 +63,7 @@ export interface ProjectEmulatorOptions
   siteDir?: string;
   /** Run `site.build` first. */
   build: boolean;
-  /** Reload rules and APIs whenever their files change. */
+  /** Whenever files change, reload rules and APIs from them, and the pages that are open. */
   watch: boolean;
 }
 
@@ -87,6 +88,14 @@ export async function startProjectEmulator(options: ProjectEmulatorOptions): Pro
     siteDir,
     loadProjectConfig: project !== null,
     watchConfig: project !== null && options.watch,
+    watchSite: options.watch,
+    onSiteCompile: (event) => {
+      if (event.ok) {
+        io.stderr("The site's app compiles again.");
+      } else {
+        io.stderr(`The site's app does not compile:\n${listSiteErrors(event.errors)}`);
+      }
+    },
     onConfigReload: (event) => {
       if (event.ok) {
         io.stderr(`Reloaded local config (${event.files.join(", ")}) into ${emulator.siteId}.`);

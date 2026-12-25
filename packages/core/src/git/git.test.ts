@@ -414,4 +414,40 @@ describe("@flamingo/core git protocol & packfile", () => {
     expect([...store.refs.keys()].filter((name) => name !== "refs/heads/b")).toEqual(moved);
     expect(store.refs.get("refs/heads/b")).toBe(second.oid);
   });
+
+  describe("a refused push with more to say than fits its status", () => {
+    const push = async (capabilities: string) => {
+      const store = new MemoryGitStore();
+      const tree = makeTree([]);
+      const commit = makeCommit(tree.oid, [], "first\n");
+      const { body } = await handleGitReceivePack(
+        store,
+        concatBytes([
+          encodePktLine(`${ZERO_OID} ${commit.oid} refs/heads/main\0${capabilities}\n`),
+          FLUSH_PKT,
+          buildPackfile([commit, tree]),
+        ]),
+        {
+          validateRefUpdates: async () =>
+            new Map([["refs/heads/main", { reason: "a.jsx:1:1: Wrong.", lines: ["a.jsx:1:1: Wrong.", "b.jsx:2:1: \u001b[2JAlso\nwrong."] }]]),
+        },
+      );
+      expect(store.refs.size).toBe(0);
+      return body;
+    };
+    const report = "unpack ok\n,ng refs/heads/main a.jsx:1:1: Wrong.\n";
+    const texts = (body: Uint8Array) => decodePktLines(body).lines.flatMap((line) => (line.kind === "data" ? [line.text] : []));
+
+    it("tells it all on the side band, a line each, with nothing that moves the cursor", async () => {
+      const [progress, status, ...rest] = texts(await push("report-status side-band-64k"));
+      expect(progress).toBe("\u0002a.jsx:1:1: Wrong.\nb.jsx:2:1: [2JAlso wrong.\n");
+      expect(texts(new TextEncoder().encode(status!.slice(1))).join()).toBe(report);
+      expect(rest).toEqual([]);
+    });
+
+    it("sends the status alone without one", async () => {
+      expect(texts(await push("report-status")).join()).toBe(report);
+      expect((await push("")).byteLength).toBe(0);
+    });
+  });
 });

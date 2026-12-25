@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { FlamingoError, PROJECT_MANIFEST_FILENAME } from "@flamingo/protocol";
+import { readProjectManifestOnly } from "./build.ts";
+import { writeEditorTypes } from "./editor-types.ts";
 import { fileExists, findManifestPath } from "./load.ts";
 import { DEFAULT_TEMPLATE, readTemplate } from "./templates.ts";
 import type { InitProjectOptions, InitProjectResult } from "./types.ts";
@@ -38,6 +40,7 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
     await writeFile(target, content, "utf8");
     written.push(path);
   }
+  written.push(...(await writeEditorTypes(root, (await readProjectManifestOnly(root))?.manifest)));
 
   const alreadyGit = await runGitSilent(["rev-parse", "--is-inside-work-tree"], root);
   const gitInitialized = !alreadyGit && (await runGitSilent(["init", "-b", "main"], root));

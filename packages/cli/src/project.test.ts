@@ -118,7 +118,7 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
     const initJson = JSON.parse(initRes.stdout) as { files: string[]; gitInitialized: boolean; next: string[] };
     expect(initJson.files).toContain("flamingo.jsonc");
     expect(initJson.files).toContain("flamingo.rules");
-    expect(initJson.files).toContain("site/index.html");
+    expect(initJson.files).toContain("site/app.jsx");
     expect(initJson.gitInitialized).toBe(true);
     const next = initJson.next.join("\n");
     expect(next.indexOf("flamingo dev")).toBeGreaterThan(-1);
@@ -133,7 +133,7 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
 
     const validation = await validateProjectOffline(projectDir);
     expect(validation.rules).toMatchObject({ valid: true });
-    expect(validation.site?.routes).toContain("/index.html");
+    expect(validation.site).toMatchObject({ app: "app.jsx", routes: ["/app.jsx"] });
   });
 
   it("supports `flamingo seed` with idempotency and offline --dry-run", async () => {

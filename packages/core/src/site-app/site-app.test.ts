@@ -1,6 +1,6 @@
 import type { CompiledSiteModule, ModuleImport, SiteSource } from "@flamingo/protocol";
 import { describe, expect, it } from "vitest";
-import { buildSiteApp, findSiteAppEntry, type SiteCompiler } from "./index.ts";
+import { buildSiteApp, compileSiteApp, findSiteAppEntry, MAX_SITE_APP_SOURCE_BYTES, type SiteCompiler } from "./index.ts";
 
 // With the real compiler: packages/code-compiler/site-app.test.ts.
 
@@ -79,4 +79,46 @@ describe("calls of the compiler", () => {
 it("finds the entry that makes a site an app", () => {
   expect(findSiteAppEntry(["index.html", "app.js", "parts/app.jsx"])).toBeNull();
   expect(findSiteAppEntry(["a.css", "app.tsx"])).toBe("app.tsx");
+});
+
+describe("a site that is not in memory", () => {
+  const sources = (files: Record<string, Uint8Array>) => {
+    const read: string[] = [];
+    return {
+      read,
+      input: {
+        compiler: fakeCompiler(),
+        paths: new Set(Object.keys(files)),
+        read: async (path: string) => (read.push(path), files[path]!),
+      },
+    };
+  };
+  const text = (source: string) => new TextEncoder().encode(source);
+
+  it("has only its modules read, and only compiled ones answered", async () => {
+    const { read, input } = sources({ "app.jsx": text("static a.js,asset big.png"), "a.js": text(""), "big.png": text("x"), "b.js": text("") });
+    const compiled = await compileSiteApp(input);
+    expect(compiled).toMatchObject({ ok: true, app: { modules: ["app.jsx", "a.js"] } });
+    expect(compiled.ok && [...compiled.modules.keys()]).toEqual(["app.jsx"]);
+    expect(read).toEqual(["app.jsx", "a.js"]);
+  });
+
+  it("is refused by its largest module when there is too much to compile", async () => {
+    const { read, input } = sources({
+      "app.jsx": text(""),
+      "data.ts": new Uint8Array(MAX_SITE_APP_SOURCE_BYTES),
+      "more.ts": text("static app.jsx"),
+      "unread.ts": text(""),
+    });
+    const compiled = await compileSiteApp({ ...input, dir: "web" });
+    expect(compiled).toEqual({ ok: false, errors: [expect.objectContaining({ path: "web/data.ts", hint: expect.stringContaining("records") })] });
+    expect(input.compiler.calls).toEqual([]);
+    expect(read).not.toContain("unread.ts");
+  });
+});
+
+it("refuses 'spa: false', which an app cannot have", async () => {
+  const input = { files: new Map([["app.jsx", new Uint8Array()]]), compiler: fakeCompiler() };
+  expect(await buildSiteApp({ ...input, spa: true })).toMatchObject({ ok: true });
+  expect(await buildSiteApp({ ...input, spa: false })).toEqual({ ok: false, errors: [expect.objectContaining({ path: "flamingo.jsonc" })] });
 });

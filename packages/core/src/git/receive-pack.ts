@@ -10,13 +10,21 @@ import type { GitRefUpdateCommand, GitRefUpdateResult, GitRepoStore } from "./re
 export interface GitReceivePackOptions extends Omit<ParsePackfileOptions, "resolveExternalBase"> {
   /**
    * Optional pre-receive validation hook invoked after packfile objects are stored and before
-   * `store.applyRefUpdates` advances refs. Return a map of `refName -> errorMessage` to reject
-   * specific ref updates cleanly (`ng <ref> <message>`) without modifying `_git_refs`.
+   * `store.applyRefUpdates` advances refs. Return the refusals by ref name to reject specific ref
+   * updates cleanly (`ng <ref> <reason>`) without modifying `_git_refs`.
    */
   validateRefUpdates?: (
     commands: readonly GitRefUpdateCommand[],
     options: { atomic: boolean },
-  ) => Promise<ReadonlyMap<string, string> | void>;
+  ) => Promise<ReadonlyMap<string, GitRefRefusal> | void>;
+}
+
+/** Why a ref does not move. */
+export interface GitRefRefusal {
+  /** For the ref's status, which is one line. */
+  reason: string;
+  /** All there is to say, when that is more than fits there: the pusher sees each as a `remote:` line. */
+  lines?: readonly string[];
 }
 
 /** Handle `POST /git-receive-pack`. */
@@ -42,15 +50,19 @@ export async function handleGitReceivePack(
   ]);
   return {
     contentType: "application/x-git-receive-pack-result",
-    body: encodeReport(report, request.capabilities),
+    body: encodeReport(report, push.lines, request.capabilities),
     updatedRefs: [...push.open],
     results,
   };
 }
 
-function encodeReport(report: Uint8Array, capabilities: ReadonlySet<string>): Uint8Array {
-  if (!capabilities.has("report-status")) return new Uint8Array(0);
-  return capabilities.has("side-band-64k") ? concatBytes([encodeSideband(1, report), FLUSH_PKT]) : report;
+/** Without a side band there is no place for `lines`, and the report has only what fits a status. */
+function encodeReport(report: Uint8Array, lines: readonly string[], capabilities: ReadonlySet<string>): Uint8Array {
+  const reported = capabilities.has("report-status") ? report : new Uint8Array(0);
+  if (!capabilities.has("side-band-64k")) return reported;
+  if (reported.byteLength === 0 && lines.length === 0) return reported;
+  const progress = new TextEncoder().encode(lines.map((line) => `${line}\n`).join(""));
+  return concatBytes([encodeSideband(2, progress), encodeSideband(1, reported), FLUSH_PKT]);
 }
 
 /** The updates of one push, and why those that failed did. */
@@ -58,6 +70,8 @@ class PendingPush {
   readonly atomic: boolean;
   readonly #commands: readonly GitRefUpdateCommand[];
   readonly #refusals = new Map<string, string>();
+  /** What the pusher is told besides each ref's status. */
+  readonly lines: string[] = [];
 
   constructor(commands: readonly GitRefUpdateCommand[], atomic: boolean) {
     this.#commands = commands;
@@ -70,8 +84,10 @@ class PendingPush {
     return this.#commands.filter((command) => !this.#refusals.has(command.refName));
   }
 
-  refuse(refName: string, reason: string): void {
-    if (!this.#refusals.has(refName)) this.#refusals.set(refName, toStatusText(reason));
+  refuse(refName: string, reason: string, lines: readonly string[] = []): void {
+    if (this.#refusals.has(refName)) return;
+    this.#refusals.set(refName, toStatusText(reason));
+    this.lines.push(...lines.map(toProgressLine));
   }
 
   refuseAll(reason: string): void {
@@ -143,7 +159,7 @@ async function receive(
   if (options.validateRefUpdates && push.open.length > 0) {
     try {
       const refusals = await options.validateRefUpdates(push.open, { atomic: push.atomic });
-      for (const [refName, reason] of refusals ?? []) push.refuse(refName, reason);
+      for (const [refName, { reason, lines }] of refusals ?? []) push.refuse(refName, reason, lines);
     } catch (err) {
       push.refuseAll(err instanceof Error ? err.message : String(err));
     }
@@ -245,4 +261,14 @@ function parsePushRequest(requestBody: Uint8Array): PushRequest {
 /** A reason as it fits on one line of the status report. */
 function toStatusText(message: string): string {
   return message.replace(/\s+/g, " ").trim().slice(0, 1000) || "rejected";
+}
+
+const MAX_PROGRESS_LINE = 2000;
+
+/**
+ * One line of the pusher's terminal. Control characters are left out: some of them, such as those
+ * of a file's name or its text, would let what is pushed write anywhere on the screen.
+ */
+function toProgressLine(line: string): string {
+  return line.replace(/\s+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trimEnd().slice(0, MAX_PROGRESS_LINE);
 }

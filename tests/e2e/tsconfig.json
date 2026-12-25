@@ -4,7 +4,8 @@
     "types": ["node"],
     // Run by Playwright's loader (never Node's type stripping); `@flamingo/client` sources use parameter properties.
     "erasableSyntaxOnly": false,
-    "rootDir": "."
+    // A spec runs in the page what the Worker does.
+    "rootDir": "../.."
   },
   "include": ["src/**/*.ts", "playwright.config.ts"]
 }
