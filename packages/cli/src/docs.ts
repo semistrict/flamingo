@@ -239,9 +239,10 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
 - **Media & large binaries belong in \`$asset\`, never Git:** Git enforces a **2 MiB per-file limit** (source code, HTML/CSS/JS, config, and small static UI assets only). Upload videos, audio, PDFs, large images, and user files with \`npx @semistrict/flamingo assets put\` (or \`assets_write\` / \`Asset.fromFile()\`), store \`{ "$asset": "ast_..." }\` on a record, and pass the expanded \`record.data.<field>.url\` directly to \`<video src>\`, \`<audio src>\`, or \`<img src>\` — download URLs live on Flamingo's own origin (\`/v1/assets/get/...\`, allowed by sandbox CSP \`'self'\`) and support full HTTP \`Range\` (\`206\`) scrubbing up to 5 GiB.
 - Inside a hosted page:
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
-  - **Write it in React** as \`site/app.jsx\` (or \`app.tsx\`): no \`package.json\`, no build. It may import \`react\`, \`flamingo/react\` and its own files. \`dev\`, \`git push\` and \`deploy\` compile it, and report mistakes with file and line. See \`npx @semistrict/flamingo docs react\`.
+  - **Write it in React** as \`site/app.jsx\` (or \`app.tsx\`): no \`package.json\`, no build. It may import \`react\`, \`flamingo/react\`, \`flamingo/charts\`, \`flamingo/icons/<name>\` and its own files. \`dev\`, \`git push\` and \`deploy\` compile it, and report mistakes with file and line. See \`npx @semistrict/flamingo docs react\`.
   - \`useSite()\` gives \`db\` and \`site\` as the current viewer; \`useLive("tasks", { orderBy, limit })\` gives records that stay up to date; \`useAction(fn)\` runs a write and shows its failure.
   - Use the components of \`flamingo/react\` (\`Page\`, \`Stack\`, \`Card\`, \`Button\`, \`Field\`, \`Input\`, \`Select\`, \`Dialog\`, \`Menu\`, \`Tabs\`, \`Table\`, \`Badge\`, \`Markdown\`, \`Code\`, \`Diagram\`, \`toast()\`, \`confirm()\`) before writing your own.
+  - Charts come from \`flamingo/charts\` (\`<Chart type="line" data={rows} x="month" y="total" series="team" aria-label="…" />\`; also \`bar\`, \`area\`, \`donut\`, \`Sparkline\`), and icons from \`flamingo/icons/<name>\` (\`import Rocket from "flamingo/icons/rocket"\`, named as on lucide.dev/icons). Do not draw either by hand. A page loads only those it imports.
   - A static page can be plain \`index.html\` with \`/__flamingo/ui.css\` and its \`fl-\` classes. A script there connects with \`import { createSiteClient } from "/__flamingo/client.js"; const { db, site } = await createSiteClient();\`
   - For other npm packages, \`npx @semistrict/flamingo eject\` turns the site into a Vite project; the code stays as it is.
   - Outside React, prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs. All queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
@@ -339,7 +340,7 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
     );
   }
   \`\`\`
-- It may import \`react\`, \`flamingo/react\` and the site's own files. For other npm packages, run \`npx @semistrict/flamingo eject\`. All hooks and components: \`npx @semistrict/flamingo docs react\`.
+- It may import \`react\`, \`flamingo/react\`, \`flamingo/charts\` for charts, \`flamingo/icons/<name>\` for icons (named as on lucide.dev/icons), and the site's own files. For other npm packages, run \`npx @semistrict/flamingo eject\`. All hooks and components: \`npx @semistrict/flamingo docs react\`.
 - Load Google Fonts from \`/fonts/css2?family=Inter:wght@400;700&display=swap\`.
 - Always use relative links (\`./app.js\`, \`./styles.css\`). Trigger file downloads with \`site.download(data, filename)\`.
 - Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.
