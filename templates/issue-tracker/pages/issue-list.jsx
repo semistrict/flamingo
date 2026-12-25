@@ -1,11 +1,14 @@
 import { useState } from "react";
 import { Badge, Button } from "flamingo/react";
-import { Assignee, Dot, LabelBadges, PriorityButton, StatusButton } from "./issue-marks.jsx";
+import ChevronDown from "flamingo/icons/chevron-down";
+import ChevronRight from "flamingo/icons/chevron-right";
+import Plus from "flamingo/icons/plus";
+import { Assignee, Dot, LabelBadges, Mark, PriorityButton, StatusButton } from "./issue-marks.jsx";
 import { STATUSES, statusOf } from "./issues.js";
 import { useWorkspace } from "./workspace.jsx";
 
 /** Issues in groups by status, which fold. */
-export function IssueList({ issues, selectedId, onOpen, onCreate, searching }) {
+export function IssueList({ issues, selectedKey, onOpen, onCreate, searching }) {
   const [folded, setFolded] = useState([]);
   const toggle = (id) => setFolded(folded.includes(id) ? folded.filter((other) => other !== id) : [...folded, id]);
 
@@ -17,13 +20,14 @@ export function IssueList({ issues, selectedId, onOpen, onCreate, searching }) {
       <section className="status-group" key={status.id} aria-label={status.label}>
         <header className="status-header">
           <button type="button" className="fold" aria-expanded={isOpen} onClick={() => toggle(status.id)}>
-            <span style={{ color: status.color }}>{status.symbol}</span>
+            {isOpen ? <ChevronDown /> : <ChevronRight />}
+            <Mark of={status} />
             {status.label}
             <Badge>{rows.length}</Badge>
           </button>
-          <Button size="sm" variant="ghost" icon="+" label={`Add to ${status.label}`} onClick={() => onCreate(status.id)} />
+          <Button size="sm" variant="ghost" icon={<Plus />} label={`Add to ${status.label}`} onClick={() => onCreate(status.id)} />
         </header>
-        {isOpen && rows.map((issue) => <IssueRow key={issue.id} issue={issue} selected={issue.id === selectedId} onOpen={onOpen} />)}
+        {isOpen && rows.map((issue) => <IssueRow key={issue.id} issue={issue} selected={issue.data.identifier === selectedKey} onOpen={onOpen} />)}
       </section>
     );
   });
@@ -34,7 +38,7 @@ function IssueRow({ issue, selected, onOpen }) {
   const { identifier, title, projectId, estimate } = issue.data;
   const project = projects.byId.get(projectId);
   return (
-    <div className={selected ? "issue-row selected" : "issue-row"} onClick={() => onOpen(issue.id)}>
+    <div className={selected ? "issue-row selected" : "issue-row"} onClick={() => onOpen(identifier)}>
       <PriorityButton issue={issue} />
       <span className="issue-id">{identifier}</span>
       <StatusButton issue={issue} />

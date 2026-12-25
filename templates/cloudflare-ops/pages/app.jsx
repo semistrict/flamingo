@@ -1,6 +1,7 @@
 // The page shows the last snapshot, which the CLOUDFLARE binding took: it never talks to Cloudflare
 // itself, and there is no token to find in it. Every open page changes when anyone syncs.
 import { Badge, Button, Page, Row, Select, Stack } from "flamingo/react";
+import { Charts } from "./charts.jsx";
 import { Inventory } from "./inventory.jsx";
 import { Setup } from "./setup.jsx";
 import { Summary } from "./summary.jsx";
@@ -50,6 +51,7 @@ export default function App() {
           </div>
         )}
         <Summary snapshot={snapshot} accountId={accountId} />
+        <Charts accountId={accountId} />
         <Inventory accountId={accountId} />
       </Stack>
     </Page>

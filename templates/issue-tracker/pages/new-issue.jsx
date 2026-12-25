@@ -16,11 +16,11 @@ export function NewIssue({ team, status, onCreated, onClose }) {
     const owner = teams.byId.get(teamId);
     if (!owner) throw new Error("Choose a team for the issue.");
     // The binding mints the number ("ENG-110"): the page never picks one. What it returns is the issue
-    // itself, so asking for both takes one trip.
+    // itself, so filing it and asking for its number take one trip.
     const issue = tracker().team(owner.data.key).file(title.trim(), fields);
-    const [id, identifier] = await Promise.all([issue.id, issue.identifier]);
+    const identifier = await issue.identifier;
     toast(`Created ${identifier}`);
-    onCreated(id);
+    onCreated(identifier);
     onClose();
   });
 

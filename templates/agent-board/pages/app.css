@@ -1,13 +1,18 @@
-h1, h2, h3, p { margin: 0; }
-h1 { font-size: 1.3rem; font-weight: 650; letter-spacing: -0.02em; }
-h2 { font-size: 0.75rem; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-foreground); }
+.board { --fl-page-max: 1200px; }
+h1, h2, h3 { margin: 0; }
+h1 { font-size: 1.35rem; font-weight: 650; letter-spacing: -0.02em; }
+section h2 { display: flex; align-items: center; gap: 6px; font-size: 0.82rem; font-weight: 600; color: var(--muted-foreground); }
 h3 { font-size: 0.9rem; font-weight: 600; line-height: 1.35; }
-.muted { margin-top: 2px; font-size: 0.8rem; line-height: 1.45; color: var(--muted-foreground); }
-header .muted { font-size: 0.85rem; }
+section p { margin: 6px 0 0; font-size: 0.875rem; }
+.muted { margin: 2px 0 0; font-size: 0.8rem; line-height: 1.45; color: var(--muted-foreground); }
 
-nav { display: flex; flex-wrap: wrap; gap: 6px; }
-nav .fl-btn[aria-pressed="true"] { border-color: var(--primary); color: var(--primary); background: var(--accent-surface, var(--accent)); }
+.columns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: start; }
+@media (max-width: 960px) { .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .columns { grid-template-columns: minmax(0, 1fr); } }
 
-.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 16px; align-items: start; }
-.task { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--background); }
-.task .fl-row { gap: 4px; }
+.task { display: grid; gap: 8px; width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--background); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color 140ms ease; }
+.task:hover { border-color: color-mix(in oklab, var(--border) 50%, var(--foreground)); }
+.task:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.clamp { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.holder { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.8rem; }
+.reply { padding-left: 12px; border-left: 2px solid var(--border); font-size: 0.875rem; }

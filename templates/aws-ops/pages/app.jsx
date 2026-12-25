@@ -1,6 +1,7 @@
 // The page shows the last snapshot, which the AWS_OPS binding took: it never talks to AWS itself, and
 // there is no key to find in it. Every open page changes when anyone syncs.
 import { Badge, Button, Page, Row, Select, Stack } from "flamingo/react";
+import { Charts } from "./charts.jsx";
 import { Inventory } from "./inventory.jsx";
 import { Setup } from "./setup.jsx";
 import { Summary } from "./summary.jsx";
@@ -51,6 +52,7 @@ export default function App() {
           </div>
         )}
         <Summary snapshot={snapshot} />
+        <Charts />
         <Inventory />
       </Stack>
     </Page>

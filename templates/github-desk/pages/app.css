@@ -1,5 +1,6 @@
 .desk { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 100vh; }
 aside { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px; background: var(--card); border-right: 1px solid var(--border); }
+.menu-button { display: none; margin-left: auto; }
 main { min-width: 0; max-width: 1040px; padding: 24px 28px 48px; }
 h1 { margin: 0; font-size: 22px; }
 h1 a { color: inherit; text-decoration: none; }
@@ -11,16 +12,19 @@ main h2 { display: flex; align-items: center; gap: 8px; margin: 28px 0 10px; fon
 .avatar, .nav-link:hover, .nav-link[aria-current] { background: color-mix(in oklab, var(--primary) 14%, transparent); }
 .avatar, .nav-link[aria-current] { color: var(--primary); }
 .side-title { margin: 4px 0 6px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); }
-.nav-link { display: flex; justify-content: space-between; gap: 6px; padding: 6px 10px; border-radius: var(--radius); color: inherit; text-decoration: none; white-space: nowrap; }
-.nav-link span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.nav-link { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius); color: inherit; text-decoration: none; white-space: nowrap; }
+.nav-link span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .rows { padding: 0; }
 .rows > * { margin: 0; padding: 11px 14px; }
 .rows > * + * { border-top: 1px solid var(--border); }
 .item-title { color: inherit; font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+.item-title .open { color: var(--success); }
 .item-title:hover { color: var(--primary); }
 .rows form, .note { margin: 8px 0 0; }
 .note { padding: 7px 10px; border-radius: var(--radius); background: color-mix(in oklab, var(--primary) 14%, transparent); font-size: 13px; white-space: pre-wrap; }
+
+.posted { margin: 0 auto 0 0; }
 
 .two-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 
@@ -28,5 +32,7 @@ main h2 { display: flex; align-items: center; gap: 8px; margin: 28px 0 10px; fon
   .desk, .two-columns { grid-template-columns: minmax(0, 1fr); }
   .desk { align-content: start; }
   aside { border-right: 0; border-bottom: 1px solid var(--border); }
+  aside:not(.shown) > :not(.me) { display: none; }
+  .menu-button { display: inline-flex; }
   main { padding: 18px 16px 40px; }
 }

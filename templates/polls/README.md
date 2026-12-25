@@ -11,7 +11,7 @@ stored binding is the only way to it, for the page and for agents alike.
   `env.CALLER`: one ballot per person (voting again changes your vote), totals for everyone,
   individual ballots for no one, and closing for whoever opened the poll (or an owner).
 - **The page uses it as objects:** its components take `POLLS` from `useEnv()` and call
-  `POLLS.open(question, choices)`, `POLLS.poll(id).vote(choice)` and `POLLS.poll(id).close()`.
+  `POLLS.open(question, choices, closesAt)`, `POLLS.poll(id).vote(choice)` and `POLLS.poll(id).close()`.
   Calls on a result it has not awaited are pipelined, so `poll(id).vote(choice)` is one round trip.
 - **Pushed, never polled:** `useWatch()` in `pages/app.jsx` hands `POLLS.watch(…)` a function, and
   POLLS calls it with the viewer's poll list now and after every change, whoever makes it (another

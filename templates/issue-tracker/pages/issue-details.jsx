@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Button, Input, Row, toast, useAction } from "flamingo/react";
 import { Editor } from "flamingo/editor";
+import Trash from "flamingo/icons/trash-2";
+import X from "flamingo/icons/x";
 import { Comments } from "./comments.jsx";
 import { IssueSelect } from "./issue-fields.jsx";
 import { LabelPicker } from "./issue-marks.jsx";
@@ -24,14 +26,22 @@ export function IssueDetails({ issue, onClose }) {
       <header className="details-header">
         <span className="issue-id">{identifier}</span>
         <Row gap="sm" nowrap>
-          <Button size="sm" variant="ghost" className="fl-btn-destructive" title="Delete issue" disabled={remove.pending} onClick={remove.run}>
-            Delete
-          </Button>
-          <Button size="sm" variant="ghost" icon="✕" label="Close (Esc)" onClick={onClose} />
+          <Button size="sm" variant="ghost" icon={<Trash />} label="Delete issue" disabled={remove.pending} onClick={remove.run} />
+          <Button size="sm" variant="ghost" icon={<X />} label="Close (Esc)" onClick={onClose} />
         </Row>
       </header>
       <div className="details-body">
-        <input {...titleField} className="details-title" aria-label="Title" onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()} />
+        <textarea
+          {...titleField}
+          rows={1}
+          className="details-title"
+          aria-label="Title"
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            event.currentTarget.blur();
+          }}
+        />
         <Editor {...descriptionField} aria-label="Description" placeholder="Add a description…" />
         <div className="properties">
           <span>Status</span>

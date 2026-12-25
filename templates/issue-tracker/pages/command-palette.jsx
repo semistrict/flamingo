@@ -1,81 +1,59 @@
-import { useState } from "react";
-import { Dialog } from "flamingo/react";
+import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "flamingo/command";
+import Kanban from "flamingo/icons/square-kanban";
+import List from "flamingo/icons/list";
+import Plus from "flamingo/icons/plus";
+import { Dot, Mark } from "./issue-marks.jsx";
 import { statusOf, VIEWS } from "./issues.js";
 import { useWorkspace } from "./workspace.jsx";
 
-const MOST = 14;
-
-/** ⌘K: every command, project and issue, to find by typing and run with Enter. */
-export function CommandPalette({ display, onDisplay, onScope, onOpen, onCreate, onClose }) {
+/** ⌘K: every command, view, project and issue, to find by typing and run with Enter. */
+export function CommandPalette({ open, onOpenChange, display, onDisplay, onScope, onIssue, onCreate }) {
   const { projects, issues } = useWorkspace();
-  const [text, setText] = useState("");
-  const [at, setAt] = useState(0);
-
-  const commands = [
-    { id: "new", icon: "+", label: "Create new issue", hint: "C", run: onCreate },
-    { id: "display", icon: "⊞", label: `Switch to ${display === "list" ? "Board" : "List"} view`, hint: "B", run: onDisplay },
-    ...VIEWS.map(({ id, icon, title }) => ({ id, icon, label: `Go to ${title}`, run: () => onScope({ kind: "view", id }) })),
-    ...projects.records.map(({ id, data }) => ({ id, icon: "◆", label: `Project: ${data.name}`, run: () => onScope({ kind: "project", id }) })),
-    ...issues.records.map((issue) => ({
-      id: issue.id,
-      icon: statusOf(issue).symbol,
-      label: `${issue.data.identifier} ${issue.data.title}`,
-      hint: issue.data.assignee || "Unassigned",
-      run: () => onOpen(issue.id),
-    })),
-  ];
-  const words = text.trim().toLowerCase();
-  const found = commands.filter(({ label, hint = "" }) => `${label} ${hint}`.toLowerCase().includes(words)).slice(0, MOST);
-
-  const choose = (command) => {
-    onClose();
-    command?.run();
+  const does = (run) => () => {
+    onOpenChange(false);
+    run();
   };
-  const onKeyDown = (event) => {
-    if (event.nativeEvent.isComposing) return;
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (step) setAt(Math.max(0, Math.min(at + step, found.length - 1)));
-    else if (event.key === "Enter") choose(found[at]);
-    else return;
-    event.preventDefault();
-  };
+  const other = display === "list" ? { name: "Board", Icon: Kanban } : { name: "List", Icon: List };
 
   return (
-    <Dialog open onClose={onClose} aria-label="Command palette" className="palette" style={{ width: 560 }}>
-      <input
-        role="combobox"
-        aria-expanded
-        aria-controls="commands"
-        aria-activedescendant={found[at] && `command-${at}`}
-        aria-label="Command or issue"
-        placeholder="Type a command or search issues…"
-        value={text}
-        onChange={(event) => {
-          setText(event.target.value);
-          setAt(0);
-        }}
-        onKeyDown={onKeyDown}
-      />
-      <div id="commands" role="listbox" aria-label="Commands and issues">
-        {found.map((command, index) => (
-          <div
-            key={command.id}
-            id={`command-${index}`}
-            role="option"
-            aria-selected={index === at}
-            ref={(element) => {
-              if (index === at) element?.scrollIntoView({ block: "nearest" });
-            }}
-            onMouseMove={() => setAt(index)}
-            onClick={() => choose(command)}
-          >
-            <span>{command.icon}</span>
-            <span className="palette-label">{command.label}</span>
-            <span className="muted">{command.hint}</span>
-          </div>
-        ))}
-        {found.length === 0 && <p className="muted">No matching commands or issues.</p>}
-      </div>
-    </Dialog>
+    <CommandDialog open={open} onOpenChange={onOpenChange}>
+      <CommandInput aria-label="Command or issue" placeholder="Type a command or search issues…" />
+      <CommandList>
+        <CommandEmpty>No matching commands or issues.</CommandEmpty>
+        <CommandGroup heading="Commands">
+          <CommandItem keywords={["add", "file"]} onSelect={does(onCreate)}>
+            <Plus /> Create new issue <CommandShortcut>C</CommandShortcut>
+          </CommandItem>
+          <CommandItem onSelect={does(onDisplay)}>
+            <other.Icon /> Switch to {other.name} view <CommandShortcut>B</CommandShortcut>
+          </CommandItem>
+        </CommandGroup>
+        <CommandGroup heading="Go to">
+          {VIEWS.map(({ id, title, Icon }) => (
+            <CommandItem key={id} value={`view ${id}`} keywords={[title]} onSelect={does(() => onScope({ kind: "view", id }))}>
+              <Icon /> {title}
+            </CommandItem>
+          ))}
+          {projects.records.map(({ id, data }) => (
+            <CommandItem key={id} value={`project ${id}`} keywords={[data.name]} onSelect={does(() => onScope({ kind: "project", id }))}>
+              <Dot color={data.color} /> {data.name}
+            </CommandItem>
+          ))}
+        </CommandGroup>
+        <CommandGroup heading="Issues">
+          {issues.records.map((issue) => {
+            const { identifier, title, assignee } = issue.data;
+            return (
+              <CommandItem key={issue.id} value={issue.id} keywords={[identifier, title, assignee ?? ""]} onSelect={does(() => onIssue(identifier))}>
+                <Mark of={statusOf(issue)} />
+                <span className="issue-id">{identifier}</span>
+                <span className="issue-title">{title}</span>
+                <CommandShortcut>{assignee || "Unassigned"}</CommandShortcut>
+              </CommandItem>
+            );
+          })}
+        </CommandGroup>
+      </CommandList>
+    </CommandDialog>
   );
 }

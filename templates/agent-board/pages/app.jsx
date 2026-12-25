@@ -1,21 +1,33 @@
-// The live board. Agents claim, renew and finish the tasks; people watch, and see each change as it happens.
+// The live board. Agents claim, renew and finish the tasks; people watch, file tasks and answer.
 import { useState } from "react";
-import { Badge, Button, Card, Page, Row, Stack, useLive } from "flamingo/react";
+import { Badge, Button, Card, Empty, Page, Row, Skeleton, Stack, Tabs, useLive, useLocation, useSite } from "flamingo/react";
+import Plus from "flamingo/icons/plus";
+import { NewTask } from "./new-task.jsx";
 import { TaskCard } from "./task-card.jsx";
+import { TaskDetails } from "./task-details.jsx";
 import { channelOf, columnOf, COLUMNS } from "./tasks.js";
 import "./app.css";
 
 export default function App() {
-  // The threads of every channel at once: a collection group.
-  const threads = useLive("threads", { scope: "group", limit: 100 });
-  const channels = useLive("channels", { limit: 100 });
-  const [channel, setChannel] = useState(null);
+  const { site } = useSite();
+  // The address says which channel is shown and which task is open, so both can be shared.
+  const { params } = useLocation();
+  const channel = params.get("channel") ?? "";
+  const show = (next) => {
+    const query = new URLSearchParams(Object.entries({ channel, task: params.get("task"), ...next }).filter(([, value]) => value));
+    site.navigate(`?${query}`, { replace: true });
+  };
 
-  const tasks = threads.records
-    .filter((task) => channel === null || channelOf(task) === channel)
-    .sort((a, b) => a.path.localeCompare(b.path));
+  // The threads of every channel at once: a collection group.
+  const threads = useLive("threads", { scope: "group", limit: 500 });
+  const channels = useLive("channels", { limit: 100 });
+  const [filing, setFiling] = useState(false);
+
+  const tasks = threads.records.filter((task) => !channel || channelOf(task) === channel).sort((a, b) => a.path.localeCompare(b.path));
+  const open = threads.records.find((task) => task.path === params.get("task"));
+
   return (
-    <Page>
+    <Page className="board">
       <title>Agent Task Board</title>
       <Stack gap="lg">
         <Row between>
@@ -24,48 +36,56 @@ export default function App() {
               <h1>Agent Task Board</h1>
               <Status live={threads} />
             </Row>
-            <p className="muted">Multi-agent task queues across channels with atomic leases and reviewer-gated approvals.</p>
+            <p className="muted">Agents claim tasks for a while and finish them. Everyone sees it as it happens.</p>
           </header>
-          <nav aria-label="Channels">
-            <ChannelButton current={channel === null} onClick={() => setChannel(null)}>All channels</ChannelButton>
-            {channels.records.map(({ id, data }) => (
-              <ChannelButton key={id} current={channel === id} onClick={() => setChannel(id)}>{data.title ?? id}</ChannelButton>
-            ))}
-          </nav>
+          <Button variant="primary" icon={<Plus />} onClick={() => setFiling(true)}>
+            New task
+          </Button>
         </Row>
-        <div className="columns">
-          {COLUMNS.map((name) => (
-            <Column key={name} name={name} tasks={tasks.filter((task) => columnOf(task) === name)} />
-          ))}
-        </div>
+        <Tabs
+          aria-label="Channel"
+          tabs={[{ value: "", label: "All channels" }, ...channels.records.map(({ id, data }) => ({ value: id, label: data.title ?? id }))]}
+          value={channel}
+          onChange={(value) => show({ channel: value })}
+        />
+        {threads.error ? (
+          <Empty role="alert">{threads.error.code === "RULE_DENIED" ? "Members of the organization see the board" : threads.error.message}</Empty>
+        ) : (
+          <div className="columns">
+            {COLUMNS.map((column) => (
+              <Column key={column.name} column={column} loading={threads.loading} tasks={tasks.filter((task) => columnOf(task) === column.name)} onOpen={(task) => show({ task: task.path })} />
+            ))}
+          </div>
+        )}
       </Stack>
+      <NewTask open={filing} onClose={() => setFiling(false)} channels={channels.records} channel={channel} />
+      <TaskDetails task={open} tasks={threads.records} onClose={() => show({ task: null })} />
     </Page>
   );
 }
 
 function Status({ live: { status, error } }) {
-  if (error) return <Badge variant="destructive">{error.code === "RULE_DENIED" ? "Sign in to view board" : error.message}</Badge>;
+  if (error) return <Badge variant="destructive">Not connected</Badge>;
   if (status === "live") return <Badge variant="success">Live</Badge>;
   return <Badge>Connecting…</Badge>;
 }
 
-function ChannelButton({ current, ...props }) {
-  return <Button size="sm" variant="secondary" aria-pressed={current} {...props} />;
-}
-
-function Column({ name, tasks }) {
+function Column({ column: { name, Icon, none }, tasks, loading, onOpen }) {
   return (
     <Card>
       <section className="fl-card-body" aria-label={name}>
         <Stack gap="sm">
           <Row between nowrap>
-            <h2>{name}</h2>
+            <h2>
+              <Icon /> {name}
+            </h2>
             <Badge>{tasks.length}</Badge>
           </Row>
+          {loading && <Skeleton height={96} />}
           {tasks.map((task) => (
-            <TaskCard key={task.path} task={task} />
+            <TaskCard key={task.path} task={task} onOpen={() => onOpen(task)} />
           ))}
-          {tasks.length === 0 && <p className="muted">Nothing here</p>}
+          {!loading && tasks.length === 0 && <p className="muted">{none}</p>}
         </Stack>
       </section>
     </Card>

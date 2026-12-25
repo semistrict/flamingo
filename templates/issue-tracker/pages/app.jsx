@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Button, Empty, Kbd, useShortcuts } from "flamingo/react";
+import { Button, Empty, Kbd, useLocation, useShortcuts, useSite } from "flamingo/react";
 import { CommandPalette } from "./command-palette.jsx";
 import { IssueBoard } from "./issue-board.jsx";
 import { IssueDetails } from "./issue-details.jsx";
@@ -21,34 +21,38 @@ export default function App() {
 }
 
 function Tracker() {
+  const { site } = useSite();
   const { issues, me, editIssue } = useWorkspace();
+  // The open issue is in the address, "?issue=ENG-101", so a link leads to it.
+  const { params } = useLocation();
+  const openKey = params.get("issue");
   const [team, setTeam] = useState(null);
   const [scope, setScope] = useState({ kind: "view", id: "all" });
   const [filters, setFilters] = useState(NO_FILTERS);
   const [display, setDisplay] = useState("list");
-  const [selectedId, setSelectedId] = useState(null);
-  const [openId, setOpenId] = useState(null);
+  /** The identifier of the row or card the keys act on. */
+  const [selectedKey, setSelectedKey] = useState(openKey);
   /** The status a new issue starts with, while its form is open. */
   const [creating, setCreating] = useState(null);
   const [commanding, setCommanding] = useState(false);
   const search = useRef(null);
 
   const shown = select(issues.records, { team, scope, me, filters });
-  const selected = shown.find(({ id }) => id === selectedId);
-  const opened = issues.byId.get(openId);
+  const selected = shown.find(({ data }) => data.identifier === selectedKey);
+  const opened = issues.records.find(({ data }) => data.identifier === openKey);
 
-  const open = (id) => {
-    setSelectedId(id);
-    setOpenId(id);
+  const open = (key) => {
+    setSelectedKey(key);
+    site.navigate(`?issue=${key}`, { replace: true });
   };
   const close = () => {
     // Leaving a field is what saves it.
     document.activeElement?.blur();
-    setOpenId(null);
+    site.navigate("?", { replace: true });
   };
   const step = (by) => () => {
     const at = shown.indexOf(selected);
-    setSelectedId(shown[Math.max(0, Math.min(at + by, shown.length - 1))]?.id ?? null);
+    setSelectedKey(shown[Math.max(0, Math.min(at + by, shown.length - 1))]?.data.identifier ?? null);
   };
   const toggleDisplay = () => setDisplay(display === "list" ? "board" : "list");
 
@@ -61,7 +65,7 @@ function Tracker() {
     ArrowDown: step(1),
     k: step(-1),
     ArrowUp: step(-1),
-    Enter: selected && (() => open(selected.id)),
+    Enter: selected && (() => open(selected.data.identifier)),
     s: selected && (() => editIssue(selected, { status: nextStatus(selected) })),
     p: selected && (() => editIssue(selected, { priority: nextPriority(selected) })),
     Escape: opened && close,
@@ -81,7 +85,7 @@ function Tracker() {
                 <Button size="sm" onClick={issues.resync}>Retry</Button>
               </Empty>
             ) : (
-              <Issues issues={shown} selectedId={selectedId} onOpen={open} onCreate={setCreating} searching={filters.search !== ""} />
+              <Issues issues={shown} selectedKey={selectedKey} onOpen={open} onCreate={setCreating} searching={filters.search !== ""} />
             )}
             {issues.status === "live" && shown.length === 0 && (
               <Empty className="notice">No issues match the current filters. Press <Kbd>C</Kbd> to create one.</Empty>
@@ -91,7 +95,7 @@ function Tracker() {
         </div>
       </main>
       {creating && <NewIssue team={team} status={creating} onCreated={open} onClose={() => setCreating(null)} />}
-      {commanding && <CommandPalette display={display} onDisplay={toggleDisplay} onScope={setScope} onOpen={open} onCreate={() => setCreating("todo")} onClose={() => setCommanding(false)} />}
+      <CommandPalette open={commanding} onOpenChange={setCommanding} display={display} onDisplay={toggleDisplay} onScope={setScope} onIssue={open} onCreate={() => setCreating("todo")} />
     </div>
   );
 }

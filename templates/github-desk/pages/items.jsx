@@ -1,19 +1,24 @@
 import { useState } from "react";
 import { Badge, Button, Card, RelativeTime, Row } from "flamingo/react";
+import CircleDot from "flamingo/icons/circle-dot";
+import GitPullRequest from "flamingo/icons/git-pull-request";
+import GitPullRequestDraft from "flamingo/icons/git-pull-request-draft";
+import MessageSquare from "flamingo/icons/message-square";
+import StickyNote from "flamingo/icons/sticky-note";
 import { NoteEditor, useNote } from "./notes.jsx";
 
 /** Pull requests and issues. `repo` when all are of one, which their rows then do not name. */
-export function ItemList({ title, items, total = items.length, repo }) {
+export function ItemList({ Icon, title, items, total = items.length, repo }) {
   return (
     <section>
       <h2>
-        {title} <Badge variant="primary">{total > items.length ? `${items.length} of ${total}` : items.length}</Badge>
+        <Icon /> {title} <Badge variant="primary">{total > items.length ? `${items.length} of ${total}` : items.length}</Badge>
       </h2>
       <Card className="rows">
         {items.map((item) => (
           <Item key={item.html_url} item={item} repo={repo} />
         ))}
-        {items.length === 0 && <p className="muted">Nothing here 🎉</p>}
+        {items.length === 0 && <p className="muted">Nothing here</p>}
       </Card>
     </section>
   );
@@ -25,16 +30,15 @@ function Item({ item, repo }) {
   const note = useNote(key);
   const [editing, setEditing] = useState(false);
   const isPullRequest = Boolean(item.pull_request ?? item.head);
+  const Icon = !isPullRequest ? CircleDot : item.draft ? GitPullRequestDraft : GitPullRequest;
 
   return (
     <article>
       <Row between nowrap>
         <a className="item-title" href={item.html_url}>
-          {isPullRequest ? "⇄" : "◎"} {item.title}
+          <Icon className={item.draft ? "muted" : "open"} /> {item.title}
         </a>
-        <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
-          📝 note
-        </Button>
+        <Button variant="ghost" size="sm" icon={<StickyNote />} label={note ? "Edit the note" : "Add a note"} onClick={() => setEditing(true)} />
       </Row>
       <Row gap="xs">
         {!repo && (
@@ -47,11 +51,13 @@ function Item({ item, repo }) {
         <Badge>
           updated <RelativeTime at={item.updated_at} />
         </Badge>
-        {item.comments > 0 && <Badge>💬 {item.comments}</Badge>}
+        {item.comments > 0 && <Badge>
+            <MessageSquare /> {item.comments}
+          </Badge>}
         {item.labels?.slice(0, 4).map((label) => <Badge key={label.name}>{label.name}</Badge>)}
       </Row>
       {editing && <NoteEditor item={item} itemKey={key} note={note} onClose={() => setEditing(false)} />}
-      {note && !editing && <p className="note">📝 {note.data.text}</p>}
+      {note && !editing && <p className="note">{note.data.text}</p>}
     </article>
   );
 }

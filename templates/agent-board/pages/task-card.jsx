@@ -1,24 +1,29 @@
-import { Badge, Row, useNow } from "flamingo/react";
-import { channelOf } from "./tasks.js";
+import { Badge, Row } from "flamingo/react";
+import Bot from "flamingo/icons/bot";
+import { channelOf, useLease } from "./tasks.js";
 
-export function TaskCard({ task }) {
-  const { title, body, proof, state, labels = [], leaseHolder, leaseExpiresAt, reviewApproved } = task.data;
-  // An agent that stops renewing its lease loses the task: anyone may claim it again.
-  const expired = useNow() > Date.parse(leaseExpiresAt);
-  const text = proof || body;
+/** Markdown as a line of plain text. */
+const withoutMarks = (text = "") => text.replace(/[*_`#]/g, "").replace(/\s+-\s/g, " · ");
+
+export function TaskCard({ task, onOpen }) {
+  const { title, body, proof, labels = [], leaseHolder, reviewApproved } = task.data;
+  const lease = useLease(task);
   return (
-    <article className="task">
+    <button className="task" onClick={onOpen}>
       <h3>{title ?? task.id}</h3>
-      <Row gap="sm">
+      <p className="muted clamp">{withoutMarks(proof || body)}</p>
+      <Row gap="xs">
         <Badge>#{channelOf(task)}</Badge>
         {labels.map((label) => (
           <Badge key={label}>{label}</Badge>
         ))}
-        {leaseHolder && <Badge variant="info">⛏ {leaseHolder}</Badge>}
-        {state === "claimed" && expired && <Badge variant="warning">lease expired — reclaimable</Badge>}
-        {reviewApproved && <Badge variant="success">approved</Badge>}
+        {reviewApproved && <Badge variant="success">Approved</Badge>}
       </Row>
-      {text && <p className="muted">{text}</p>}
-    </article>
+      {leaseHolder && (
+        <span className="holder">
+          <Bot /> {leaseHolder} {lease && <Badge variant={lease.variant}>{lease.text}</Badge>}
+        </span>
+      )}
+    </button>
   );
 }

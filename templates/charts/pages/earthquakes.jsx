@@ -1,0 +1,71 @@
+import { lazy, Suspense, useState } from "react";
+import { Badge, Button, Card, Empty, Row, Skeleton, Stack, Stat } from "flamingo/react";
+import { Chart } from "flamingo/charts";
+import { DataTable } from "flamingo/table";
+import RefreshCw from "flamingo/icons/refresh-cw";
+import { byDay, strengthOf, STRENGTHS, useEarthquakes } from "./use-earthquakes.js";
+
+// 3D is large: it loads when someone opens this page, and not with the sales.
+const Globe = lazy(() => import("./globe.jsx"));
+
+const COLUMNS = [
+  {
+    accessorKey: "magnitude",
+    header: "Magnitude",
+    cell: ({ row, getValue }) => <Badge variant={strengthOf(row.original).badge}>{getValue().toFixed(1)}</Badge>,
+  },
+  { accessorKey: "place", header: "Place" },
+  { accessorKey: "time", header: "Time" },
+  { accessorKey: "depth", header: "Depth", format: { style: "unit", unit: "kilometer", maximumFractionDigits: 0 } },
+];
+
+export function Earthquakes() {
+  const { data, error, loading, reload } = useEarthquakes();
+  const [picked, pick] = useState(null);
+  const chosen = picked ?? data?.quakes[0] ?? null;
+
+  return (
+    <Stack gap="lg">
+      <title>Earthquakes · Charts</title>
+      <Row between>
+        <div>
+          <h1>Earthquakes this week</h1>
+          <p className="muted">Magnitude 2.5 and more, from the U.S. Geological Survey</p>
+        </div>
+        <Button icon={<RefreshCw />} disabled={loading} onClick={reload}>
+          Refresh
+        </Button>
+      </Row>
+      {error && <Empty role="alert">Could not load the earthquakes: {error.message}</Empty>}
+      {!error && (
+        <>
+          <Numbers quakes={data?.quakes} />
+          <div className="charts">
+            <Card title="Where" description="Each earthquake is a needle, longer for a higher magnitude. Turn the globe, or click one.">
+              <Suspense fallback={<Skeleton height={400} />}>
+                <Globe quakes={data?.quakes ?? []} chosen={chosen} onChoose={pick} />
+              </Suspense>
+            </Card>
+            <Card title="When">
+              <Chart data={data && byDay(data.quakes)} x="day" y={STRENGTHS.map(({ name }) => name)} stacked height={360} aria-label="Earthquakes by day and magnitude" />
+              {data && <p className="muted">Days by UTC, up to {data.until.toLocaleString()}. The first and the last are not whole.</p>}
+            </Card>
+          </div>
+          <DataTable aria-label="Earthquakes" data={data?.quakes} columns={COLUMNS} search="Search places" pageSize={10} exportAs="earthquakes.csv" onRowClick={pick} />
+        </>
+      )}
+    </Stack>
+  );
+}
+
+function Numbers({ quakes }) {
+  const strongest = quakes?.[0];
+  const deepest = quakes?.reduce((a, b) => (b.depth > a.depth ? b : a), quakes[0]);
+  return (
+    <section className="numbers" aria-label="In short">
+      <Stat label="Earthquakes" value={quakes?.length ?? "–"} delta="In seven days" />
+      <Stat label="Strongest" value={strongest?.magnitude.toFixed(1) ?? "–"} delta={strongest?.place} />
+      <Stat label="Deepest" value={deepest ? `${Math.round(deepest.depth)} km` : "–"} delta={deepest?.place} />
+    </section>
+  );
+}

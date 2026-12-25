@@ -1,10 +1,14 @@
 import { Badge, Button, Kbd, Select, Tabs } from "flamingo/react";
+import Kanban from "flamingo/icons/square-kanban";
+import List from "flamingo/icons/list";
+import Plus from "flamingo/icons/plus";
+import Search from "flamingo/icons/search";
 import { PRIORITIES, SORTS, VIEWS } from "./issues.js";
 import { useWorkspace } from "./workspace.jsx";
 
 const DISPLAYS = [
-  { value: "list", label: "List" },
-  { value: "board", label: "Board" },
+  { value: "list", label: <><List /> List</> },
+  { value: "board", label: <><Kanban /> Board</> },
 ];
 
 export function Toolbar({ scope, count, filters, onFilters, display, onDisplay, onCreate, searchRef }) {
@@ -22,6 +26,7 @@ export function Toolbar({ scope, count, filters, onFilters, display, onDisplay, 
         {title} <Badge>{count}</Badge>
       </h1>
       <label className="search">
+        <Search />
         <input ref={searchRef} aria-label="Search issues" placeholder="Search issues…" value={filters.search} onChange={(event) => set("search")(event.target.value)} />
         <Kbd>/</Kbd>
       </label>
@@ -42,8 +47,8 @@ export function Toolbar({ scope, count, filters, onFilters, display, onDisplay, 
       <Select size="sm" aria-label="Sort issues" value={filters.sort} onChange={set("sort")} options={SORTS} />
       <div className="toolbar-right">
         <Tabs aria-label="Display mode" tabs={DISPLAYS} value={display} onChange={onDisplay} />
-        <Button size="sm" variant="primary" onClick={onCreate}>
-          + New Issue
+        <Button size="sm" variant="primary" icon={<Plus />} onClick={onCreate}>
+          New Issue
         </Button>
       </div>
     </header>

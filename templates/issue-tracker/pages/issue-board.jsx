@@ -1,18 +1,19 @@
 import { Button } from "flamingo/react";
+import Plus from "flamingo/icons/plus";
 import { Board } from "flamingo/sortable";
-import { Assignee, LabelBadges, PriorityButton } from "./issue-marks.jsx";
+import { Assignee, LabelBadges, Mark, PriorityButton } from "./issue-marks.jsx";
 import { STATUSES, statusOf, WORKFLOW } from "./issues.js";
 import { useWorkspace } from "./workspace.jsx";
 
 /** Issues in columns by status. Moving one to another column changes its status; the toolbar decides the order. */
-export function IssueBoard({ issues, selectedId, onOpen, onCreate }) {
+export function IssueBoard({ issues, selectedKey, onOpen, onCreate }) {
   const { editIssue } = useWorkspace();
 
-  const columns = WORKFLOW.map((id) => STATUSES.find((status) => status.id === id)).map(({ id, label, symbol, color }) => ({
-    id,
-    title: label,
-    icon: <span style={{ color }}>{symbol}</span>,
-    actions: <Button size="sm" variant="ghost" icon="+" label={`Add to ${label}`} onClick={() => onCreate(id)} />,
+  const columns = WORKFLOW.map((id) => STATUSES.find((status) => status.id === id)).map((status) => ({
+    id: status.id,
+    title: status.label,
+    icon: <Mark of={status} />,
+    actions: <Button size="sm" variant="ghost" icon={<Plus />} label={`Add to ${status.label}`} onClick={() => onCreate(status.id)} />,
   }));
   return (
     <Board
@@ -24,7 +25,7 @@ export function IssueBoard({ issues, selectedId, onOpen, onCreate }) {
       onMove={(issue, { column }) => (column === statusOf(issue).id ? undefined : editIssue(issue, { status: column }))}
     >
       {(issue) => (
-        <article className={issue.id === selectedId ? "board-card selected" : "board-card"} onClick={() => onOpen(issue.id)}>
+        <article className={issue.data.identifier === selectedKey ? "board-card selected" : "board-card"} onClick={() => onOpen(issue.data.identifier)}>
           <div className="board-card-top">
             <span className="issue-id">{issue.data.identifier}</span>
             <Assignee issue={issue} />

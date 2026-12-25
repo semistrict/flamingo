@@ -1,4 +1,12 @@
-import { Badge, Card, Markdown, RelativeTime, Row, useLoad } from "flamingo/react";
+import { useState } from "react";
+import { Badge, Button, Card, Markdown, RelativeTime, Row, useLoad } from "flamingo/react";
+import BookOpen from "flamingo/icons/book-open";
+import CircleDot from "flamingo/icons/circle-dot";
+import GitCommit from "flamingo/icons/git-commit-horizontal";
+import GitFork from "flamingo/icons/git-fork";
+import GitPullRequest from "flamingo/icons/git-pull-request";
+import Plus from "flamingo/icons/plus";
+import Star from "flamingo/icons/star";
 import { Activity } from "./activity.jsx";
 import { useGitHub } from "./github.js";
 import { ItemList } from "./items.jsx";
@@ -19,27 +27,29 @@ export function Repository({ name }) {
     ]);
     return { repo, readme, commits, pulls, issues: issues.filter((issue) => !issue.pull_request) };
   });
+  const [filing, setFiling] = useState(false);
   if (error) return <Problem error={error} />;
   if (!data) return <><h1>{name}</h1><p className="muted">Loading…</p></>;
 
   return (
     <>
-      <Header repo={data.repo} />
+      <Header repo={data.repo} onNewIssue={() => setFiling(true)} />
       <Activity repo={name} />
       <div className="two-columns">
-        <ItemList title="⇄ Open pull requests" items={data.pulls} repo={name} />
-        <ItemList title="◎ Open issues" items={data.issues} repo={name} />
+        <ItemList Icon={GitPullRequest} title="Open pull requests" items={data.pulls} repo={name} />
+        <ItemList Icon={CircleDot} title="Open issues" items={data.issues} repo={name} />
       </div>
-      <h2>✍️ New issue</h2>
-      <NewIssue repo={name} onCreated={reload} />
-      <h2>🕒 Recent commits</h2>
+      <h2>
+        <GitCommit /> Recent commits
+      </h2>
       <Commits commits={data.commits} />
       {data.readme && <Readme repo={name}>{data.readme}</Readme>}
+      {filing && <NewIssue repo={name} onCreated={reload} onClose={() => setFiling(false)} />}
     </>
   );
 }
 
-function Header({ repo }) {
+function Header({ repo, onNewIssue }) {
   return (
     <Row between style={{ alignItems: "flex-start" }}>
       <div>
@@ -48,8 +58,12 @@ function Header({ repo }) {
         </h1>
         <p className="muted">{repo.description}</p>
         <Row className="muted">
-          <span>★ {repo.stargazers_count}</span>
-          <span>⑂ {repo.forks_count}</span>
+          <span>
+            <Star /> {repo.stargazers_count}
+          </span>
+          <span>
+            <GitFork /> {repo.forks_count}
+          </span>
           {repo.language && <span>{repo.language}</span>}
           {repo.private && <Badge variant="primary">private</Badge>}
           <span>
@@ -57,7 +71,12 @@ function Header({ repo }) {
           </span>
         </Row>
       </div>
-      <PinButton repo={repo.full_name} />
+      <Row gap="sm">
+        <PinButton repo={repo.full_name} />
+        <Button variant="primary" icon={<Plus />} onClick={onNewIssue}>
+          New issue
+        </Button>
+      </Row>
     </Row>
   );
 }
@@ -89,7 +108,9 @@ function Readme({ repo, children }) {
   const link = ({ href, children }) => <a href={new URL(href, `https://github.com/${repo}/blob/HEAD/README.md`).href}>{children}</a>;
   return (
     <>
-      <h2>📖 README</h2>
+      <h2>
+        <BookOpen /> README
+      </h2>
       <Card>
         <Markdown components={{ a: link }}>{children}</Markdown>
       </Card>

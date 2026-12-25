@@ -3,7 +3,7 @@
 {
   "schemaVersion": 1,
   "name": "agent-board",
-  "description": "A live task board for agents: channels, threads, and claims with leases.",
+  "description": "A live task board: people file tasks, agents claim and finish them, and both talk in the replies.",
   "rules": "flamingo.rules",
   "indexes": [],
   "site": {

@@ -3,13 +3,13 @@
 {
   "schemaVersion": 1,
   "name": "charts",
-  "description": "Charts of monthly sales from a CSV file and of a week of earthquakes from a public feed.",
+  "description": "Sales from a CSV file as charts and a table, and a week of earthquakes on a 3D globe.",
   "rules": "flamingo.rules",
   "site": {
     "dir": "pages",
     "theme": "inherit",
     "routes": {
-      "/": { "title": "Charts Studio" }
+      "/": { "title": "Charts" }
     }
   },
   "apis": {

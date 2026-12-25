@@ -44,6 +44,16 @@ export async function loadActivity(gh, name) {
   };
 }
 
+/** The commits of each week of the last year, or null if GitHub has none. It counts them on demand: while it does, ask again shortly. */
+export async function loadWeeks(gh, name, signal) {
+  for (let attempt = 0; attempt < 6 && !signal.aborted; attempt++) {
+    const weeks = await gh(`/repos/${name}/stats/commit_activity`).catch(() => null);
+    if (Array.isArray(weeks)) return weeks.map(({ week, total }) => ({ week: new Date(week * 1000), commits: total }));
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+  }
+  return null;
+}
+
 const item = ({ number, title, user, labels, updated_at, html_url }) => ({
   number,
   title,

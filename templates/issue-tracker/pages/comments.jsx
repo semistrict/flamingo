@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, RelativeTime, Textarea, useAction, useLive } from "flamingo/react";
+import { Button, Markdown, RelativeTime, Textarea, useAction, useLive } from "flamingo/react";
 import { useWorkspace } from "./workspace.jsx";
 
 export function Comments({ issue }) {
@@ -25,7 +25,7 @@ export function Comments({ issue }) {
             <strong>{data.author ?? "Anonymous"}</strong>
             <RelativeTime at={createdAt} />
           </header>
-          {data.body}
+          <Markdown>{data.body}</Markdown>
         </article>
       ))}
       <form

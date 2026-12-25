@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useAction, useLoad, useSite } from "flamingo/react";
-import { loadActivity, loadRepositoryNames, useGitHub } from "./github.js";
+import { loadActivity, loadRepositoryNames, loadWeeks, useGitHub } from "./github.js";
 import { useSample } from "./sample.js";
 
 const SUGGESTED = ["cloudflare/workerd", "cloudflare/workers-sdk", "vitejs/vite"];
@@ -22,6 +22,7 @@ export function usePulse() {
   const name = chosen ?? (connected ? names[0] : undefined);
 
   const live = useLoad(connected && name, () => loadActivity(gh, name));
+  const weeks = useLoad(connected && name, (signal) => loadWeeks(gh, name, signal));
   const connect = useAction(async () => {
     await site.apis.open("github").requestAccess({ reason: "Fetch live repository metadata, pull requests, issues, and releases." });
     account.reload();
@@ -35,5 +36,7 @@ export function usePulse() {
     /** Another repository, or the same one again. */
     load: (next) => (next === name ? live.reload() : choose(next)),
     activity: connected ? live : { data: sample },
+    /** The commits of each week. Undefined while they load, and null when there are none. */
+    weeks: connected ? weeks.data : sample.weeks,
   };
 }

@@ -1,10 +1,10 @@
 h1 { margin: 0; font-size: 1.35rem; font-weight: 650; letter-spacing: -0.02em; }
 .muted { margin: 4px 0 0; font-size: 0.85rem; color: var(--muted-foreground); }
-.repository { width: 200px; font-family: var(--font-mono); font-size: 0.82rem; }
+.repository { width: min(280px, 60vw); }
 .problem { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--destructive-surface); color: var(--destructive-surface-foreground); font-size: 0.85rem; }
 .problem p { margin: 6px 0 0; }
 .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
-.filter { flex: 1; min-width: 200px; max-width: 340px; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 16px; }
 .title { color: inherit; font-weight: 500; text-decoration: none; }
 .title:hover { color: var(--primary); text-decoration: underline; }
 .labels { display: inline-flex; flex-wrap: wrap; gap: 4px; }

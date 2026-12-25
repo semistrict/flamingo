@@ -30,22 +30,29 @@ test("templates/polls: deployed by the CLI, its page opens, votes, changes a vot
   await offsite.getByRole("button", { name: /Kyoto/ }).click();
   await expect(offsite.getByRole("button", { name: /Kyoto/ })).toHaveAttribute("aria-pressed", "true");
   await expect(offsite).toContainText("1 vote");
-  await expect(offsite).toContainText("you voted Kyoto");
+  const ballot = (choice: RegExp) => offsite.getByRole("button", { name: choice }).getByLabel("Your vote");
+  await expect(ballot(/Kyoto/)).toBeVisible();
   await offsite.getByRole("button", { name: /Lisbon/ }).click();
-  await expect(offsite).toContainText("you voted Lisbon");
-  await expect(offsite).toContainText("1 vote ·");
+  await expect(ballot(/Lisbon/)).toBeVisible();
+  await expect(ballot(/Kyoto/)).toHaveCount(0);
+  await expect(offsite.getByText("1 vote", { exact: true })).toBeVisible();
   await expect(offsite.getByRole("button", { name: /Lisbon/ })).toContainText("1 · 100%");
   await expect(offsite.getByRole("button", { name: /Kyoto/ })).toContainText("0 · 0%");
 
   // Open a poll through the form, vote in it, and close it (whoever opened a poll may).
   await site.getByLabel("Question").fill("Ship on Friday?");
   await site.getByLabel("Choices, one per line").fill("Yes\nNo");
+  // Until the end of today: the calendar opens on it.
+  await site.getByRole("button", { name: /^Last day to vote/ }).click();
+  await expect(site.getByRole("dialog", { name: "No end" })).toBeVisible();
+  await page.keyboard.press("Enter");
   await site.getByRole("button", { name: "Open poll" }).click();
   const friday = site.locator("article", { has: site.getByRole("heading", { name: "Ship on Friday?" }) });
   await expect(friday).toBeVisible();
   await expect(site.getByLabel("Question")).toHaveValue("");
+  await expect(friday).toContainText(/closes .*11:59/);
   await friday.getByRole("button", { name: /^No/ }).click();
-  await expect(friday).toContainText("you voted No");
+  await expect(friday.getByRole("button", { name: /^No/ })).toHaveAttribute("aria-pressed", "true");
   await friday.getByRole("button", { name: "Close poll" }).click();
   await expect(friday).toContainText("closed");
   await expect(friday.getByRole("button", { name: /^Yes/ })).toBeDisabled();
@@ -77,7 +84,7 @@ test("templates/polls: deployed by the CLI, its page opens, votes, changes a vot
   await org.mcp.call("code_execute", { siteId, code: `export default (env) => env.POLLS.poll("offsite").vote("Kyoto")` });
   await expect(offsite.getByRole("button", { name: /Kyoto/ })).toContainText("1 · 50%");
   await expect(offsite.getByRole("button", { name: /Lisbon/ })).toContainText("1 · 50%");
-  await expect(offsite).toContainText("you voted Lisbon");
+  await expect(ballot(/Lisbon/)).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -171,7 +178,7 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   await expect(row("ENG-104")).toBeVisible();
 
   // File an issue: the binding mints its identifier (the team's next number) and opens it.
-  await site.getByRole("button", { name: "+ New Issue" }).click();
+  await site.getByRole("button", { name: "New Issue", exact: true }).click();
   await site.getByPlaceholder("Issue title").fill("Page files through TRACKER");
   const choose = async (within: Locator, field: string, option: string) => {
     await within.getByRole("combobox", { name: field }).click();
@@ -223,6 +230,14 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   await row("ENG-110").click();
   await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
 
+  // The palette finds issues by their words.
+  await site.getByRole("button", { name: /^Find a command/ }).click();
+  await site.getByPlaceholder(/^Type a command/).fill("contrast ratios");
+  await page.keyboard.press("Enter");
+  await expect(drawer.locator(".issue-id")).toHaveText("DES-102");
+  await row("ENG-110").click();
+  await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
+
   // Delete it, its comment with it (it was filed here, so deleting is allowed).
   await drawer.getByRole("button", { name: "Delete" }).click();
   await expect(row("ENG-110")).toHaveCount(0);
@@ -243,52 +258,63 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   expect(errors).toEqual([]);
 });
 
-test("templates/charts: CSV import updates the open site and the public feed uses the API bridge", async ({ page, flamingo }) => {
+test("templates/charts: a CSV file imported on the page changes every chart, and the public feed shows as numbers, a globe and a table", async ({ page, flamingo }) => {
   const org = await bootstrapOrg(flamingo.url, "Chart templates");
-  const siteId = await installTemplate(org, "charts", false);
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.setViewportSize({ width: 390, height: 820 });
+  const siteId = await installTemplate(org, "charts");
   const { site, errors } = await openSite(page, org, siteId);
-  await expect(site.getByRole("status")).toContainText("Import sales.csv");
-  const importSales = async () => {
-    const stdout = await runCli([
-      "records", "import", join(REPO, "templates/charts/sales.csv"),
-      "--collection", "sales", "--id-column", "month", "--mode", "upsert", "--site", siteId,
-    ], { ...process.env, FLAMINGO_URL: org.baseUrl, FLAMINGO_TOKEN: org.token, FLAMINGO_ORG_ID: org.orgId });
-    return JSON.parse(stdout);
-  };
-  expect(await importSales()).toMatchObject({ created: 12, updated: 0 });
-  const total = site.locator("#total");
-  await expect(total).toHaveText("$585,500");
-  expect(await importSales()).toMatchObject({ created: 0, updated: 12 });
-  await site.getByRole("button", { name: "Retail" }).click();
-  await expect(total).toHaveText("$372,000");
-  await site.getByRole("button", { name: /February 2025/ }).focus();
-  await expect(site.locator("#detail")).toContainText("$20,100");
-  expect(await site.locator("body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
+  const totals = site.getByRole("region", { name: "Totals" });
+  await expect(totals).toContainText("$585,500");
+  await expect(site.getByLabel("Sales by month").first()).toBeVisible();
 
-  // The normal suite uses a fixed clock and data. Opt in to exercise the actual provider.
+  // What is wrong in a file is shown, and nothing of it is stored.
+  await site.getByRole("button", { name: "Import CSV" }).click();
+  const choose = (csv: string) => site.getByLabel("CSV file").setInputFiles({ name: "sales.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+  await choose("month,online,retail\n2025-12,50000,30000\n2026-01,41000,many\n");
+  await expect(site.getByText("1 of 2 rows need correcting in the file")).toBeVisible();
+  await expect(site.getByRole("button", { name: "Import 2 months" })).toBeDisabled();
+
+  // A month that is there gets the new numbers, and another is added.
+  await choose("month,online,retail\n2025-12,50000,30000\n2026-01,41000,22000\n");
+  await site.getByRole("button", { name: "Import 2 months" }).click();
+  await expect(totals).toContainText("$652,500");
+  await expect(site.getByRole("table", { name: "Months" }).getByRole("row").nth(1)).toContainText("2026-01");
+
+  // The CLI imports the project's own file into the open page.
+  const stdout = await runCli([
+    "records", "import", join(REPO, "templates/charts/sales.csv"),
+    "--collection", "sales", "--id-column", "month", "--mode", "upsert", "--site", siteId,
+  ], { ...process.env, FLAMINGO_URL: org.baseUrl, FLAMINGO_TOKEN: org.token, FLAMINGO_ORG_ID: org.orgId });
+  expect(JSON.parse(stdout)).toMatchObject({ created: 0, updated: 12 });
+  await expect(totals).toContainText("$648,500");
+
+  // The normal suite uses fixed data. Opt in to exercise the actual provider.
   const live = process.env.FLAMINGO_LIVE_USGS === "1";
   if (!live) {
     const generated = Date.UTC(2026, 5, 30, 12);
+    const quake = (id: string, mag: number | null, place: string, coordinates: number[]) => ({
+      id, properties: { mag, place, time: generated - 3_600_000, url: "https://earthquake.usgs.gov/", type: "earthquake" }, geometry: { coordinates },
+    });
     await page.route("**/apis/proxy/earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_week.geojson", (route) =>
       route.fulfill({ json: {
         metadata: { generated },
-        features: [2.5, 3.2, 4, 5, 2, null].map((mag) => ({ properties: { time: generated - 3600000, mag, type: "earthquake" } })),
+        features: [quake("a", 2.5, "Nikiski, Alaska", [-151, 60, 40]), quake("b", 6.1, "Fiji", [178, -18, 600]), quake("c", 4.4, "Chile", [-71, -30, 20]), quake("d", 2, "Nevada", [-117, 38, 5]), quake("e", null, "Utah", [-111, 39, 5])],
       } }),
     );
   }
-  await site.getByRole("button", { name: "USGS earthquakes" }).click();
-  await expect(site.locator("#source")).toContainText("USGS · Seven days");
-  await expect(site.locator(".bar")).toHaveCount(8);
-  expect(await site.locator("body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
-  await expect(total).toHaveText(live ? /^[1-9][\d,]*$/ : "4");
+  await site.getByRole("tab", { name: "Earthquakes" }).click();
+  const list = site.getByRole("table", { name: "Earthquakes", exact: true });
+  await expect(site.getByRole("figure", { name: live ? /\d+ earthquakes on a globe/ : "3 earthquakes on a globe" })).toBeVisible();
   if (!live) {
-    await site.getByRole("button", { name: "5+", exact: true }).click();
-    await expect(total).toHaveText("3");
+    await expect(site.getByRole("region", { name: "In short" })).toContainText("6.1");
+    await expect(list.getByRole("row").nth(1)).toContainText("Fiji");
+    await site.getByRole("searchbox", { name: "Search places" }).fill("chile");
+    await expect(list.getByRole("row")).toHaveCount(2);
+    // The one that is chosen is named on the globe.
+    await list.getByRole("row", { name: /Chile/ }).click();
+    await expect(site.getByText("4.4 · Chile")).toBeVisible();
   }
-  await site.getByRole("button", { name: "Sales CSV" }).click();
-  await expect(total).toHaveText("$372,000");
+  await page.setViewportSize({ width: 390, height: 820 });
+  expect(await site.locator("body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
   expect(errors).toEqual([]);
 });
 
@@ -307,19 +333,28 @@ test("templates/workspace-calendar: explains setup and renders a read-only agend
   await page.route("**/apis", route => route.fulfill({ json: { apis: [
     { id: "agenda", auth: "oauth2", tokens: "viewer", connected: true, hosts: ["calendarmcp.googleapis.com"] },
   ] } }));
+  // Until then the week is a sample, and says so.
+  await expect(site.getByText("Sample", { exact: true })).toBeVisible();
+  await expect(site.getByText("Design review")).toBeVisible();
+  const today = localDay(new Date());
   await page.route("**/apis/proxy/calendarmcp.googleapis.com/mcp/v1", async route => {
     expect(route.request().headers()["x-flamingo-api"]).toBe("agenda");
     expect(route.request().postDataJSON()).toMatchObject({ method: "tools/call", params: { name: "list_events" } });
     await route.fulfill({ json: { id: 1, result: { structuredContent: { events: [
-      { start: { date: "2026-08-25" }, summary: "Planning day" },
-      { start: { dateTime: "2026-08-25T12:00:00" }, summary: "Lunch" },
+      { start: { date: today }, summary: "Planning day" },
+      { start: { dateTime: `${today}T12:00:00` }, end: { dateTime: `${today}T13:00:00` }, summary: "Lunch" },
     ] } } } });
   });
   await site.getByRole("button", { name: "Check again" }).click();
   await expect(site.locator("article")).toHaveCount(2);
   await expect(site.locator("article").first()).toContainText("All dayPlanning day");
   await expect(site.locator("article").last()).toContainText("Lunch");
+  await expect(site.locator("#week li").first()).toContainText("Lunch");
+  await expect(site.getByText("Sample", { exact: true })).toHaveCount(0);
   await page.emulateMedia({ colorScheme: "dark" });
   expect(await site.locator("body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
   expect(errors).toEqual([]);
 });
+
+/** The date on this machine's clock, such as 2026-08-25. */
+const localDay = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);

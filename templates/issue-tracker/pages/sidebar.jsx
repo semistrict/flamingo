@@ -1,5 +1,10 @@
 import { useState } from "react";
 import { Button, Kbd, useSite } from "flamingo/react";
+import IterationCw from "flamingo/icons/iteration-cw";
+import Menu from "flamingo/icons/menu";
+import Plus from "flamingo/icons/plus";
+import Search from "flamingo/icons/search";
+import Users from "flamingo/icons/users";
 import { Dot } from "./issue-marks.jsx";
 import { inScope, VIEWS } from "./issues.js";
 import { useWorkspace } from "./workspace.jsx";
@@ -25,16 +30,17 @@ export function Sidebar({ team, onTeam, scope, onScope, onCreate, onCommand }) {
       <div className="workspace">
         <span className="workspace-mark">{site.info.siteName[0]?.toUpperCase()}</span>
         <span className="workspace-name">{site.info.siteName}</span>
-        <Button className="menu-button" size="sm" icon="☰" label="Views, teams and projects" aria-expanded={shown} onClick={() => setShown(!shown)} />
-        <Button size="sm" icon="+" label="New issue (C)" onClick={onCreate} />
+        <Button size="sm" variant="ghost" icon={<Search />} label="Find a command or issue (⌘K)" onClick={onCommand} />
+        <Button className="menu-button" size="sm" variant="ghost" icon={<Menu />} label="Views, teams and projects" aria-expanded={shown} onClick={() => setShown(!shown)} />
+        <Button size="sm" variant="ghost" icon={<Plus />} label="New issue (C)" onClick={onCreate} />
       </div>
       <Group title="Views">
-        {VIEWS.map(({ id, label, icon }) => (
-          <Item key={id} icon={icon} label={label} note={within("view", id).length} {...place("view", id)} />
+        {VIEWS.map(({ id, label, Icon }) => (
+          <Item key={id} icon={<Icon />} label={label} note={within("view", id).length} {...place("view", id)} />
         ))}
       </Group>
       <Group title="Teams">
-        <Item icon="◈" label="All Teams" current={team === null} onClick={choose(() => onTeam(null))} />
+        <Item icon={<Users />} label="All Teams" current={team === null} onClick={choose(() => onTeam(null))} />
         {teams.records.map(({ id, data }) => (
           <Item key={id} icon={data.icon ?? "•"} label={data.name} note={data.key} current={team === id} onClick={choose(() => onTeam(id))} />
         ))}
@@ -46,7 +52,7 @@ export function Sidebar({ team, onTeam, scope, onScope, onCreate, onCommand }) {
           const percent = all.length ? Math.round((done.length / all.length) * 100) : 0;
           return (
             <div key={id}>
-              <Item icon="⟳" label={data.name} note={`${percent}%`} {...place("cycle", id)} />
+              <Item icon={<IterationCw />} label={data.name} note={`${percent}%`} {...place("cycle", id)} />
               <div className="cycle-bar">
                 <span style={{ width: `${percent}%` }} />
               </div>
@@ -61,9 +67,7 @@ export function Sidebar({ team, onTeam, scope, onScope, onCreate, onCommand }) {
       </Group>
       <div className="sidebar-footer">
         <SyncStatus />
-        <Button size="sm" variant="ghost" title="Command palette" aria-label="Command palette" onClick={onCommand}>
-          <Kbd>⌘K</Kbd>
-        </Button>
+        <Kbd>⌘K</Kbd>
       </div>
     </nav>
   );

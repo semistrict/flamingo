@@ -532,7 +532,7 @@ The first row must contain unique, nonempty column names. The importer handles q
 
 Each row gets a generated key unless you select a unique `--id-column`. The key remains a string field in the record. CSV upserts require a key and read access to the target collection. Use `--dry-run` to see counts, inferred types, and sample records. Validation runs before writing. Normal rules apply and each batch of up to 100 writes commits independently. Earlier batches remain if a later one fails. Use `--checkpoint` to capture a recovery point.
 
-The `charts` template (`npx @semistrict/flamingo init my-charts --template charts`) includes a sample file, a live sales chart, and a second chart backed by the USGS public API.
+The `charts` template (`npx @semistrict/flamingo init my-charts --template charts`) has a sample file, a page that checks and imports it, live sales charts, and a public feed of the USGS as a globe and a table.
 
 ## Security Rules, Roles, Code & Bindings
 

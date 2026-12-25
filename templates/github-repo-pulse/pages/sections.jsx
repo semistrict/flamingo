@@ -1,65 +1,70 @@
-// The tabs: which part of the activity each one lists, and what is in its columns.
+// The tabs: which part of the activity each one lists, and its columns. A column sorts, searches and exports
+// by its value; `cell` is what it shows instead.
 import { Badge } from "flamingo/react";
 
-export const day = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+/** A column that shows `show(item)`. */
+const column = (header, accessorKey, show, more) => ({ header, accessorKey, cell: show && (({ row }) => show(row.original)), ...more });
 
-const number = (item) => <code>#{item.number}</code>;
-const author = (item) => <code>@{item.author}</code>;
-const updated = (item) => <code>{day(item.updatedAt)}</code>;
+const number = column("#", "number", (item) => <code>#{item.number}</code>);
+const author = column("Author", "author", (item) => <code>@{item.author}</code>, { filter: true });
+const updated = column("Updated", "updatedAt");
 
-const link = (item) => (
-  <a className="title" href={item.url}>
-    {item.title ?? item.name}
-  </a>
-);
+const link = (header, field) =>
+  column(header, field, (item) => (
+    <a className="title" href={item.url}>
+      {item[field]}
+    </a>
+  ));
 
-const labels = (item) => (
-  <span className="labels">
-    {item.labels.slice(0, 4).map((label) => (
-      <Badge key={label} variant={/bug|security/i.test(label) ? "destructive" : /perf|enhancement|rpc/i.test(label) ? "info" : "neutral"}>
-        {label}
-      </Badge>
-    ))}
-  </span>
-);
+const toneOf = (label) => (/bug|security/i.test(label) ? "destructive" : /perf|enhancement|rpc/i.test(label) ? "info" : "neutral");
+
+const labels = {
+  id: "labels",
+  header: "Labels",
+  accessorFn: (item) => item.labels.join(", "),
+  cell: ({ row }) => (
+    <span className="labels">
+      {row.original.labels.slice(0, 4).map((label) => (
+        <Badge key={label} variant={toneOf(label)}>
+          {label}
+        </Badge>
+      ))}
+    </span>
+  ),
+};
+
+/** A column with one of two words, to choose between above the table. */
+const either = (header, wordOf, variants) => ({
+  id: header,
+  header,
+  accessorFn: wordOf,
+  filter: true,
+  cell: ({ getValue }) => <Badge variant={variants[getValue()]}>{getValue()}</Badge>,
+});
 
 export const SECTIONS = [
   {
-    label: "Open PRs",
+    label: "Pull requests",
     list: "pulls",
     empty: "No open pull requests",
-    columns: {
-      "#": number,
-      "Pull Request": link,
-      Author: author,
-      Labels: labels,
-      State: (pull) => (pull.draft ? <Badge>Draft</Badge> : <Badge variant="success">Open</Badge>),
-      Updated: updated,
-    },
+    columns: [number, link("Pull request", "title"), author, labels, either("State", (pull) => (pull.draft ? "Draft" : "Ready"), { Draft: "neutral", Ready: "success" }), updated],
   },
   {
-    label: "Triage Issues",
+    label: "Issues",
     list: "issues",
     empty: "No open issues",
-    columns: {
-      "#": number,
-      Issue: link,
-      Author: author,
-      Labels: labels,
-      Comments: (issue) => <code>{issue.comments}</code>,
-      Updated: updated,
-    },
+    columns: [number, link("Issue", "title"), author, labels, column("Comments", "comments"), updated],
   },
   {
     label: "Releases",
     list: "releases",
     empty: "No releases",
-    columns: {
-      Tag: (release) => <code>{release.tagName}</code>,
-      Release: link,
-      Author: author,
-      Channel: (release) => (release.prerelease ? <Badge variant="warning">Pre-release</Badge> : <Badge variant="success">Stable</Badge>),
-      Published: (release) => <code>{day(release.publishedAt)}</code>,
-    },
+    columns: [
+      column("Tag", "tagName", (release) => <code>{release.tagName}</code>),
+      link("Release", "name"),
+      author,
+      either("Channel", (release) => (release.prerelease ? "Pre-release" : "Stable"), { "Pre-release": "warning", Stable: "success" }),
+      column("Published", "publishedAt"),
+    ],
   },
 ];

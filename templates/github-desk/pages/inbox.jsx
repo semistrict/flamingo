@@ -1,13 +1,17 @@
 import { useLoad } from "flamingo/react";
 import { useGitHub } from "./github.js";
+import CircleDot from "flamingo/icons/circle-dot";
+import Eye from "flamingo/icons/eye";
+import GitPullRequest from "flamingo/icons/git-pull-request";
+import Globe from "flamingo/icons/globe";
 import { ItemList } from "./items.jsx";
 import { Problem } from "./problem.jsx";
 
 const SECTIONS = [
-  { title: () => "👀 Waiting for your review", query: () => "is:open is:pr archived:false review-requested:@me" },
-  { title: (login) => `🏠 Your pull requests in your repos (${login}/…)`, query: (login) => `is:open is:pr archived:false author:@me user:${login}` },
-  { title: () => "🌍 Your pull requests to other repos", query: (login) => `is:open is:pr archived:false author:@me -user:${login}` },
-  { title: () => "🎯 Issues assigned to you", query: () => "is:open is:issue archived:false assignee:@me" },
+  { Icon: Eye, title: () => "Waiting for your review", query: () => "is:open is:pr archived:false review-requested:@me" },
+  { Icon: GitPullRequest, title: (login) => `Your pull requests in your repos (${login}/…)`, query: (login) => `is:open is:pr archived:false author:@me user:${login}` },
+  { Icon: Globe, title: () => "Your pull requests to other repos", query: (login) => `is:open is:pr archived:false author:@me -user:${login}` },
+  { Icon: CircleDot, title: () => "Issues assigned to you", query: () => "is:open is:issue archived:false assignee:@me" },
 ];
 
 export function Inbox({ login }) {
@@ -22,7 +26,7 @@ export function Inbox({ login }) {
       <h1>Inbox</h1>
       <p className="muted">{found.loading ? "Searching GitHub…" : "Live from GitHub through Flamingo · notes are private to this database"}</p>
       {found.data?.map(({ items = [], total_count: total }, index) => (
-        <ItemList key={index} title={SECTIONS[index].title(login)} items={items} total={total} />
+        <ItemList key={index} Icon={SECTIONS[index].Icon} title={SECTIONS[index].title(login)} items={items} total={total} />
       ))}
     </>
   );

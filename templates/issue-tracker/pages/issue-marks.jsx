@@ -5,17 +5,20 @@ import { useWorkspace } from "./workspace.jsx";
 
 export const Dot = ({ color = "var(--primary)" }) => <span className="dot" style={{ background: color }} />;
 
+/** The icon of a status or a priority, in its color. */
+export const Mark = ({ of: { Icon, color } }) => <Icon style={{ color }} />;
+
 /** Its status. A click moves it on. */
 export function StatusButton({ issue }) {
   const { editIssue } = useWorkspace();
-  const { label, symbol, color } = statusOf(issue);
+  const status = statusOf(issue);
   const advance = (event) => {
     event.stopPropagation();
     editIssue(issue, { status: nextStatus(issue) });
   };
   return (
-    <button type="button" className="mark-button status-btn" style={{ color }} title={`${label} (click to advance)`} onClick={advance}>
-      {symbol}
+    <button type="button" className="mark-button status-btn" title={`${status.label} (click to advance)`} onClick={advance}>
+      <Mark of={status} />
     </button>
   );
 }
@@ -23,14 +26,14 @@ export function StatusButton({ issue }) {
 /** Its priority. A click goes to the next. */
 export function PriorityButton({ issue }) {
   const { editIssue } = useWorkspace();
-  const { id, label, symbol, color } = priorityOf(issue);
+  const priority = priorityOf(issue);
   const cycle = (event) => {
     event.stopPropagation();
     editIssue(issue, { priority: nextPriority(issue) });
   };
   return (
-    <button type="button" className="mark-button prio-btn" style={{ color, fontSize: id === 1 ? 11 : 9 }} title={`${label} (click to cycle)`} onClick={cycle}>
-      {symbol}
+    <button type="button" className="mark-button" title={`${priority.label} (click to cycle)`} onClick={cycle}>
+      <Mark of={priority} />
     </button>
   );
 }

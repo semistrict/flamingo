@@ -1,0 +1,26 @@
+import { Card } from "flamingo/react";
+import { Chart } from "flamingo/charts";
+
+/** How busy the repository was, and what its open issues are about. */
+export function Charts({ weeks, issues }) {
+  return (
+    <div className="charts">
+      {weeks !== null && (
+        <Card title="Commits by week">
+          <Chart type="area" data={weeks} x="week" y="commits" labels={{ commits: "Commits" }} height={220} aria-label="Commits by week" />
+        </Card>
+      )}
+      {issues?.length !== 0 && (
+        <Card title="Open issues by label">
+          <Chart horizontal data={issues && byLabel(issues)} x="label" y="issues" labels={{ issues: "Issues" }} height={220} aria-label="Open issues by label" />
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function byLabel(issues) {
+  const counts = new Map();
+  for (const label of issues.flatMap(({ labels }) => (labels.length ? labels : ["No label"]))) counts.set(label, (counts.get(label) ?? 0) + 1);
+  return [...counts].map(([label, count]) => ({ label, issues: count })).sort((a, b) => b.issues - a.issues).slice(0, 6);
+}

@@ -12,6 +12,7 @@ export function useSample() {
   return {
     name: about?.repo ?? "acme/edge-runtime",
     fetchedAt: about?.lastSyncedAt ?? Date.now(),
+    weeks: about?.commitsByWeek,
     pulls: data(pulls),
     issues: data(issues),
     releases: data(releases),

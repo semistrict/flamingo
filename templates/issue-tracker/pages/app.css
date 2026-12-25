@@ -3,6 +3,7 @@
 .shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100dvh; }
 .main { display: flex; flex-direction: column; min-width: 0; }
 .muted { color: var(--muted-foreground); }
+.marked { display: flex; align-items: center; gap: 7px; }
 .dot { flex: none; display: block; width: 8px; height: 8px; border-radius: 50%; }
 .issue-id { flex: none; width: 66px; font-family: var(--font-mono); font-size: 11.5px; color: var(--muted-foreground); }
 .avatar { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: color-mix(in oklab, var(--primary) 22%, var(--muted)); color: var(--foreground); font-size: 10px; font-weight: 600; }
@@ -33,6 +34,7 @@
 .toolbar-title { display: flex; align-items: center; gap: 8px; margin: 0 6px 0 0; font-size: 14px; font-weight: 600; }
 .toolbar-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .search { display: flex; align-items: center; gap: 6px; flex: 0 1 210px; height: 28px; padding: 0 8px; border: 1px solid var(--input); border-radius: calc(var(--radius) - 2px); background: color-mix(in oklab, var(--background) 82%, var(--card)); }
+.search > svg { color: var(--muted-foreground); }
 .search:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent); }
 .search input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-size: 12.5px; }
 
@@ -51,7 +53,6 @@
 .issue-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .mark-button { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; cursor: pointer; }
 .mark-button:hover { background: var(--muted); }
-.prio-btn { letter-spacing: -1px; }
 
 /* Board */
 .board { padding: 16px; }
@@ -65,7 +66,7 @@
 .details { flex: none; display: flex; flex-direction: column; width: 440px; max-width: 100%; border-left: 1px solid var(--border); background: var(--card); color: var(--card-foreground); }
 .details-header { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .details-body { display: flex; flex-direction: column; gap: 16px; padding: 16px; }
-.details-title { margin: -4px -7px; padding: 4px 6px; border: 1px solid transparent; border-radius: calc(var(--radius) - 2px); outline: 0; background: transparent; color: inherit; font: inherit; font-size: 17px; font-weight: 600; }
+.details-title { margin: -4px -7px; padding: 4px 6px; border: 1px solid transparent; border-radius: calc(var(--radius) - 2px); outline: 0; background: transparent; color: inherit; font: inherit; font-size: 17px; font-weight: 600; line-height: 1.35; resize: none; field-sizing: content; }
 .details-title:focus { border-color: var(--ring); background: var(--background); }
 .properties { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 8px 10px; font-size: 12.5px; }
 .properties > span { color: var(--muted-foreground); }
@@ -79,22 +80,15 @@
 .comments h2 { margin: 0; font-size: 12.5px; }
 .comments header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .comments header .muted, .comment-card header { font-size: 11.5px; }
-.comment-card { padding: 9px 11px; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--background); white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment-card { padding: 9px 11px; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--background); overflow-wrap: anywhere; }
 .comment-card header { margin-bottom: 4px; }
 .comment-form { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 
 /* Dialogs */
+.fl-command-item > .dot { margin-inline: 5px; }
+.fl-command-item .issue-title { font-weight: 400; }
 .new-title { height: 38px; font-size: 15px; font-weight: 600; }
 .new-assignee { width: 140px; }
-.palette .fl-dialog-body { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
-.palette .fl-dialog-close { display: none; }
-.palette input { flex: none; padding: 13px 16px; border: 0; border-bottom: 1px solid var(--border); outline: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; }
-.palette [role="listbox"] { max-height: 340px; padding: 6px; overflow-y: auto; font-size: 13px; }
-.palette [role="option"] { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: calc(var(--radius) - 2px); cursor: pointer; }
-.palette [role="option"][aria-selected="true"] { background: color-mix(in oklab, var(--primary) 14%, transparent); }
-.palette-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette .muted { font-size: 11px; }
-.palette p { padding: 20px; text-align: center; }
 
 @media (max-width: 980px) {
   .details { position: fixed; inset: 0 0 0 auto; z-index: 20; overflow-y: auto; box-shadow: -12px 0 32px color-mix(in oklab, black 35%, transparent); }
@@ -106,6 +100,8 @@
   .menu-button { display: inline-flex; }
 }
 @media (max-width: 640px) {
+  .toolbar-right { margin-left: 0; }
+  .toolbar-right > .fl-btn { display: none; }
   .issue-row { flex-wrap: wrap; }
   .issue-meta { width: 100%; padding-left: 32px; }
 }

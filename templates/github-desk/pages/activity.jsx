@@ -1,5 +1,6 @@
 import { Card, useLoad } from "flamingo/react";
 import { Chart } from "flamingo/charts";
+import Pulse from "flamingo/icons/activity";
 import { useGitHub } from "./github.js";
 
 /** The commits of each week of the last year. */
@@ -10,7 +11,9 @@ export function Activity({ repo }) {
 
   return (
     <>
-      <h2>📈 Activity</h2>
+      <h2>
+        <Pulse /> Activity
+      </h2>
       <Card>
         <p className="muted">{weeks ? `${weeks.reduce((sum, week) => sum + week.total, 0)} commits in the last year` : "GitHub is computing activity…"}</p>
         <Chart

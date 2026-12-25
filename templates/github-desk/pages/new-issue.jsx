@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { Button, Card, Input, Row, Stack, Textarea, useAction } from "flamingo/react";
+import { Button, Dialog, Input, Stack, useAction } from "flamingo/react";
+import { Editor } from "flamingo/editor";
 import { useGitHub } from "./github.js";
 
-export function NewIssue({ repo, onCreated }) {
+/** A form for an issue, which GitHub files as the viewer's. */
+export function NewIssue({ repo, onCreated, onClose }) {
   const gh = useGitHub();
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -14,32 +16,36 @@ export function NewIssue({ repo, onCreated }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: title.trim(), body }),
       });
-      setTitle("");
-      setBody("");
+      onClose();
       onCreated();
       return issue;
     },
     { success: (issue) => `Created #${issue.number}` },
   );
-  const submit = (event) => {
-    event.preventDefault();
-    create.run();
-  };
 
   return (
-    <Card>
-      <form onSubmit={submit}>
-        <Stack gap="sm">
-          <Input aria-label="Issue title" placeholder="Issue title" value={title} onChange={(event) => setTitle(event.target.value)} />
-          <Textarea aria-label="Description" placeholder="Describe it (Markdown)…" value={body} onChange={(event) => setBody(event.target.value)} />
-          <Row gap="sm">
-            <Button variant="primary" disabled={!title.trim() || create.pending}>
-              Create issue
-            </Button>
-            <span className="muted">Posted to GitHub as you</span>
-          </Row>
-        </Stack>
-      </form>
-    </Card>
+    <Dialog
+      open
+      onClose={onClose}
+      onSubmit={create.run}
+      title={`New issue in ${repo}`}
+      style={{ width: 620 }}
+      footer={
+        <>
+          <span className="muted posted">Posted to GitHub as you</span>
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={!title.trim() || create.pending}>
+            Create issue
+          </Button>
+        </>
+      }
+    >
+      <Stack gap="sm">
+        <Input aria-label="Issue title" placeholder="Issue title" value={title} onChange={(event) => setTitle(event.target.value)} />
+        <Editor aria-label="Description" placeholder="Describe it…" value={body} onChange={setBody} />
+      </Stack>
+    </Dialog>
   );
 }

@@ -39,9 +39,25 @@ test("templates/cloudflare-ops: lists its sample inventory, searched", async ({ 
   expect(errors).toEqual([]);
 });
 
-test("templates/agent-board: shows its sample tasks", async ({ page, flamingo }) => {
+test("templates/agent-board: shows its sample tasks by channel, takes a new one, and a reply to an agent", async ({ page, flamingo }) => {
   const { site, errors } = await open(page, flamingo, "agent-board");
-  await expect(site.getByText("Fix OAuth token refresh race")).toBeVisible();
+  await expect(site.getByRole("region", { name: "Ready" })).toContainText("Fix OAuth token refresh race");
+  // It waits for another.
+  await expect(site.getByRole("region", { name: "Blocked" })).toContainText("Verify the refresh fix in staging");
+
+  await site.getByRole("button", { name: /^Add a retry budget/ }).click();
+  const details = site.getByRole("dialog", { name: "Add a retry budget to the sync worker" });
+  await expect(details).toContainText("Claimed task; sketching the token bucket.");
+  await details.getByLabel("Reply", { exact: true }).fill("Thanks, **go on**");
+  await details.getByRole("button", { name: "Send" }).click();
+  await expect(details.locator("strong", { hasText: "go on" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await site.getByRole("tab", { name: "QA" }).click();
+  await site.getByRole("button", { name: "New task" }).click();
+  await site.getByLabel("Title").fill("Check the invoices");
+  await site.getByRole("button", { name: "File task" }).click();
+  await expect(site.getByRole("region", { name: "Ready" }).getByRole("button")).toContainText(["Check the invoices"]);
   expect(errors).toEqual([]);
 });
 
@@ -60,6 +76,33 @@ test("templates/explainer-doc: shows the document with its contents, diagrams an
 test("templates/github-repo-pulse: shows its sample repository", async ({ page, flamingo }) => {
   const { site, errors } = await open(page, flamingo, "github-repo-pulse");
   await expect(site.getByText("feat(rpc): pipeline batched live-query subscriptions over MessagePort")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("templates/github-repo-pulse: shows a repository of the viewer, once connected", async ({ page, flamingo }) => {
+  const user = { login: "ada" };
+  const item = (number: number, title: string) => ({ number, title, user, labels: [{ name: "bug" }], updated_at: "2026-12-18T08:00:00Z", html_url: `https://github.com/acme/fence/issues/${number}` });
+  const answers: Record<string, unknown> = {
+    "/user/repos": [{ full_name: "acme/fence" }],
+    "/repos/acme/fence": { default_branch: "main", stargazers_count: 7, private: true },
+    "/repos/acme/fence/pulls": [{ ...item(8, "Paint it green"), draft: true }],
+    "/repos/acme/fence/issues": [{ ...item(9, "The gate squeaks"), comments: 2 }],
+    "/repos/acme/fence/releases": [],
+    "/repos/acme/fence/stats/commit_activity": [3, 5, 4].map((total, week) => ({ week: 1_796_000_000 + week * 604_800, total })),
+  };
+  await page.route("**/apis", (route) =>
+    route.fulfill({ json: { apis: [{ id: "github", auth: "oauth2", tokens: "viewer", connected: true, grantState: "ready", hosts: ["api.github.com"] }] } }),
+  );
+  await page.route("**/apis/proxy/api.github.com/**", (route) => {
+    const path = new URL(route.request().url()).pathname.split("/api.github.com")[1]!;
+    return route.fulfill({ json: answers[path] });
+  });
+  const { site, errors } = await open(page, flamingo, "github-repo-pulse");
+  await expect(site.getByRole("combobox", { name: "GitHub repository" })).toHaveValue("acme/fence");
+  await expect(site.getByText("Paint it green")).toBeVisible();
+  await expect(site.getByText(/branch main · 7 stars · private/)).toBeVisible();
+  await expect(site.getByRole("button", { name: "Connect GitHub" })).toHaveCount(0);
+  await expect(site.getByRole("figure").first()).toBeVisible();
   expect(errors).toEqual([]);
 });
 

@@ -1,8 +1,10 @@
-import { Button, Page, Row, useAction, useLoad, useSite } from "flamingo/react";
+import { Badge, Button, Page, Row, Stack, useAction, useLoad, useSite } from "flamingo/react";
+import RefreshCw from "flamingo/icons/refresh-cw";
 import { listEvents } from "./calendar.js";
-import { Events } from "./events.jsx";
+import { nextSevenDays, weekName } from "./days.js";
+import { sampleEvents } from "./sample.js";
 import { Setup } from "./setup.jsx";
-import { nextSevenDays, Week, weekName } from "./week.jsx";
+import { Week } from "./week.jsx";
 import "./app.css";
 
 export default function App() {
@@ -14,7 +16,7 @@ export default function App() {
     const approved = ["oauth2", "connection"].includes(api?.auth) && !api.needsGrant;
     if (!approved || !api.connected) return { approved };
     const week = nextSevenDays();
-    return { approved, connected: true, week, firstPage: await listEvents(calendar, week) };
+    return { approved, connected: true, week, events: await listEvents(calendar, week) };
   });
   const connect = useAction(async () => {
     await calendar.requestAccess({ reason: "Display your upcoming 7-day read-only agenda" });
@@ -29,30 +31,33 @@ export default function App() {
   const connected = data?.connected && !error;
 
   return (
-    <Page style={{ "--fl-page-max": "54rem" }}>
+    <Page style={{ "--fl-page-max": "76rem" }}>
       <title>Week ahead · Google Calendar</title>
-      <Row between>
-        <div>
-          <p className="eyebrow">Google Calendar</p>
-          <h1>Week ahead</h1>
-          <p>{weekName(week)}</p>
-        </div>
-        {connected && (
-          <Row>
-            <Button size="sm" disabled={loading} onClick={reload}>
-              Refresh
-            </Button>
-            <Button variant="ghost" size="sm" disabled={disconnect.pending} onClick={() => disconnect.run()}>
-              Disconnect here
-            </Button>
-          </Row>
-        )}
-      </Row>
-      <Week {...week} />
-      {checking && <p role="status">Checking calendar access…</p>}
-      {connected && <Events key={week.start.getTime()} calendar={calendar} week={week} firstPage={data.firstPage} />}
-      {!checking && !connected && <Setup approved={data?.approved} error={error} connect={connect} onCheck={reload} />}
-      <footer>Read-only · Events stay in this tab. This page saves no calendar data.</footer>
+      <Stack gap="lg">
+        <Row between>
+          <header>
+            <Row gap="sm">
+              <h1>Week ahead</h1>
+              {!checking && !connected && <Badge variant="info">Sample</Badge>}
+            </Row>
+            <p>{weekName(week)}</p>
+          </header>
+          {connected && (
+            <Row gap="sm">
+              <Button size="sm" icon={<RefreshCw />} disabled={loading} onClick={reload}>
+                Refresh
+              </Button>
+              <Button variant="ghost" size="sm" disabled={disconnect.pending} onClick={() => disconnect.run()}>
+                Disconnect here
+              </Button>
+            </Row>
+          )}
+        </Row>
+        {checking && <p role="status">Checking calendar access…</p>}
+        {!checking && !connected && <Setup approved={data?.approved} error={error} connect={connect} onCheck={reload} />}
+        {!checking && <Week {...week} events={connected ? data.events : sampleEvents(week)} />}
+        <footer>Read-only · Events stay in this tab. This page saves no calendar data.</footer>
+      </Stack>
     </Page>
   );
 }

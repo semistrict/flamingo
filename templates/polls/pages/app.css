@@ -1,6 +1,9 @@
 h1 { margin: 0; font-size: 22px; }
 .muted { margin: 4px 0 0; font-size: 13px; color: var(--muted-foreground); }
 .problem { font-size: 13px; color: var(--destructive); }
+.last-day { max-width: 220px; }
+.winner { font-weight: 650; }
+.choice svg { color: var(--primary); }
 .closed { opacity: 0.82; }
 
 /* A choice, filled as far as its share of the votes. */

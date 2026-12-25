@@ -1,8 +1,21 @@
 // Google Calendar's MCP server, called as the viewer. Flamingo adds their token on the server.
 const SERVER = "https://calendarmcp.googleapis.com/mcp/v1";
 
-/** One page of events, in order: `nextPage` is there when more follow. */
-export async function listEvents(calendar, { start, end }, page) {
+const PAGES = 4;
+
+/** The events between two times, in order: up to four pages of fifty. */
+export async function listEvents(calendar, week) {
+  const events = [];
+  let page;
+  for (let count = 0; count < PAGES && (count === 0 || page); count++) {
+    const next = await listPage(calendar, week, page);
+    events.push(...next.events);
+    page = next.nextPage;
+  }
+  return events;
+}
+
+async function listPage(calendar, { start, end }, page) {
   const { events = [], nextPageToken } = await callTool(calendar, "list_events", {
     startTime: localTime(start),
     endTime: localTime(end),
@@ -14,10 +27,13 @@ export async function listEvents(calendar, { start, end }, page) {
   return { events: events.filter((event) => event.start && event.status !== "cancelled").map(toEvent), nextPage: nextPageToken };
 }
 
-function toEvent({ start, summary }) {
-  const allDay = Boolean(start.date);
-  return { at: new Date(allDay ? `${start.date}T00:00:00` : start.dateTime), allDay, title: summary || "Busy" };
+function toEvent({ start, end, summary }) {
+  const at = toTime(start);
+  return { at, until: end ? toTime(end) : at, allDay: Boolean(start.date), title: summary || "Busy" };
 }
+
+/** An all-day event has dates, in the viewer's own time zone. */
+const toTime = ({ date, dateTime }) => new Date(date ? `${date}T00:00:00` : dateTime);
 
 async function callTool(calendar, name, args) {
   const response = await calendar.fetch(SERVER, {

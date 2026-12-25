@@ -1,6 +1,6 @@
 # Week ahead
 
-Show the signed-in viewer's next seven days using the [Google Calendar MCP server](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server). The page calls [list_events](https://developers.google.com/workspace/calendar/api/v3/reference/mcp/tools_list/list_events) through the named `agenda` capability. It displays dates, times and titles in the browser without writing event data to Flamingo records.
+Show the signed-in viewer's next seven days using the [Google Calendar MCP server](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server). The page calls [list_events](https://developers.google.com/workspace/calendar/api/v3/reference/mcp/tools_list/list_events) through the named `agenda` capability. It displays dates, times and titles in the browser without writing event data to Flamingo records. Until the viewer connects a calendar, it shows a sample week, marked as such (`pages/sample.js`).
 
 ## Deploy the project
 
