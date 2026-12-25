@@ -62,7 +62,7 @@ Writing to any other `flamingo:` collection, or nesting a built-in collection, f
 All site code and configuration live in Git. Create a new project or clone an existing site:
 
 ```sh
-# New Git-backed site (creates flamingo.jsonc, flamingo.rules, site/index.html, and runs git init)
+# New Git-backed site (creates flamingo.jsonc, flamingo.rules, site/app.jsx, and runs git init)
 npx @semistrict/flamingo init my-app
 cd my-app
 
@@ -74,6 +74,9 @@ npx @semistrict/flamingo init my-doc --template explainer-doc
 npx @semistrict/flamingo clone site_your_site ./my-app
 ```
 
+The page is `site/app.jsx`, written in [React](react.md), which comes with Flamingo: there is nothing to install and no build.
+For a page without React, delete it and write `site/index.html`.
+
 Configure site serving options under `"site"` in `flamingo.jsonc`:
 
 ```jsonc
@@ -82,9 +85,9 @@ Configure site serving options under `"site"` in `flamingo.jsonc`:
   "name": "team-queue",
   "rules": "flamingo.rules",
   "site": {
-    "dir": "site",           // static output directory (default "site")
+    "dir": "site",           // the page's files (default "site")
     // "build": "pnpm build", // optional: `deploy` runs it and stores what it writes to `dir` as a build
-    "spa": true,             // fall back to /index.html for unmatched client routes
+    "spa": true,             // only with an index.html: it answers addresses that no file does
     "hideChrome": false,     // set true for white-label apps (hides Flamingo top bar & comments)
     "theme": "inherit",      // "inherit" | "flamingo" | "none"
     "cacheControl": "private, no-store",
@@ -106,7 +109,7 @@ npx @semistrict/flamingo dev
 npx @semistrict/flamingo dev --upstream http://localhost:5173
 ```
 
-`flamingo dev` serves `site/` straight from disk, reloads `flamingo.rules` / `flamingo.jsonc` / `apis/*` in-process on save, and prints isolated multi-user browser URLs (`@owner`, `@member`, `@viewer`) so you can verify Security Rules and UI changes locally in seconds.
+`flamingo dev` serves `site/` straight from disk, compiling an `app.jsx` or `app.tsx`. It reloads open pages when you save, reloads `flamingo.rules` / `flamingo.jsonc` / `apis/*` in-process on save, and prints isolated multi-user browser URLs (`@owner`, `@member`, `@viewer`) so you can verify Security Rules and UI changes locally in seconds.
 
 **Look at the page here, before you deploy it.** Nobody else can see it yet, it needs no sign-in, and a change shows on the next reload.
 Open the printed address in a browser, or have the Chrome already on your machine take a screenshot:
@@ -137,7 +140,7 @@ npx @semistrict/flamingo deploy --create   # omit --create on subsequent deploys
 The push activates `flamingo.rules`, indexes, `apis/*.jsonc`, `bindings/*.ts` and schedules in one step.
 What happens to the pages depends on `site.build`:
 
-- **Without `site.build`**, the files in `site.dir` are the site, and a push to `main` puts them live by itself. A plain `git push` is enough. (A repository without a `main` branch is served from its default branch.)
+- **Without `site.build`**, the files in `site.dir` are the site, and a push to `main` puts them live by itself. A plain `git push` is enough. (A repository without a `main` branch is served from its default branch.) An `app.jsx` or `app.tsx` is compiled during the push. If that fails, the push is refused and says why.
 - **With `site.build`**, `deploy` then runs the command, stores the files it wrote to `site.dir` as a [build](#builds), and makes that build live. A plain `git push` still activates the configuration, but the pages stay as they are until the next `deploy`.
 
 Either way the new version shows all at once. Nobody sees half of a deploy, and if it fails, the old pages stay.
@@ -145,6 +148,7 @@ Either way the new version shows all at once. Nobody sees half of a deploy, and 
 #### Builds
 
 A build is a stored set of the files a site serves.
+Flamingo makes one itself when a push brings a page written in [React](react.md).
 Builds are kept outside Git, so Git holds only your source. Add the output directory (such as `dist/`) to `.gitignore`.
 
 `deploy` also stores a build when the site's `main` does not hold exactly the files to serve:
@@ -166,7 +170,7 @@ npx @semistrict/flamingo site publish-build --build-id bld_...
 Over MCP these are `site_inspect({ siteId, section: "builds" })` and `site_manage({ action: "publish_build", siteId, buildId })`.
 Going back changes only the pages. Rules, indexes, APIs, bindings and schedules stay as last pushed; to undo those, `git revert` and push.
 The next `deploy` works as usual afterwards.
-In the list, `liveBuildId: null` means the live files come from Git. Go back to an earlier version of those with `git revert` and a push.
+In the list, `liveBuildId: null` means the live files come from Git as they are. Go back to an earlier version of those with `git revert` and a push.
 
 If someone deployed a commit yours does not contain, `deploy` fails with `VERSION_CONFLICT`. Run `git pull --rebase` and deploy again, or pass `--force` to replace their version.
 With `--no-push` it also fails when the site does not have your commit. Push it first.
@@ -175,7 +179,7 @@ With `--no-push` it also fails when the site does not have your commit. Push it 
 
 Once the page looks right locally, check what only the deployed site has: its real data, stored bindings, outside APIs and members. `site_preview` renders a deployed route, or draft HTML, in headless Chromium. It is also the way to see a page from MCP, with no project on your machine:
 
-- **One-shot visual preview (`site_preview`):** `site_preview({ siteId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`). Pass `{ siteId, html }` for draft HTML before committing, or `{ html }` for standalone HTML.
+- **One-shot visual preview (`site_preview`):** `site_preview({ siteId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with its data and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`). Pass `{ siteId, html }` for draft HTML before committing, or `{ html }` for standalone HTML.
 - **Test as another user or role (site owners only):** By default, `site_preview` renders as the logged-in user. Site owners can pass `asRoles` (e.g. `["member"]`, `["viewer"]`, `["editor"]`) and optional `asUser` (`{ uid, displayName, principalType }`) to verify Security Rules and viewer UI as a regular end user.
 - **Automated health check (`site check`):** Run `npx @semistrict/flamingo site check --site site_...` (or `--all` across every site in your organization) to run `site_preview` and error-level `logs_read`, print `{ ok, checked, failures }`, and exit non-zero on runtime errors.
 
@@ -185,7 +189,9 @@ Once people use the site, its console output and uncaught errors are recorded in
 
 ### 5. Connect to the Site's Database Inside the App
 
-Import the client SDK from Flamingo itself and call `createSiteClient()`: no IDs, tokens, or configuration.
+In a page written in React, `useSite()` and `useLive()` from `flamingo/react` do this: see [Sites in React](react.md#data).
+
+In a plain HTML page, import the client SDK from Flamingo itself and call `createSiteClient()`: no IDs, tokens, or configuration.
 
 ```ts
 import { createSiteClient } from "/__flamingo/client.js";
@@ -210,32 +216,11 @@ await db.collection("tasks").create({ title: "Review PR", status: "open" });
 
 `db` (also accessible as `site.db`) is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this site's database. Organization-level calls (`db.org.*`) and `db.admin.*` are not available to pages. LiveQuery subscriptions accept an integer `limit` in `1..1000` (default `50`). When `state.truncated` is true, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })`. Paginated queries accept `1..100` records per page (default `25`).
 
-- **Simple docs & dashboards:** Vanilla JS + `collection.live()` + `/npm/mermaid@11.4.1/+esm` needs zero frontend framework (start from `npx @semistrict/flamingo init my-doc --template explainer-doc`).
-- **Rich interactive apps (zero build step):** Pair `collection.live()` with Preact + `htm` (`/npm/htm@3.1.1/preact/standalone/+esm`) via a ~20-line `useLiveQuery` hook (see the `issue-tracker` template).
-- **Bundled apps (React, Vite, Svelte, etc.):** Set `site.build` and `site.dir` (e.g. `"dist"`) in `flamingo.jsonc` and use `flamingo dev --upstream http://localhost:5173` during development.
+### 6. Choose How to Write the Page
 
-### 6. Use npm Packages
-
-Pages cannot reach other hosts, so Flamingo serves npm packages from its own origin under `/npm/`, using the same paths as the jsDelivr npm CDN:
-
-```ts
-// ES module builds (dependencies resolve through /npm/ too)
-import { html, render, useState } from "/npm/htm@3.1.1/preact/standalone/+esm";
-import mermaid from "/npm/mermaid@11.4.1/+esm";
-```
-
-```html
-<!-- Any file from a package -->
-<link rel="stylesheet" href="/npm/water.css@2.1.1/out/water.min.css" />
-```
-
-Pin exact versions: pinned URLs are cached for a long time. Import maps work too:
-
-```html
-<script type="importmap">
-  { "imports": { "preact": "/npm/preact@10.24.3/+esm", "preact/hooks": "/npm/preact@10.24.3/hooks/+esm" } }
-</script>
-```
+- **React, without a build** (`site/app.jsx`) is the way for anything people interact with, and for documents with source code or diagrams. Hooks for live data and components in your organization's theme come with it. See [Sites in React](react.md).
+- **Plain HTML** (`site/index.html`) is enough for a static page. Use the CSS classes [below](#8-css-classes-for-plain-html).
+- **A build of your own** (Vite, Svelte and so on), for other npm packages. Set `site.build` and `site.dir` (such as `"dist"`) in `flamingo.jsonc`, and use `flamingo dev --upstream http://localhost:5173` during development. A site in React gets there with [`flamingo eject`](react.md#growing-out-of-it).
 
 ### 7. Use Google Fonts
 
@@ -250,39 +235,27 @@ Flamingo serves Google Fonts from its own origin under `/fonts/`. Take the embed
 
 The stylesheet's font files load from `/fonts/s/...` automatically. Viewers' browsers never contact Google.
 
-### 8. Built-in UI Kit (`/__flamingo/ui.css` + `/__flamingo/ui.js`)
+### 8. CSS Classes for Plain HTML
 
-Flamingo serves a zero-dependency, theme-integrated UI kit right from its own origin so pages get polished controls, Top Layer overlays, and clean layouts with zero build step and zero hand-rolled component CSS:
+Pages written in [React](react.md#components) use components instead, and have this stylesheet already.
+A plain HTML page links it:
 
 ```html
 <link rel="stylesheet" href="/__flamingo/ui.css" />
-<script type="module" src="/__flamingo/ui.js"></script>
 ```
 
-Every component and CSS primitive reads Flamingo's injected `:root` theme variables (with crisp dark and light fallbacks) and leaves outer page wrappers transparent so org themes shine through:
+The classes read the theme's `:root` variables and leave outer page wrappers transparent, so an organization's theme shines through:
 
-- **CSS primitives (`/__flamingo/ui.css`):**
-  - **Layout & surfaces:** `.fl-page`, `.fl-stack` (`.fl-stack-xs`, `.fl-stack-sm`, `.fl-stack-lg`), `.fl-row` (`.fl-row-sm`, `.fl-row-between`, `.fl-row-nowrap`), `.fl-grid`, `.fl-card` (`.fl-card-header`, `.fl-card-body`, `.fl-card-footer`, `.fl-card-title`, `.fl-card-description`), `.fl-kpi` (`.fl-kpi-label`, `.fl-kpi-value`, `.fl-kpi-delta`), `.fl-empty`.
-  - **Controls:** `.fl-btn` (`.fl-btn-primary`, `.fl-btn-secondary`, `.fl-btn-ghost`, `.fl-btn-destructive`, `.fl-btn-sm`, `.fl-btn-lg`, `.fl-btn-icon`), `.fl-input` (`.fl-input-sm`), `.fl-textarea`, `.fl-label`, `.fl-field` (`.fl-field-hint`, `.fl-field-error`).
-  - **Display:** `.fl-badge` (`.fl-badge-primary`, `.fl-badge-success`, `.fl-badge-warning`, `.fl-badge-info`, `.fl-badge-destructive`), `.fl-table` (inside `.fl-table-wrap`), `.fl-divider`, `.fl-kbd`, `.fl-skeleton`.
-- **Interactive Top Layer Custom Elements (`/__flamingo/ui.js`):**
-  - `<fl-select value="..." placeholder="..." name="..." size="sm|md" disabled>` with `<fl-option value="...">Label</fl-option>` — native Top Layer `popover="auto"` dropdown (never clipped by `overflow: hidden`), viewport-aware collision flipping, full WAI-ARIA + keyboard navigation + typeahead, form-associated, dispatches standard `input` and `change` events.
-  - `<fl-menu>` (`slot="trigger"`, `<fl-menu-item variant="destructive" shortcut="⌘D">`, `<fl-separator>`) — Top Layer action menu with keyboard navigation.
-  - `<fl-dialog open>` (wraps native `<dialog>.showModal()`, slots `title`, `description`, body, `footer`) — Top Layer modal dialog.
-  - `<fl-popover side="bottom|top|left|right" align="start|center|end">` (`slot="trigger"` + content) — anchored floating panel.
-  - `<fl-tabs value="...">` / `<fl-tab value="...">` / `<fl-tab-panel value="...">` — roving tabindex, arrow-key navigation, dispatches `change`.
-  - `<fl-switch>` & `<fl-checkbox>` — form-associated toggles with crisp transitions.
-  - `<fl-tooltip content="..." side="top|bottom|left|right">` — hover/focus Top Layer tooltip.
-- **Imperative helpers (exported from `/__flamingo/ui.js` and on `window`):**
-  - `flToast({ title, description, variant: "default" | "success" | "warning" | "error", duration })` — Top Layer toast stack.
-  - `await flConfirm({ title, description, confirmText, cancelText, destructive })` — themed confirmation modal replacing `window.confirm()`.
+- **Layout & surfaces:** `.fl-page`, `.fl-stack` (`.fl-stack-xs`, `.fl-stack-sm`, `.fl-stack-lg`), `.fl-row` (`.fl-row-sm`, `.fl-row-between`, `.fl-row-nowrap`), `.fl-grid`, `.fl-card` (`.fl-card-header`, `.fl-card-body`, `.fl-card-footer`, `.fl-card-title`, `.fl-card-description`), `.fl-kpi` (`.fl-kpi-label`, `.fl-kpi-value`, `.fl-kpi-delta`), `.fl-empty`.
+- **Controls:** `.fl-btn` (`.fl-btn-primary`, `.fl-btn-secondary`, `.fl-btn-ghost`, `.fl-btn-destructive`, `.fl-btn-sm`, `.fl-btn-lg`, `.fl-btn-icon`), `.fl-input` (`.fl-input-sm`), `.fl-textarea`, `.fl-label`, `.fl-field` (`.fl-field-hint`, `.fl-field-error`).
+- **Display:** `.fl-badge` (`.fl-badge-primary`, `.fl-badge-success`, `.fl-badge-warning`, `.fl-badge-info`, `.fl-badge-destructive`), `.fl-table` (inside `.fl-table-wrap`), `.fl-divider`, `.fl-kbd`, `.fl-skeleton`.
 
 ### 9. Consistent Styling & Organization Themes
 
 Every hosted HTML page automatically receives a `<style id="flamingo-theme">` block at the top of `<head>` with `:root` CSS variables and a minimal zero-specificity (`:where(...)`) base sheet (`html` background, text color, `font-family`, `font-size: 14px`, transparent `body`, monospace `code`/`pre`, and focus ring):
 
 - **Default across orgs:** If an organization has not customized its theme, Flamingo injects its native styling (matching the Flamingo Console).
-- **Custom per org (admin-only):** Organization admins can customize appearance (`dark`, `light`, or `system`), `:root` colors, fonts (including Google Fonts loaded via `/fonts/css2`), version-pinned design-system token `stylesheets` (`/npm/<pkg>@<ver>/<file>.css`), `--radius`, optional `customCss`, and Markdown `guidelines` in **Settings → Appearance** (`/console/settings/appearance`), via `org_manage({ action: "set_theme", theme })` (`theme: null` resets to Flamingo default), or from a local directory (`theme.jsonc`, `theme.css`, `guidelines.md`) via `npx @semistrict/flamingo org theme push <dir>` / `npx @semistrict/flamingo org theme pull <dir>`. The shell top bar and overlays inherit the org's theme tokens too.
+- **Custom per org (admin-only):** Organization admins can customize appearance (`dark`, `light`, or `system`), `:root` colors, fonts (including Google Fonts loaded via `/fonts/css2`), `--radius`, optional `customCss`, and Markdown `guidelines` in **Settings → Appearance** (`/console/settings/appearance`), via `org_manage({ action: "set_theme", theme })` (`theme: null` resets to Flamingo default), or from a local directory (`theme.jsonc`, `theme.css`, `guidelines.md`) via `npx @semistrict/flamingo org theme push <dir>` / `npx @semistrict/flamingo org theme pull <dir>`. The shell top bar and overlays inherit the org's theme tokens too.
 - **Page styling & layout recommendations (for agents & apps):**
   - **Transparent page background:** Leave `html`, `body`, and outer page wrappers with no background color (transparent) and avoid wrapping the whole page in an outer card or border. The injected base sheet and any org `stylesheets`/`customCss` already provide the canvas, text color, and typography — keeping outer elements transparent lets custom org backgrounds (gradients, patterns, textures, and dark/light modes) shine through cleanly.
   - **Use `:root` theme variables instead of fixed colors:** `--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`, `--destructive`, `--warning`, `--success`, `--info`, `--code-background` (each with a matching `-foreground`), `--border`, `--input`, `--ring`, `--accent-surface`, `--warning-surface`, `--destructive-surface`, `--success-surface`, `--info-surface`, `--chart-1` to `--chart-6`, `--radius`, `--font-sans`, `--font-mono`. Call `org_inspect({ section: "theme" })` before building a UI to inspect the org's active theme, appearance, and `guidelines`.
@@ -329,9 +302,9 @@ site.navigate("?filter=closed", { replace: true });
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `dir` | `string` | Directory of the static files to serve (default `"site"`). With `build`, the directory it writes to. |
+| `dir` | `string` | Directory of the page's files (default `"site"`). With `build`, the directory it writes to. |
 | `build` | `string` | Optional shell command that generates `site.dir`. `deploy` runs it and stores the result as a [build](#builds); `dev` runs it too, without `--upstream`. |
-| `spa` | `boolean` | When `true`, serves `/index.html` for unmatched client-side routes. |
+| `spa` | `boolean` | When `true`, serves `/index.html` for addresses that no file answers. An `app.jsx` or `app.tsx` always answers those itself. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (site link, live presence, comments) above HTML pages. |
 | `comments` | `boolean` | Set `false` to disable built-in Comments on HTML pages (enabled by default whenever `hideChrome` is not `true`). |
 | `presence` | `boolean` | Set `false` to disable built-in live collaboration overlays (cursors, follow mode, cursor chat, reactions, live selection) on HTML pages (enabled by default whenever `hideChrome` is not `true`). |

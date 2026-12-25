@@ -81,7 +81,8 @@ Alongside `src/api/`, top-level Worker adapters and extracted seams live in:
 - **`browser/` & `browser/ui-kit/`:** Client scripts bundled into the Worker for hosted sites:
   - `shell.ts`, `chrome.ts`, `comments/`, `client.ts` (`/__flamingo/client.js`), `cache.ts` (scoped IndexedDB cache), `page-bridge.ts`, `view-page.ts`, `view-edit.ts`, `view-control.ts`.
   - `embed.ts` & `embed/` (`/__flamingo/embed.js`): the shell of a page inside another app (host channel, who is looking, tool relay, history). `page-host.ts`, `page-tools.ts` and `host-theme.ts` are the page's side (`site.host`, WebMCP).
-  - `ui-kit.css` (`/__flamingo/ui.css`) and `ui-kit.ts` (`/__flamingo/ui.js`), composed from modular Top Layer custom elements in `browser/ui-kit/` (`dialog.ts`, `menu.ts`, `popover.ts`, `select.ts`, `tabs.ts`, `toast.ts`, `toggle.ts`, `tooltip.ts`, `shared.ts`).
+  - `ui-kit.css` (`/__flamingo/ui.css`), whose classes the components of `packages/react` use too.
+  - `ui-kit.ts` (`/__flamingo/ui.js`), kept only for sites that still load it, composed from modular Top Layer custom elements in `browser/ui-kit/` (`dialog.ts`, `menu.ts`, `popover.ts`, `select.ts`, `tabs.ts`, `toast.ts`, `toggle.ts`, `tooltip.ts`, `shared.ts`).
 
 ## Command Registry (`packages/commands/src/catalog/`)
 

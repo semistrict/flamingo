@@ -152,9 +152,9 @@ Every Flamingo Site has a built-in Git Smart HTTP repository. All site code and 
 my-app/
 ├── flamingo.jsonc      # Portable JSONC manifest (comments + trailing commas allowed)
 ├── flamingo.rules      # Plain-text Flamingo Security Rules
-├── site/               # Hosted static site files (or custom site.dir / build output)
-│   ├── index.html
-│   └── app.js
+├── site/               # The site's page (or custom site.dir / build output)
+│   ├── app.jsx         # The page, in React (or index.html)
+│   └── app.css
 ├── apis/               # Optional: one <id>.jsonc file per outside API -> matched as flamingo:apis/<id>
 │   └── github.jsonc
 ├── bindings/           # Optional: stored bindings' TypeScript modules -> matched as flamingo:bindings/<NAME>
@@ -277,7 +277,7 @@ npx @semistrict/flamingo doctor
 
 `site check` runs `site_preview` (route `/` or `--route`) and `logs_read` (recent `error`-level entries) against a single site (`--site`) or every site in the current organization (`--all`). It prints a structured JSON report `{ ok, checked, failures: [{ siteId, name, siteUrl, pageErrors, consoleErrors, failedRequests, recentLogErrors }] }` and exits `1` if any site has runtime errors — ideal for agent self-verification and CI gates.
 
-Inside a hosted page, import `createSiteClient` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=...`. Call outside APIs with `site.fetch(url)`. Read `npx @semistrict/flamingo docs hosted-sites` and `npx @semistrict/flamingo docs page-apis` for the full reference.
+Write a page as `site/app.jsx` in [React](react.md), which needs no `package.json` and no build. Google Fonts load from `/fonts/css2?family=...`. Call outside APIs with `site.fetch(url)`. Read `npx @semistrict/flamingo docs react`, `npx @semistrict/flamingo docs hosted-sites` and `npx @semistrict/flamingo docs page-apis` for the full reference.
 
 ## Agent sessions
 

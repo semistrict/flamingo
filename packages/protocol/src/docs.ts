@@ -89,7 +89,14 @@ export const DOCS = [
     title: "Live Sites",
     section: "Core Building Blocks",
     description:
-      "Deploy org-only sandboxed live sites straight from Git (flamingo dev / flamingo deploy) that run as their signed-in viewer with createSiteClient(), /npm/, and /fonts/.",
+      "Deploy org-only sandboxed live sites straight from Git (flamingo dev / flamingo deploy) that run as their signed-in viewer.",
+  },
+  {
+    slug: "react",
+    title: "Sites in React (app.jsx)",
+    section: "Core Building Blocks",
+    description:
+      "Write a page as site/app.jsx with no package.json and no build: hooks for live data and components in your organization's theme from flamingo/react, routes, and flamingo eject for npm packages.",
   },
   {
     slug: "page-apis",
