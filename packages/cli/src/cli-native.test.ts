@@ -167,7 +167,7 @@ describe("flamingo CLI: offline embedded docs & skills", () => {
     const byPositional = await runOffline(["docs", "hosted-sites"]);
     expect(byPositional.code).toBe(0);
     expect(byPositional.stdout).toContain("createSiteClient");
-    expect(byPositional.stdout).toContain("/npm/");
+    expect(byPositional.stdout).toContain("flamingo/react");
 
     const byJsonFlag = await runOffline(["docs", "page-apis", "--json"]);
     expect(byJsonFlag.code).toBe(0);

@@ -1,0 +1,158 @@
+# Sites in React
+
+Write a site's page as plain React. There is no `package.json`, nothing to install and no build step:
+
+```text
+my-app/
+├── flamingo.jsonc
+├── flamingo.rules
+└── site/
+    ├── app.jsx        # or app.tsx: its default export is the page
+    ├── app.css        # optional
+    └── parts/row.jsx  # optional: any files of your own
+```
+
+```jsx
+import { useState } from "react";
+import { Button, Card, Empty, Input, Page, Row, Stack, useAction, useLive, useSite } from "flamingo/react";
+
+export default function App() {
+  const { db } = useSite();
+  const tasks = useLive("tasks", { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 100 });
+  const [title, setTitle] = useState("");
+  const add = useAction(async () => {
+    await db.collection("tasks").create({ title });
+    setTitle("");
+  });
+
+  return (
+    <Page>
+      <title>Tasks</title>
+      <Stack>
+        <h1>Tasks</h1>
+        <Row nowrap>
+          <Input value={title} onChange={(event) => setTitle(event.target.value)} aria-label="New task" />
+          <Button variant="primary" onClick={() => add.run()} disabled={!title || add.pending}>Add</Button>
+        </Row>
+        {!tasks.loading && tasks.records.length === 0 && <Empty>Nothing to do</Empty>}
+        {tasks.records.map((task) => <Card key={task.id} title={task.data.title} />)}
+      </Stack>
+    </Page>
+  );
+}
+```
+
+`npx @semistrict/flamingo init my-app` starts you with such a page, and `npx @semistrict/flamingo dev` shows it.
+Save a file, and the page reloads.
+`git push` and `npx @semistrict/flamingo deploy` compile the site in the same way and put it live.
+
+## Files and Imports
+
+- **The page** is the default export of `app.jsx` or `app.tsx` in `site.dir`. Flamingo renders it, so there is no `index.html` and no call to `createRoot`.
+- **You can import** `react`, `react-dom`, `flamingo/react`, and the site's own files by relative path (`./parts/row`, with or without the extension).
+- **TypeScript** works in `.ts` and `.tsx` files. Types are removed, not checked. The CLI sets up your editor to know the types of `flamingo/react`.
+- **Stylesheets:** `import "./app.css"` adds one to the page. Flamingo's own comes first, so yours can change it.
+- **Images and other files:** `import logo from "./logo.svg"` gives a URL for `<img src={logo} />`.
+- **Title and meta tags:** write `<title>` and `<meta>` in the JSX, anywhere.
+- **Types of a binding:** `import type { Polls } from "../bindings/polls"` is fine. The binding itself runs on the server; call it with `useEnv()`.
+- **Other HTML files** in the directory stay pages of their own. Link to `site/report.html` as `/report.html`.
+- **Other npm packages** need a build of your own: see [Growing Out of It](#growing-out-of-it).
+
+Every release of Flamingo has one version of React, and sites move to it with the release.
+
+## When Something Does Not Compile
+
+A mistake is reported with its file, line and column, and what to write instead.
+`dev` shows it on the page and in the terminal.
+A push is refused with it, and the site stays as it was:
+
+```text
+remote: site/app.jsx:12:7: Expected corresponding JSX closing tag for 'Row'.
+```
+
+## Routes
+
+One app answers every address of the site that no file does.
+
+```jsx
+import { useLocation, useSite } from "flamingo/react";
+
+export default function App() {
+  const { path, params } = useLocation();
+  const { site } = useSite();
+  const task = /^\/tasks\/([^/]+)$/.exec(path);
+  if (task) return <Task id={task[1]} />;
+  return <TaskList filter={params.get("filter")} onFilter={(filter) => site.navigate(`?filter=${filter}`, { replace: true })} />;
+}
+```
+
+Link with plain `<a href="/tasks/42">`: such links change the page without loading it again.
+Back, Forward, reloading and sharing an address all work.
+
+## Data
+
+`useSite()` gives `db`, the [client](client-sdk.md) for the site's records, and `site`.
+Everything runs as the person looking at the page, under the site's [Security Rules](auth-and-permissions.md).
+
+| Hook | What it is for |
+| :--- | :--- |
+| `useLive(collection, options)` | Records that stay up to date: `{ records, loading, error, truncated }`. `options` are `where`, `orderBy` and `limit` (default 50, at most 1,000), and may be written inline. A collection of `null` waits. A record is `{ id, data, createdAt, … }` |
+| `useLiveAll(queries)` | Several live queries as one list: `[{ collection, where, … }]` |
+| `useAction(fn, { success })` | A write: `run()`, `pending`, `error`. A failure shows as a toast, and `success` is the text of one. `run()` answers whether it worked, and never throws |
+| `useLoad(key, load)` | Something asked for once, such as `site.fetch()` from an [outside API](page-apis.md): `{ data, error, loading, reload }`. Asked again when `key` changes; a `key` of `null` waits |
+| `useEnv()` | The site's [stored bindings](code.md): `await env.POLLS.vote(id)` |
+| `useWatch(key, watch)` | What a binding pushes to a callback: `useWatch("polls", (push) => env.POLLS.watch(push))` |
+| `usePresence(room)` | Who else is here now, and what they share |
+| `useViewer()` | Who is looking at the page: `{ uid, name, principalType }` |
+| `useLocation()` | The address within the site: `path`, `params`, `hash`, `state` |
+| `useShortcuts({ c: create })` | Keys that work anywhere on the page |
+| `useNow()` | The time, again every half minute |
+
+Changes to records show in `useLive()` at once, before the server has answered, and go away again if it refuses them.
+Check `loading` before you say that there is nothing: until the first answer, `records` is empty.
+
+## Components
+
+They follow the organization's theme in light and dark, work with the keyboard and screen readers, and fit a phone.
+Use them before you write your own.
+
+| | |
+| :--- | :--- |
+| Layout | `Page`, `Stack` and `Row` (`gap="xs"` to `"lg"`; `between`, `nowrap`), `Card` (`title`, `description`, `actions`, `footer`), `Table` (rows as in HTML), `Tabs` (`tabs={[{ value, label, content }]}`) |
+| Controls | `Button` (`variant="primary"`, `"secondary"`, `"ghost"` or `"destructive"`, `size`, `icon`, `label`), `Input`, `Textarea`, `Select` (`options={[{ value, label }]}`), `Switch`, `Checkbox`. Put `Field` (`label`, `hint`, `error`) around a control |
+| Popups | `Dialog` (`open`, `onClose`, `title`, `footer`, `onSubmit`), `Menu` (`trigger`, `items={[{ label, onSelect }]}`), `Popover` (`trigger`), `Tooltip` (`content`), and the functions `toast({ title })` and `await confirm({ title, destructive: true })` |
+| Display | `Badge` (`variant`), `Stat` (`label`, `value`, `delta`), `Empty`, `Skeleton`, `Kbd`, `RelativeTime` (`at`) |
+| Text | `Markdown`, `Code` (`lang`, `file`, `mark="2,4-6"`), `Diagram` |
+
+- `onChange` of `Input` and `Textarea` gets an event, as in React. `Select`, `Tabs`, `Switch` and `Checkbox` call it with the new value.
+- Every component takes `className` and `style`. For looks of your own, use the theme's variables, such as `var(--card)` and `var(--muted-foreground)`: see [Styling & Themes](hosted-sites.md#9-consistent-styling-organization-themes).
+- `<Markdown>{comment.body}</Markdown>` is safe for what others wrote.
+
+Source code and diagrams are text, in a template string:
+
+```jsx
+<Code file="rules.ts" mark="2">{`
+const max = 10;
+if (votes > max) throw new Error("Too many");
+`}</Code>
+
+<Diagram>{`
+flowchart LR
+  Page --> Shell --> Database
+`}</Diagram>
+```
+
+`Code` has a button to copy it. `Diagram` is written in Mermaid's language. Both take the theme's colors.
+
+## Growing Out of It
+
+To use other npm packages, turn the site into a project with a build of its own:
+
+```sh
+npx @semistrict/flamingo eject
+```
+
+This adds a `package.json`, a Vite configuration and the page's HTML.
+Your code stays as it is, `flamingo/react` included, and `dev` and `deploy` work as before.
+From then on the versions of React and `flamingo/react` are yours to update.
+There is no command for the way back; use Git.

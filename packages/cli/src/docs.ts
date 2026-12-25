@@ -215,7 +215,7 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 
 Every Flamingo Site has a built-in Git repository, a sandboxed live web app, and an isolated Database (\`site.db\` / \`env.DB\`). Define your site in a Git-friendly JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`site/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`):
 
-- \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`site/\`. For a document or report that stores nothing, add \`--template page\`; \`init --list-templates\` lists the rest
+- \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and \`site/app.jsx\`, a page in React. For a document or report that stores nothing, add \`--template page\`; \`init --list-templates\` lists the rest
 - \`npx @semistrict/flamingo clone <site> ./my-app\` — clone a live site's Git repository and link \`.flamingo.json\`
 - \`npx @semistrict/flamingo dev [dir]\` — run the local SQLite Flamingo emulator serving \`site/\` straight from disk with multi-user testing
 - \`npx @semistrict/flamingo dev preview [dir] --out page.png\` — screenshot a local page with the Chrome on this machine (\`--route\`, \`--device mobile\`, \`--color-scheme light\`, \`--actions\`)
@@ -232,18 +232,19 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
   - \`npx @semistrict/flamingo open [--console [--tab <tab>]]\` — open the live site or Console Inspector in your browser
 - After deploying, check what only the deployed site has (its data, stored bindings, outside APIs), in a real signed-in browser or with \`site_preview\` / \`npx @semistrict/flamingo site preview\`:
   - After \`deploy\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors.
-  - \`npx @semistrict/flamingo site preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
+  - \`npx @semistrict/flamingo site preview --route / --out preview.png\` (renders the live site in headless Chromium with its data and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
   - \`npx @semistrict/flamingo site preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
   - Preview unsaved draft HTML before writing: \`npx @semistrict/flamingo site preview --html '<!doctype html>...' --out draft.png\` (with \`--site\` to run inside that site's sandbox, or standalone without \`--site\`)
 - **Local dev & Git deploy:** Edit \`site/\`, \`flamingo.rules\`, \`flamingo.jsonc\`, \`apis/*.jsonc\`, and \`bindings/*.ts\` locally, test against the SQLite emulator with \`npx @semistrict/flamingo dev\`, and commit + run \`npx @semistrict/flamingo deploy\` to push and activate atomically.
 - **Media & large binaries belong in \`$asset\`, never Git:** Git enforces a **2 MiB per-file limit** (source code, HTML/CSS/JS, config, and small static UI assets only). Upload videos, audio, PDFs, large images, and user files with \`npx @semistrict/flamingo assets put\` (or \`assets_write\` / \`Asset.fromFile()\`), store \`{ "$asset": "ast_..." }\` on a record, and pass the expanded \`record.data.<field>.url\` directly to \`<video src>\`, \`<audio src>\`, or \`<img src>\` — download URLs live on Flamingo's own origin (\`/v1/assets/get/...\`, allowed by sandbox CSP \`'self'\`) and support full HTTP \`Range\` (\`206\`) scrubbing up to 5 GiB.
 - Inside a hosted page:
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
-  - Connect to the site's database as the current viewer with zero config:
-    \`import { createSiteClient } from "/__flamingo/client.js";\`
-    \`const { db, site } = await createSiteClient();\`
-  - Prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs: all queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
-  - For simple docs/dashboards use vanilla JS + \`collection.live()\` (+ \`/npm/mermaid@11.4.1/+esm\` for diagrams). For rich interactive apps with zero build step, use Preact + \`htm\` (\`/npm/htm@3.1.1/preact/standalone/+esm\`) over a small \`useLiveQuery\` hook.
+  - **Write it in React** as \`site/app.jsx\` (or \`app.tsx\`): no \`package.json\`, no build. It may import \`react\`, \`flamingo/react\` and its own files. \`dev\`, \`git push\` and \`deploy\` compile it, and report mistakes with file and line. See \`npx @semistrict/flamingo docs react\`.
+  - \`useSite()\` gives \`db\` and \`site\` as the current viewer; \`useLive("tasks", { orderBy, limit })\` gives records that stay up to date; \`useAction(fn)\` runs a write and shows its failure.
+  - Use the components of \`flamingo/react\` (\`Page\`, \`Stack\`, \`Card\`, \`Button\`, \`Field\`, \`Input\`, \`Select\`, \`Dialog\`, \`Menu\`, \`Tabs\`, \`Table\`, \`Badge\`, \`Markdown\`, \`Code\`, \`Diagram\`, \`toast()\`, \`confirm()\`) before writing your own.
+  - A static page can be plain \`index.html\` with \`/__flamingo/ui.css\` and its \`fl-\` classes. A script there connects with \`import { createSiteClient } from "/__flamingo/client.js"; const { db, site } = await createSiteClient();\`
+  - For other npm packages, \`npx @semistrict/flamingo eject\` turns the site into a Vite project; the code stays as it is.
+  - Outside React, prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs. All queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
   - **Theme & layout:** Flamingo injects the org's \`:root\` CSS variables, any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`npx @semistrict/flamingo org inspect theme\` first; leave \`html\`, \`body\`, and outer wrappers with a transparent/unset background (no page background color or outer card/border) so pages fit custom org styles. Use \`:root\` theme variables instead of fixed colors, fluid responsive widths (desktop & ~390px mobile), \`16px\` padding + \`var(--radius)\` corners on inner boxes that need a surface (\`var(--card)\`/\`var(--muted)\`), fixed pixel heights for charts, and content-driven height (avoid \`vh\` or \`height: 100%\` on \`html\`/\`body\`).
   - Use Google Fonts from Flamingo's own origin: \`<link rel="stylesheet" href="/fonts/css2?family=Inter:wght@400;700&display=swap" />\`
   - Link internal files with relative URLs (\`./app.js\`, \`./styles.css\`). Save files via \`site.download(data, filename)\`.
@@ -320,15 +321,25 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
 
 ## Sandbox Rules Inside Pages
 - Pages run in an opaque-origin, network-less sandbox (no \`fetch()\`, no cookies, no \`localStorage\`/\`IndexedDB\`).
-- Connect to the database as the viewer and subscribe reactively with \`.live()\` / \`liveTree()\` (multiplexed WebSocket, shell IndexedDB cache hydration, auto-reconnect, and 0ms optimistic writes):
-  \`\`\`js
-  import { createSiteClient } from "/__flamingo/client.js";
-  const { db, site } = await createSiteClient();
-  // site.viewer = { uid, name, principalType }
-  const tasks = db.collection("tasks").live({ orderBy: [{ field: "createdAt", dir: "desc" }] });
-  tasks.subscribe(({ records, status, hasPending }) => render(records));
+- Write the page in React as \`site/app.jsx\`: no \`package.json\`, no build. It reads and writes the database as the viewer, and live queries show changes at once:
+  \`\`\`jsx
+  import { Button, Card, Page, useAction, useLive, useSite } from "flamingo/react";
+
+  export default function App() {
+    const { db } = useSite();
+    const tasks = useLive("tasks", { orderBy: [{ field: "createdAt", dir: "desc" }] });
+    const finish = useAction((id) => db.collection("tasks").update(id, { done: true }));
+    return (
+      <Page>
+        <title>Tasks</title>
+        {tasks.records.map((task) => (
+          <Card key={task.id} title={task.data.title} actions={<Button onClick={() => finish.run(task.id)}>Finish</Button>} />
+        ))}
+      </Page>
+    );
+  }
   \`\`\`
-- Load npm packages from Flamingo's own origin: \`/npm/<pkg>@<version>/+esm\` (e.g. \`/npm/htm@3.1.1/preact/standalone/+esm\` for zero-build interactive apps, \`/npm/mermaid@11.4.1/+esm\` for diagrams).
+- It may import \`react\`, \`flamingo/react\` and the site's own files. For other npm packages, run \`npx @semistrict/flamingo eject\`. All hooks and components: \`npx @semistrict/flamingo docs react\`.
 - Load Google Fonts from \`/fonts/css2?family=Inter:wght@400;700&display=swap\`.
 - Always use relative links (\`./app.js\`, \`./styles.css\`). Trigger file downloads with \`site.download(data, filename)\`.
 - Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.
@@ -426,7 +437,7 @@ export const EMBEDDED_SKILLS: readonly EmbeddedSkill[] = [
   {
     name: "hosted-sites",
     title: "Hosted Sites & Outside APIs Skill",
-    description: "Build, run locally (flamingo dev), and deploy sandboxed live sites via Git with createSiteClient(), /npm/, /fonts/, site.fetch(), and write-only $secrets.",
+    description: "Build, run locally (flamingo dev), and deploy sandboxed live sites via Git: pages in React with no build, site.fetch(), and write-only $secrets.",
     markdown: HOSTED_SITES_SKILL,
   },
   {
