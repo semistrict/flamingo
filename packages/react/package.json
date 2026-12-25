@@ -6,7 +6,8 @@
   "description": "The hooks and components of Flamingo's built-in React, flamingo/react and the packages beside it, and the files a site gets them from.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./versions": "./versions.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

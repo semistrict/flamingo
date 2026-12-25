@@ -10,10 +10,13 @@ import { WORKER_RUNTIME } from "./runtime/load-worker.ts";
  * Flamingo Shell + sandboxed iframe + `postMessage` / `MessagePort` contract intact.
  */
 
-const FLAMINGO_RESERVED_PREFIXES = ["/__flamingo/", "/npm/", "/fonts/", "/sandbox/"];
+/** Flamingo's own addresses that modules can be at. */
+const FLAMINGO_MODULE_PREFIXES = ["/__flamingo/", "/npm/", "/sandbox/"];
+/** Google Fonts. All else in `/fonts/` is the site's. */
+const FLAMINGO_FONT_PREFIXES = ["/fonts/css", "/fonts/icon", "/fonts/s/", "/fonts/l/"];
 
 function isReservedFlamingoPath(path: string): boolean {
-  return FLAMINGO_RESERVED_PREFIXES.some((prefix) => path.startsWith(prefix));
+  return [...FLAMINGO_MODULE_PREFIXES, ...FLAMINGO_FONT_PREFIXES].some((prefix) => path.startsWith(prefix));
 }
 
 function rewriteRootRelativePath(path: string, sandboxBase: string): string {
@@ -24,9 +27,9 @@ function rewriteRootRelativePath(path: string, sandboxBase: string): string {
 }
 
 /**
- * Rewrite root-relative Vite/dev-server URLs inside proxied HTML so module scripts,
- * `/@vite/client`, `/src/*`, `/node_modules/*`, and stylesheets resolve through `/sandbox/<token>/...`
- * while `/__flamingo/*`, `/npm/*`, and `/fonts/*` keep resolving directly from the emulator origin.
+ * Rewrite root-relative URLs in the elements of proxied HTML (`/@vite/client`, `/src/main.tsx`,
+ * stylesheets) so that they load through `/sandbox/<token>/...`, while Flamingo's own (`/__flamingo/*`)
+ * keep loading from the emulator's root.
  */
 export function rewriteUpstreamHtml(html: string, sandboxBase: string): string {
   return html.replace(
@@ -37,22 +40,34 @@ export function rewriteUpstreamHtml(html: string, sandboxBase: string): string {
 }
 
 /**
- * Rewrite root-relative ESM import specifiers emitted by Vite dev server (e.g.
- * `import "/@vite/client"`, `from "/src/main.tsx"`, `import("/node_modules/...")`)
- * to load through `/sandbox/<token>/...`.
+ * Does for every import of the page's modules what {@link rewriteUpstreamHtml} does for its
+ * elements, also for addresses that are only known when the code runs, such as those Vite loads
+ * changed modules from. The longest key that fits wins, so `/` stands for all but the others.
+ */
+export function upstreamImportMap(sandboxBase: string): string {
+  const own = FLAMINGO_MODULE_PREFIXES.map((prefix) => [prefix, prefix]);
+  const imports = Object.fromEntries([["/", `${sandboxBase}/`], ...own]);
+  return `<script type="importmap">${JSON.stringify({ imports })}</script>`;
+}
+
+/**
+ * Rewrite the root-relative files that modules name in strings: an imported image is a module that
+ * exports its address, and an imported stylesheet one that holds its text.
  */
 export function rewriteUpstreamJs(source: string, sandboxBase: string): string {
-  return source
-    .replace(
-      /(\b(?:from|import)\s*)(["'])(\/[^"'\n]+)\2/g,
-      (_full, prefix: string, quote: string, path: string) =>
-        `${prefix}${quote}${rewriteRootRelativePath(path, sandboxBase)}${quote}`,
-    )
-    .replace(
-      /(\bimport\s*\(\s*)(["'])(\/[^"'\n]+)\2(\s*\))/g,
-      (_full, open: string, quote: string, path: string, close: string) =>
-        `${open}${quote}${rewriteRootRelativePath(path, sandboxBase)}${quote}${close}`,
-    );
+  return rewriteUpstreamCss(source, sandboxBase).replace(
+    /(\bexport\s+default\s*)(["'])(\/[^"'\n]+)\2/g,
+    (_full, prefix: string, quote: string, path: string) =>
+      `${prefix}${quote}${rewriteRootRelativePath(path, sandboxBase)}${quote}`,
+  );
+}
+
+/** Rewrite `url("/img/background.png")`, also with its quotes escaped, as in a JavaScript string. */
+export function rewriteUpstreamCss(source: string, sandboxBase: string): string {
+  return source.replace(
+    /(\burl\(\s*(?:\\?["'])?)(\/[^"'()\\\s]+)/g,
+    (_full, open: string, path: string) => `${open}${rewriteRootRelativePath(path, sandboxBase)}`,
+  );
 }
 
 function buildUpstreamSandboxCsp(embed: boolean, upstreamUrl: URL, emulatorOrigin: string): string {
@@ -83,10 +98,11 @@ export async function serveUpstreamSandboxRequest(
   const targetUrl = new URL(`${targetPath}${input.search}`, upstreamUrl);
 
   const forwardHeaders = new Headers();
-  const accept = input.request.headers.get("Accept");
-  if (accept) forwardHeaders.set("Accept", accept);
-  const acceptLang = input.request.headers.get("Accept-Language");
-  if (acceptLang) forwardHeaders.set("Accept-Language", acceptLang);
+  // By `Sec-Fetch-Dest` Vite knows the page at `/tasks` from the module `tasks.jsx`, imported without its extension.
+  for (const name of ["Accept", "Accept-Language", "Sec-Fetch-Dest"]) {
+    const value = input.request.headers.get(name);
+    if (value) forwardHeaders.set(name, value);
+  }
 
   let upstreamRes: Response;
   try {
@@ -142,7 +158,7 @@ export async function serveUpstreamSandboxRequest(
       (input.themeRecord as OrgThemeRecord | null) ?? null,
       (input.themeMode as SiteThemeMode) ?? "inherit",
     );
-    const finalHtml = input.injectHtml(rewritten, themeMarkup);
+    const finalHtml = input.injectHtml(rewritten, upstreamImportMap(sandboxBase) + themeMarkup);
     return new Response(finalHtml, { status: upstreamRes.status, headers });
   }
 
@@ -154,6 +170,10 @@ export async function serveUpstreamSandboxRequest(
     const rawJs = await upstreamRes.text();
     const rewritten = rewriteUpstreamJs(rawJs, sandboxBase);
     return new Response(rewritten, { status: upstreamRes.status, headers });
+  }
+
+  if (lowerType.includes("text/css")) {
+    return new Response(rewriteUpstreamCss(await upstreamRes.text(), sandboxBase), { status: upstreamRes.status, headers });
   }
 
   return new Response(upstreamRes.body, { status: upstreamRes.status, headers });

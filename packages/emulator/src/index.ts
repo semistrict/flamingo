@@ -22,4 +22,3 @@ export {
   SIGNED_OUT_HANDLE,
   type EmulatedUserSummary,
 } from "./users.ts";
-export { rewriteUpstreamHtml, rewriteUpstreamJs } from "./upstream.ts";

@@ -348,6 +348,8 @@ export type ProjectDevUserSpec = z.infer<typeof ProjectDevUserSpecSchema>;
 /** Optional local development / emulator settings (`flamingo dev`); ignored by production `flamingo deploy`. */
 export const ProjectDevConfigSchema = z
   .object({
+    /** Shell command that starts the dev server at `upstream`. `flamingo dev` runs it, and stops it on exit. */
+    command: z.string().trim().min(1).max(1000).optional(),
     /** Local frontend dev server URL to proxy through `/sandbox/<token>/*` for HMR (e.g. `"http://localhost:5173"`). */
     upstream: z
       .string()
@@ -357,7 +359,11 @@ export const ProjectDevConfigSchema = z
     /** Additional or custom emulated users beyond the built-in owner/member/viewer presets. */
     users: z.array(ProjectDevUserSpecSchema).max(64).optional(),
   })
-  .strict();
+  .strict()
+  .refine((dev) => dev.command === undefined || dev.upstream !== undefined, {
+    path: ["upstream"],
+    message: "Say where the server that 'dev.command' starts can be reached, such as \"http://localhost:5173\".",
+  });
 export type ProjectDevConfig = z.infer<typeof ProjectDevConfigSchema>;
 
 export const ProjectSeedDocumentSchema = z

@@ -317,6 +317,13 @@ describe("@flamingo/protocol", () => {
     expect(() => parseJsonc("{ /* unterminated", "bad.jsonc")).toThrow(/bad\.jsonc.*Unterminated/);
   });
 
+  it("wants to know where the server that dev.command starts can be reached", () => {
+    const upstream = "http://localhost:5173";
+    expect(SiteProjectManifestSchema.parse({ dev: { command: "vite", upstream } }).dev).toEqual({ command: "vite", upstream });
+    const refused = SiteProjectManifestSchema.safeParse({ dev: { command: "vite" } });
+    expect(refused.error?.issues).toMatchObject([{ path: ["dev", "upstream"] }]);
+  });
+
   it("validates explicit aws_oidc connection APIs and rejects removed starter metadata in flamingo.jsonc manifests", () => {
     const manifest = SiteProjectManifestSchema.parse(
       parseJsonc(`{

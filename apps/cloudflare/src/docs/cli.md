@@ -203,6 +203,8 @@ Example `flamingo.jsonc`:
   "seed": "seed.jsonc",
   // Optional local dev overrides (ignored by production `deploy`)
   "dev": {
+    // A dev server that serves the pages, and the command that starts it (`dev` also stops it)
+    // "command": "vite --port 5173 --strictPort",
     // "upstream": "http://localhost:5173",
     "users": [
       { "handle": "alice", "name": "Alice", "siteRoles": ["editor"] },
@@ -247,6 +249,29 @@ npx @semistrict/flamingo seed ./my-app [--dry-run]
 - **Browse the repository in the Console:** The Site Inspector's **Source** tab (`/console/sites/<siteId>/source`, or `flamingo open --console --tab source`) shows files, the commit log, what each commit changed, and every branch and tag, and marks the deployed commit. Whoever may clone the site may browse it.
 - **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored in SQLite `_secrets` on the live site) or use `npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <field>` to generate a one-time secret entry link for a site owner.
 - **Organization connections & 13-provider catalog:** Run `flamingo connections catalog` to inspect built-in presets (GitHub, Google Workspace, Notion, Slack, Linear, Stripe, Discord, Jira, Figma, OpenAI, Anthropic, Cloudflare, AWS) and declare `auth: { "type": "connection", "name": "reports" }` in `apis/<id>.jsonc`. Run `flamingo login --connections` and `flamingo connections inspect` to review pending site requests, `flamingo connections test --name <name>` to verify credentials, `flamingo connections grant` to approve, or `flamingo connections delete --name <name> --revision <rev>` to retire a connection. Each viewer can run `flamingo connections connect --api agenda` to open the personal OAuth consent page. See [outside APIs](/docs/page-apis).
+
+### Using npm packages: `eject`
+
+A site in built-in React (`site/app.jsx`) can import `react`, `react-dom`, `flamingo/react` and its own files.
+When it needs an npm package, eject it:
+
+```sh
+npx @semistrict/flamingo eject --dry-run   # list what it would write
+npx @semistrict/flamingo eject
+npm install
+npm install date-fns                       # any package you like
+npx @semistrict/flamingo dev               # starts Vite too
+git add -A && git commit -m "Eject"
+npx @semistrict/flamingo deploy            # builds, then puts the build live
+```
+
+- **There is no way back but Git.** `eject` refuses to run with uncommitted changes, without an `app.jsx` or `app.tsx`, and when the project already has a `package.json` or a `site.build`.
+- **Your code stays as it is.** `flamingo/react` is now an npm package, with the same imports.
+- **What it writes:** `package.json`, `vite.config.js`, `site/index.html`, and `site/main.jsx`, which mounts the app. It sets `site.dir`, `site.build` and `dev` in `flamingo.jsonc`, and adds `node_modules/` and `dist/` to `.gitignore`. It installs and commits nothing.
+- **Other files in `site/`** keep their addresses: images, and pages of plain HTML such as `site/report.html`.
+- **`git push` alone no longer changes the pages.** Only `deploy` runs the build.
+- **Updates are yours now.** The project keeps its versions of React and `flamingo/react` until you change them in `package.json`.
+- **Vite's port** is 5173. If something else uses it, change it in both `dev.command` and `dev.upstream`.
 
 ## Live Site Preview, Verification & Opening
 

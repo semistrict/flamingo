@@ -25,6 +25,8 @@ const { metafile } = await build({
   banner: {
     js: 'import { createRequire as __flCreateRequire } from "node:module"; const require = __flCreateRequire(import.meta.url);',
   },
+  // What Node.js loads of it by default is written in a way that cannot be bundled.
+  alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   // Optional native performance addons of `ws` (pure JS fallback is bundled).
   external: ["bufferutil", "utf-8-validate"],
 });

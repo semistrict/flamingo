@@ -4,7 +4,7 @@ export {
   type LoadedProject,
   type OfflineProjectValidationResult,
 } from "./project/types.ts";
-export { findManifestPath, loadProject, loadSeedDocuments } from "./project/load.ts";
+export { findManifestPath, findSeedFile, loadProject, loadSeedDocuments } from "./project/load.ts";
 export { validateProjectOffline } from "./project/validate.ts";
 export { initProject } from "./project/init.ts";
 export { listTemplates, NO_SITE_TEMPLATE } from "./project/templates.ts";

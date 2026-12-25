@@ -1,4 +1,6 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -125,6 +127,77 @@ writeFileSync("dist/bundle.js", "import { createSiteClient } from '/__flamingo/c
     } finally {
       expect(await stop()).toBe(0);
     }
+  });
+
+  describe("with dev.command", () => {
+    const SERVER = `import { createServer } from "node:http";
+createServer((_, res) => res.setHeader("Content-Type", "text/html").end("<!doctype html><p>From the dev server")).listen(process.argv[2]);
+`;
+    const freePort = () =>
+      new Promise<number>((resolve) => {
+        const server = createServer().listen(0, () => {
+          const { port } = server.address() as AddressInfo;
+          server.close(() => resolve(port));
+        });
+      });
+    async function projectWith(command: (port: number) => string) {
+      const dir = makeTempDir("flamingo-proj-");
+      const upstream = `http://localhost:${await freePort()}`;
+      writeFileSync(join(dir, "server.mjs"), SERVER);
+      writeFileSync(join(dir, "seed.jsonc"), `[{ "collection": "items", "data": {} }]`);
+      // As in a fresh clone, site.build has not made the site's directory yet.
+      writeFileSync(
+        join(dir, "flamingo.jsonc"),
+        JSON.stringify({ name: "t", site: { dir: "dist", build: "false" }, dev: { command: command(Number(new URL(upstream).port)), upstream } }),
+      );
+      return { dir, upstream };
+    }
+
+    it("starts the server, shows what it serves, and stops it", async () => {
+      const { dir, upstream } = await projectWith((port) => `echo ready && node server.mjs ${port} && echo never`);
+      const { info, stderr, stop } = await startDev([dir, "--data-dir", makeTempDir("flamingo-data-"), "--seed"]);
+      try {
+        expect(info).toMatchObject({ upstream, seed: { created: 1 } });
+        expect(stderr).toContain("ready");
+        const shell = await (await fetch(info.siteUrl as string)).text();
+        const page = await fetch(new URL(/data-src="([^"]+)"/.exec(shell)![1]!, info.url as string));
+        expect(await page.text()).toContain("From the dev server");
+      } finally {
+        expect(await stop()).toBe(0);
+      }
+      await expect(fetch(upstream)).rejects.toThrow();
+    });
+
+    it("ends with what the server printed when that fails", async () => {
+      const { dir } = await projectWith(() => "echo the port is wrong && exit 3");
+      const started = startDev([dir, "--data-dir", makeTempDir("flamingo-data-")]);
+      await expect(started).rejects.toThrow(/ended with code 3\.\nthe port is wrong/);
+    });
+
+    it("runs the programs of the project's packages, and says when those are not installed", async () => {
+      const { dir } = await projectWith((port) => `serve-it ${port}`);
+      writeFileSync(join(dir, "package.json"), "{}");
+      await expect(startDev([dir, "--data-dir", makeTempDir("flamingo-data-")])).rejects.toThrow(/run 'npm install' first/);
+
+      mkdirSync(join(dir, "node_modules/.bin"), { recursive: true });
+      writeFileSync(join(dir, "node_modules/.bin/serve-it"), `#!/bin/sh\nexec node server.mjs "$1"\n`, { mode: 0o755 });
+      const { stop } = await startDev([dir, "--data-dir", makeTempDir("flamingo-data-")]);
+      expect(await stop()).toBe(0);
+    });
+
+    it("does not take another program's server for its own", async () => {
+      const { dir, upstream } = await projectWith((port) => `node server.mjs ${port}`);
+      const other = createServer((_, res) => res.end("other"));
+      await new Promise<void>((resolve) => other.listen(Number(new URL(upstream).port), resolve));
+      try {
+        await expect(startDev([dir, "--data-dir", makeTempDir("flamingo-data-")])).rejects.toThrow(/Something else already listens/);
+        const { info, stop } = await startDev([dir, "--data-dir", makeTempDir("flamingo-data-"), "--upstream", upstream]);
+        expect(info).toMatchObject({ upstream });
+        expect(await stop()).toBe(0);
+      } finally {
+        other.close();
+      }
+    });
   });
 
   it("runs an app of three files, and tells its errors and that they are gone", async () => {
