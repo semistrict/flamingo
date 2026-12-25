@@ -160,6 +160,8 @@ export interface FlamingoUiKitInfo {
   /** What `site/app.jsx` imports the components and hooks from. */
   react: string;
   components: readonly string[];
+  /** What else the page may import, and what for. It loads only those it does import. */
+  packages: Readonly<Record<string, string>>;
   /** The stylesheet with the `classes`, which a static HTML page links. */
   css: string;
   classes: {
@@ -174,10 +176,14 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
   components: [
     "Page", "Stack", "Row", "Card", "Table", "Tabs",
     "Button", "Field", "Input", "Textarea", "Select", "Switch", "Checkbox",
-    "Dialog", "Menu", "Popover", "Tooltip", "toast", "confirm",
+    "Dialog", "Sheet", "Menu", "Popover", "Tooltip", "toast", "confirm",
     "Badge", "Stat", "Empty", "Skeleton", "Kbd", "RelativeTime",
     "Markdown", "Code", "Diagram",
   ],
+  packages: {
+    "flamingo/charts": "Charts: Chart (bar, line, area, donut), Sparkline, and Plot for any other. Do not draw charts yourself.",
+    "flamingo/icons/<name>": "One icon, by its name on lucide.dev/icons: import Rocket from 'flamingo/icons/rocket'.",
+  },
   css: "/__flamingo/ui.css",
   classes: {
     layout: [
@@ -221,13 +227,20 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
   },
 };
 
+/** What agents would otherwise draw by hand, or look for in npm. */
+const SITE_PACKAGES_HINT =
+  "Charts come from `flamingo/charts` (`<Chart type=\"line\" data={rows} x=\"month\" y=\"total\" aria-label=\"…\" />`), and icons from `flamingo/icons/<name>`, named as on lucide.dev/icons: do not draw them yourself. A page loads only the packages it imports.";
+
 export const SITE_AUTHORING_HINT =
-  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Write a page in React as `site/app.jsx`: there is no package.json and no build, and `flamingo/react` has hooks for live data (`useLive`, `useAction`) and components in the org's theme (`Page`, `Card`, `Button`, `Input`, `Select`, `Dialog`, `Menu`, `Tabs`, `Table`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`), which you should prefer over raw `<select>`, `window.confirm()`, or hand-rolled CSS; `docs_get` or `flamingo docs` with `react` describes them. A static `index.html` can use the `fl-` classes of `/__flamingo/ui.css` instead. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary). Look at the page with `flamingo dev` (or `flamingo dev preview` for a screenshot) before you deploy it, then deploy site files, `flamingo.jsonc`, and `flamingo.rules` via Git (`flamingo deploy` or `git push`).";
+  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Write a page in React as `site/app.jsx`: there is no package.json and no build, and `flamingo/react` has hooks for live data (`useLive`, `useAction`) and components in the org's theme (`Page`, `Card`, `Button`, `Input`, `Select`, `Dialog`, `Menu`, `Tabs`, `Table`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`), which you should prefer over raw `<select>`, `window.confirm()`, or hand-rolled CSS; `docs_get` or `flamingo docs` with `react` describes them. " +
+  SITE_PACKAGES_HINT +
+  " A static `index.html` can use the `fl-` classes of `/__flamingo/ui.css` instead. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use injected CSS variables such as var(--card), var(--foreground), and var(--primary). Look at the page with `flamingo dev` (or `flamingo dev preview` for a screenshot) before you deploy it, then deploy site files, `flamingo.jsonc`, and `flamingo.rules` via Git (`flamingo deploy` or `git push`).";
 
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [
   "Git-deployed hosted sites automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org `customCss`, and a base sheet setting page background, text, font, and focus ring.",
   "Write pages in React as `site/app.jsx`, with no package.json and no build, and use the components of `flamingo/react` (`Page`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Dialog`, `Menu`, `Popover`, `Tooltip`, `Badge`, `Stat`, `Empty`, `Skeleton`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`) instead of native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS. A static HTML page links `/__flamingo/ui.css` and uses its classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-btn`, `.fl-input`, `.fl-badge`, `.fl-table`).",
+  SITE_PACKAGES_HINT,
   "Leave `html`, `body`, and outer page wrappers with a transparent/unset background — no page background color and no unnecessary outer card or border wrapping the whole page — so pages blend seamlessly with the org's theme and custom styles (gradients, patterns, textures, light/dark modes).",
   "Use fluid responsive widths across desktop and mobile (~390px). Style inner boxes that need their own surface with semantic tokens (`var(--card)`, `var(--muted)`, `var(--popover)`), `1px solid var(--border)`, `16px` padding, and `var(--radius)` corners.",
   "Give charts and diagrams fixed pixel heights and let content set the document height; avoid `vh` units or `height: 100%` on `html` or `body` (they clip scrolled content or distort full-page previews and mobile layouts).",

@@ -49,7 +49,7 @@ Save a file, and the page reloads.
 ## Files and Imports
 
 - **The page** is the default export of `app.jsx` or `app.tsx` in `site.dir`. Flamingo renders it, so there is no `index.html` and no call to `createRoot`.
-- **You can import** `react`, `react-dom`, `flamingo/react`, and the site's own files by relative path (`./parts/row`, with or without the extension).
+- **You can import** `react`, `react-dom`, `flamingo/react`, the other [built-in packages](#charts-and-icons), and the site's own files by relative path (`./parts/row`, with or without the extension).
 - **TypeScript** works in `.ts` and `.tsx` files. Types are removed, not checked. The CLI sets up your editor to know the types of `flamingo/react`.
 - **Stylesheets:** `import "./app.css"` adds one to the page. Flamingo's own comes first, so yours can change it.
 - **Images and other files:** `import logo from "./logo.svg"` gives a URL for `<img src={logo} />`.
@@ -120,13 +120,16 @@ Use them before you write your own.
 | :--- | :--- |
 | Layout | `Page`, `Stack` and `Row` (`gap="xs"` to `"lg"`; `between`, `nowrap`), `Card` (`title`, `description`, `actions`, `footer`), `Table` (rows as in HTML), `Tabs` (`tabs={[{ value, label, content }]}`) |
 | Controls | `Button` (`variant="primary"`, `"secondary"`, `"ghost"` or `"destructive"`, `size`, `icon`, `label`), `Input`, `Textarea`, `Select` (`options={[{ value, label }]}`), `Switch`, `Checkbox`. Put `Field` (`label`, `hint`, `error`) around a control |
-| Popups | `Dialog` (`open`, `onClose`, `title`, `footer`, `onSubmit`), `Menu` (`trigger`, `items={[{ label, onSelect }]}`), `Popover` (`trigger`), `Tooltip` (`content`), and the functions `toast({ title })` and `await confirm({ title, destructive: true })` |
+| Popups | `Dialog` (`open`, `onClose`, `title`, `footer`, `onSubmit`), `Sheet` (the same, along the side of the page, with room for a record's details), `Menu` (`trigger`, `items={[{ label, onSelect }]}`), `Popover` (`trigger`), `Tooltip` (`content`), and the functions `toast({ title })` and `await confirm({ title, destructive: true })` |
 | Display | `Badge` (`variant`), `Stat` (`label`, `value`, `delta`), `Empty`, `Skeleton`, `Kbd`, `RelativeTime` (`at`) |
 | Text | `Markdown`, `Code` (`lang`, `file`, `mark="2,4-6"`), `Diagram` |
 
 - `onChange` of `Input` and `Textarea` gets an event, as in React. `Select`, `Tabs`, `Switch` and `Checkbox` call it with the new value.
 - Every component takes `className` and `style`. For looks of your own, use the theme's variables, such as `var(--card)` and `var(--muted-foreground)`: see [Styling & Themes](hosted-sites.md#9-consistent-styling-organization-themes).
 - `<Markdown>{comment.body}</Markdown>` is safe for what others wrote.
+
+Do not build a phone version of your own: on a phone, dialogs and sheets come up from the bottom and can be swiped away, and controls are of a size for fingers.
+For a layout that differs there, use CSS, or `useMedia("(max-width: 640px)")`.
 
 Source code and diagrams are text, in a template string:
 
@@ -143,6 +146,32 @@ flowchart LR
 ```
 
 `Code` has a button to copy it. `Diagram` is written in Mermaid's language. Both take the theme's colors.
+
+## Charts and Icons
+
+These are built in too. A page loads one only when the app imports it, so import what suits the job, and leave out what the page does not use.
+
+| Import | What it is for |
+| :--- | :--- |
+| `flamingo/charts` | Every chart: do not draw one with SVG, a canvas or CSS |
+| `flamingo/icons/<name>` | One icon, by its name on [lucide.dev/icons](https://lucide.dev/icons), in place of emoji and drawings of your own |
+
+```jsx
+import { Chart, Sparkline } from "flamingo/charts";
+import Rocket from "flamingo/icons/rocket";
+
+<Chart type="line" data={visits} x="day" y={["web", "app"]} labels={{ web: "Website", app: "App" }} aria-label="Visits by day" />
+<Chart data={costs} x="month" y="total" series="team" stacked format={{ style: "currency", currency: "EUR" }} aria-label="Costs by team" />
+<Stat label="Signups" value={<>1,204 <Sparkline values={lastWeek} /></>} />
+<Button icon={<Rocket />}>Launch</Button>
+```
+
+- **`Chart`** draws `type="bar"` (the default), `"line"`, `"area"` and `"donut"` in the theme's colors, with a legend, tooltips, keyboard control and a table for screen readers. `aria-label` is required.
+- **`data`** has one object for each place on the chart, in the order to show. Add records up first: `x` names the field with the category or the time (a `Date`, or a text such as `2026-03` or `2026-03-01`), and `y` the field with the number.
+- **Several series:** give `y` several fields, or name the field that tells rows apart with `series`. `stacked` (or `"percent"`) puts them on top of each other, and `horizontal` suits long names.
+- **While the data loads,** pass `undefined`: `data={tasks.loading ? undefined : rows}`. The chart shows that it is loading.
+- **Any other chart** (scatter plot, histogram, heatmap, tree, flow): `<Plot definition={defineChart({ marks, scales })} />`, with the marks and scales of [TanStack Charts](https://tanstack.com/charts), which `flamingo/charts` exports.
+- **An icon** has the size and the color of the text around it. One without words needs a name: `<Button icon={<Trash2 />} label="Delete" />`.
 
 ## Growing Out of It
 
