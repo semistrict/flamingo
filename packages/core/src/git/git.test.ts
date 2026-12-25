@@ -18,58 +18,8 @@ import {
   readVarintSize,
   ZERO_OID,
   type GitObject,
-  type GitRefUpdateCommand,
-  type GitRepoStore,
 } from "./index.ts";
-
-class InMemoryGitStore implements GitRepoStore {
-  head = "refs/heads/main";
-  refs = new Map<string, string>();
-  objects = new Map<string, GitObject>();
-
-  async getHead(): Promise<string> {
-    return this.head;
-  }
-
-  async listRefs() {
-    return [...this.refs.entries()].map(([name, oid]) => ({ name, oid }));
-  }
-
-  async readObject(oid: string): Promise<GitObject | null> {
-    return this.objects.get(oid) ?? null;
-  }
-
-  async hasObject(oid: string): Promise<boolean> {
-    return this.objects.has(oid);
-  }
-
-  async putObjects(objs: readonly GitObject[]): Promise<void> {
-    for (const obj of objs) this.objects.set(obj.oid, obj);
-  }
-
-  async applyRefUpdates(commands: readonly GitRefUpdateCommand[], options?: { atomic?: boolean }) {
-    if (options?.atomic) {
-      for (const cmd of commands) {
-        const current = this.refs.get(cmd.refName) ?? ZERO_OID;
-        if (current !== cmd.oldOid) {
-          return commands.map((c) => ({ refName: c.refName, ok: false, error: "atomic push failed (stale ref)" }));
-        }
-      }
-    }
-    return commands.map((cmd) => {
-      const current = this.refs.get(cmd.refName) ?? ZERO_OID;
-      if (current !== cmd.oldOid) {
-        return { refName: cmd.refName, ok: false, error: "stale ref" };
-      }
-      if (cmd.newOid === ZERO_OID) {
-        this.refs.delete(cmd.refName);
-      } else {
-        this.refs.set(cmd.refName, cmd.newOid);
-      }
-      return { refName: cmd.refName, ok: true };
-    });
-  }
-}
+import { MemoryGitStore } from "./testing.ts";
 
 function makeBlob(text: string): GitObject {
   const content = new TextEncoder().encode(text);
@@ -145,7 +95,7 @@ describe("@flamingo/core git protocol & packfile", () => {
   });
 
   it("speaks Git Protocol v2 info/refs, ls-refs, receive-pack CAS, upload-pack fetch, and ancestry", async () => {
-    const store = new InMemoryGitStore();
+    const store = new MemoryGitStore();
 
     // 1. Protocol v2 info/refs starts directly with `version 2\n`.
     const adv = await handleGitInfoRefs(store, "git-upload-pack", { gitProtocol: "version=2" });
@@ -307,7 +257,7 @@ describe("@flamingo/core git protocol & packfile", () => {
   });
 
   it("rejects unreachable want OIDs in upload-pack v2 and v1 while allowing reachable objects", async () => {
-    const store = new InMemoryGitStore();
+    const store = new MemoryGitStore();
     const blob1 = makeBlob("public v1");
     const tree1 = makeTree([{ mode: "100644", name: "a.txt", oid: blob1.oid }]);
     const commit1 = makeCommit(tree1.oid, [], "v1\n");
@@ -375,7 +325,7 @@ describe("@flamingo/core git protocol & packfile", () => {
   });
 
   it("does not call putObjects when receive-pack fails ref-name or CAS precheck", async () => {
-    const store = new InMemoryGitStore();
+    const store = new MemoryGitStore();
     let putCalls = 0;
     const origPut = store.putObjects.bind(store);
     store.putObjects = async (objs) => {
@@ -440,5 +390,28 @@ describe("@flamingo/core git protocol & packfile", () => {
     expect(invalidRef.results[0]?.ok).toBe(false);
     expect(putCalls).toBe(1);
     expect(store.objects.has(commit2.oid)).toBe(false);
+  });
+
+  it.each([
+    { atomic: true, moved: [] },
+    { atomic: false, moved: ["refs/heads/a"] },
+  ])("holds to its word when another push gets in between (atomic: $atomic)", async ({ atomic, moved }) => {
+    const store = new MemoryGitStore();
+    const tree = makeTree([]);
+    const [first, second] = [makeCommit(tree.oid, [], "first\n"), makeCommit(tree.oid, [], "second\n")];
+    const { results, updatedRefs } = await handleGitReceivePack(
+      store,
+      concatBytes([
+        encodePktLine(`${ZERO_OID} ${first.oid} refs/heads/a\0report-status${atomic ? " atomic" : ""}\n`),
+        encodePktLine(`${ZERO_OID} ${first.oid} refs/heads/b\n`),
+        FLUSH_PKT,
+        buildPackfile([first, second, tree]),
+      ]),
+      { validateRefUpdates: async () => void store.refs.set("refs/heads/b", second.oid) },
+    );
+    expect(updatedRefs.map((update) => update.refName)).toEqual(moved);
+    expect(results.filter((result) => result.ok).map((result) => result.refName)).toEqual(moved);
+    expect([...store.refs.keys()].filter((name) => name !== "refs/heads/b")).toEqual(moved);
+    expect(store.refs.get("refs/heads/b")).toBe(second.oid);
   });
 });

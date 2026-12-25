@@ -13,11 +13,11 @@ import {
   parseCommitObject,
   parsePackfile,
   parseTreeObject,
+  planRefUpdates,
   ZERO_OID,
   type GitObject,
   type GitRef,
   type GitRefUpdateCommand,
-  type GitRefUpdateResult,
   type GitRepoStore,
   type GitService,
 } from "@flamingo/core/git";
@@ -273,7 +273,7 @@ export class DatabaseGitStore {
     return {
       getHead: async () => this.#headRefSync(),
       listRefs: async () => this.#listRefsSync(),
-      hasObject: async (oid) => this.#objects.hasSync(oid),
+      objectType: async (oid) => this.#objects.typeSync(oid),
       readObject: (oid) => this.#objects.readObject(oid),
       putObjects: async (objects) => {
         if (objects.length === 0) return;
@@ -285,7 +285,7 @@ export class DatabaseGitStore {
         for (const obj of objects) {
           if (seen.has(obj.oid)) continue;
           seen.add(obj.oid);
-          if (!this.#objects.hasSync(obj.oid)) {
+          if (this.#objects.typeSync(obj.oid) === null) {
             missing.push(obj);
             totalNewBytes += obj.content.byteLength;
           }
@@ -373,44 +373,17 @@ export class DatabaseGitStore {
         const now = new Date().toISOString();
         try {
           return deps.transactionSync(() => {
-            const existingCount = Number(
-              deps.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM _git_refs").one().c ?? 0,
-            );
+            const existingRefs = deps.sql
+              .exec<{ name: string; oid: string }>("SELECT name, oid FROM _git_refs")
+              .toArray();
+            const results = planRefUpdates(existingRefs, commands, options);
 
-            if (options?.atomic) {
-              for (const cmd of commands) {
-                const current =
-                  deps.sql
-                    .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", cmd.refName)
-                    .toArray()[0]?.oid ?? ZERO_OID;
-                if (current !== cmd.oldOid) {
-                  return commands.map((c) => ({
-                    refName: c.refName,
-                    ok: false,
-                    error: "atomic push failed (stale ref; run git pull --rebase)",
-                  }));
-                }
-              }
-            }
-
-            const results: GitRefUpdateResult[] = [];
             let firstCreatedBranch: string | null = null;
             let configToActivate: PreparedGitConfig | null = null;
             let deployToRecord: { commit: string; ref: string } | null = null;
 
-            for (const cmd of commands) {
-              const current =
-                deps.sql
-                  .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", cmd.refName)
-                  .toArray()[0]?.oid ?? ZERO_OID;
-              if (current !== cmd.oldOid) {
-                results.push({
-                  refName: cmd.refName,
-                  ok: false,
-                  error: "stale ref (non-fast-forward; run git pull --rebase)",
-                });
-                continue;
-              }
+            for (const [i, cmd] of commands.entries()) {
+              if (!results[i]!.ok) continue;
               if (cmd.newOid === ZERO_OID) {
                 deps.sql.exec("DELETE FROM _git_refs WHERE name = ?", cmd.refName);
                 if (this.#getGitMetaSync("deploy_ref") === cmd.refName) {
@@ -438,12 +411,11 @@ export class DatabaseGitStore {
                   deployToRecord = deployEntry;
                 }
               }
-              results.push({ refName: cmd.refName, ok: true });
             }
 
             // If the repository was empty and the initial push created a branch other than `main`
             // (e.g. `master`), point HEAD at that branch so subsequent clones check it out cleanly.
-            if (existingCount === 0 && firstCreatedBranch) {
+            if (existingRefs.length === 0 && firstCreatedBranch) {
               const headTargetExists =
                 deps.sql
                   .exec<{ oid: string }>("SELECT oid FROM _git_refs WHERE name = ?", this.#headRefSync())

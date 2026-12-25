@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./csv": "./src/csv.ts",
-    "./git": "./src/git/index.ts"
+    "./git": "./src/git/index.ts",
+    "./git/testing": "./src/git/testing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -17,5 +18,8 @@
     "@flamingo/protocol": "workspace:*",
     "csv-parse": "^7.0.3",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "fast-check": "^5.0.1"
   }
 }

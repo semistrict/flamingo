@@ -46,6 +46,7 @@ Flamingo is an agent-native, reactive site + document BaaS built as a TypeScript
 - `apps/cloudflare`: Cloudflare Worker entrypoint, 4 SQLite Durable Objects, R2 bindings, built-in per-site Git Smart HTTP, `/console/*` UI, OAuth 2.1 `/mcp`.
 - `apps/server-node`: Future self-hosted Node + Postgres (+ optional Redis) runtime.
 - `tests/e2e`: Playwright end-to-end suite against the built Worker and CLI. CI runs it before every deploy, and a failure stops the deploy.
+- `tests/git-compat`: `@flamingo/git-compat`, the site Git server compared with Git's own (`git http-backend`) by real `git` clients, with fuzzing. CI runs it before every deploy.
 - `tests/evals`: `@flamingo/evals`, agent evals: a real headless coding agent does a user's job against a fresh emulator, and a grader checks what the site then does.
 
 ## Context Pointers (Read On Demand)
@@ -68,5 +69,6 @@ Read only the doc matching the branch you are working on:
 - **Hosted pages inside other apps (`?flamingo_embed=1`, `site.host`, WebMCP tools, the host contract)** → `packages/protocol/src/embed.ts`, [docs/auth-and-sessions.md](docs/auth-and-sessions.md#pages-inside-another-app), [apps/cloudflare/src/docs/hosted-sites.md](apps/cloudflare/src/docs/hosted-sites.md#side-panels-pages-inside-another-app), `apps/cloudflare/src/embed/`, `apps/cloudflare/src/browser/embed/`
 - **Apps that vouch for their own users (`TRUSTED_ISSUERS`, assertions, embed grants, the JWT bearer grant at `/oauth/token`)** → [docs/auth-and-sessions.md](docs/auth-and-sessions.md#trusted-issuers), `apps/cloudflare/src/trusted-issuers/`
 - **External SaaS connections (`apis/*.jsonc`, OAuth, shared grants, provider catalog)** → [docs/api-connections.md](docs/api-connections.md), [apps/cloudflare/src/docs/page-apis.md](apps/cloudflare/src/docs/page-apis.md), `packages/protocol/src/provider-catalog.ts`
+- **Site Git server (`packages/core/src/git/`: packs, `upload-pack`, `receive-pack`, ref updates) or its fuzz tests** → [tests/git-compat/README.md](tests/git-compat/README.md)
 - **What agents read (command descriptions, MCP instructions, `apps/cloudflare/src/docs`, error hints), or agent evals (`pnpm evals`, spends tokens)** → [tests/evals/README.md](tests/evals/README.md)
 - **Consumer-facing agent index (served at `/llms.txt`)** → [llms.txt](llms.txt)

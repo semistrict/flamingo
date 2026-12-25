@@ -1,0 +1,19 @@
+{
+  "name": "@flamingo/git-compat",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm --filter @flamingo/emulator run build:runtime && vitest run"
+  },
+  "dependencies": {
+    "@flamingo/core": "workspace:*",
+    "@flamingo/emulator": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "fast-check": "^5.0.1"
+  }
+}

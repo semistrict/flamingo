@@ -55,6 +55,28 @@ jobs:
           pnpm build:cli
           pnpm --filter @flamingo/cli test:package
 
+  # The site Git server against Git's own, with real git clients (tests/git-compat/README.md). A job
+  # of its own, because its many processes would slow the other packages' tests past their limits.
+  git:
+    name: Git compatibility tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Git compatibility tests
+        run: pnpm test:git
+
   # The built Worker in Chromium, through public interfaces only (tests/e2e/README.md).
   e2e:
     name: End-to-end tests

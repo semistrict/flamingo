@@ -1,5 +1,5 @@
 import { gunzipSync } from "node:zlib";
-import type { GitService } from "@flamingo/core/git";
+import { GitProtocolError, type GitService } from "@flamingo/core/git";
 import { doNames, FlamingoError, toFlamingoError } from "@flamingo/protocol";
 import { resolveAuthContext } from "../auth.ts";
 import type { Env } from "../env.ts";
@@ -59,12 +59,19 @@ function unauthorizedGitResponse(message = "Authentication required for Flamingo
   });
 }
 
+/** As much as a pushed pack may inflate to, so a small request cannot ask for more. */
+const MAX_GIT_REQUEST_BYTES = 128 * 1024 * 1024;
+
 async function readGitRequestBody(request: Request): Promise<Uint8Array> {
   const raw = new Uint8Array(await request.arrayBuffer());
   const encoding = request.headers.get("Content-Encoding")?.trim().toLowerCase();
   if (encoding === "gzip" || encoding === "x-gzip") {
-    const inflated = gunzipSync(raw);
-    return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
+    try {
+      const inflated = gunzipSync(raw, { maxOutputLength: MAX_GIT_REQUEST_BYTES });
+      return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
+    } catch (err) {
+      throw new GitProtocolError("The Git request body is not valid gzip, or inflates to more than 128 MiB.", { cause: err });
+    }
   }
   return raw;
 }

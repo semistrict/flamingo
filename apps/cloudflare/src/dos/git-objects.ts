@@ -23,8 +23,12 @@ export class GitObjectRows implements GitObjectReader {
     this.#deps = deps;
   }
 
-  hasSync(oid: string): boolean {
-    return this.#deps.sql.exec("SELECT 1 FROM _git_objects WHERE oid = ?", oid).toArray().length > 0;
+  /** The object's type, or `null` when it is not stored. */
+  typeSync(oid: string): GitObjectType | null {
+    const row = this.#deps.sql
+      .exec<{ type: GitObjectType }>("SELECT type FROM _git_objects WHERE oid = ?", oid)
+      .toArray()[0];
+    return row?.type ?? null;
   }
 
   async readObject(oid: string): Promise<GitObject | null> {

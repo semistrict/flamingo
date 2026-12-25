@@ -1,3 +1,5 @@
+import { GitProtocolError } from "./errors.ts";
+
 /**
  * Git Smart HTTP `pkt-line` framing and sideband helpers (RFC/Git pack-protocol v1).
  */
@@ -74,7 +76,7 @@ export function decodePktLines(
   while (offset + 4 <= bytes.byteLength) {
     const hex = decoder.decode(bytes.subarray(offset, offset + 4));
     if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
-      throw new Error(`Invalid Git pkt-line length prefix '${hex}' at byte ${offset}.`);
+      throw new GitProtocolError(`Invalid Git pkt-line length prefix '${hex}' at byte ${offset}.`);
     }
     const len = parseInt(hex, 16);
     if (len === 0) {
@@ -91,7 +93,7 @@ export function decodePktLines(
       continue;
     }
     if (len < 4 || offset + len > bytes.byteLength) {
-      throw new Error(`Truncated or malformed Git pkt-line (length ${len} at byte ${offset}).`);
+      throw new GitProtocolError(`Truncated or malformed Git pkt-line (length ${len} at byte ${offset}).`);
     }
     const dataBytes = bytes.subarray(offset + 4, offset + len);
     lines.push({ kind: "data", bytes: dataBytes, text: decoder.decode(dataBytes) });
