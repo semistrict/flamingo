@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { codeCompiler } from "@flamingo/code-compiler/vite";
+import { functionsRunLater } from "@flamingo/react/vite";
 import { templates } from "@flamingo/templates/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
@@ -30,6 +31,7 @@ export default defineConfig({
       inspectorPort: e2eStateDir ? false : undefined,
     }),
     tanstackStart(),
+    functionsRunLater(),
     // A component React Compiler cannot compile fails the build: nobody would notice that it remembers nothing.
     viteReact({ compiler: { panicThreshold: "all_errors" } }),
     tailwindcss(),

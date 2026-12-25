@@ -144,7 +144,7 @@ describe("the npm package", () => {
   });
 
   it("has every file it leads to", () => {
-    expect(Object.keys(pkg.exports).sort()).toEqual(["./3d", "./calendar", "./charts", "./combobox", "./command", "./csv", "./editor", "./icons/*", "./mdx", "./package.json", "./react", "./sortable", "./table"]);
+    expect(Object.keys(pkg.exports).sort()).toEqual(["./3d", "./calendar", "./charts", "./combobox", "./command", "./csv", "./editor", "./icons/*", "./mdx", "./package.json", "./react", "./sortable", "./table", "./vite"]);
     const visited = new Set<string>();
     const visit = (file: string) => {
       if (visited.has(file)) return;

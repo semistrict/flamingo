@@ -1,9 +1,9 @@
-import type { Metafile } from "esbuild";
+import { build, type Metafile } from "esbuild";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
-import { entryName, ICON_TYPES, KIT_SPECIFIERS, type KitSpecifier } from "./entries.ts";
+import { entryName, ICON_TYPES, KIT_SPECIFIERS, VITE_PLUGIN, type KitSpecifier } from "./entries.ts";
 import type { ModeManifest, RuntimeManifest } from "./manifest.ts";
 
 const REPOSITORY = resolve(import.meta.dirname, "../../../..");
@@ -12,13 +12,14 @@ const REPOSITORY = resolve(import.meta.dirname, "../../../..");
  * The package an ejected app installs as `flamingo`: the same files as in Flamingo, without React,
  * which is the app's own there.
  */
-export function writeNpmPackage(outdir: string, dist: string, manifest: RuntimeManifest, metafiles: readonly Metafile[]): void {
+export async function writeNpmPackage(outdir: string, dist: string, manifest: RuntimeManifest, metafiles: readonly Metafile[]): Promise<void> {
   mkdirSync(outdir, { recursive: true });
   const files = [...new Set(metafiles.flatMap(({ outputs }) => Object.keys(outputs).map((path) => basename(path))))];
   for (const file of files) cpSync(join(dist, file), join(outdir, file));
   const { dir: icons } = manifest.production.icons;
   cpSync(join(dist, icons), join(outdir, icons), { recursive: true });
-  for (const name of [...KIT_SPECIFIERS.map(entryName), ICON_TYPES.name]) cpSync(join(dist, "types", `${name}.d.ts`), join(outdir, `${name}.d.ts`));
+  for (const name of [...KIT_SPECIFIERS.map(entryName), ICON_TYPES.name, VITE_PLUGIN.name]) cpSync(join(dist, "types", `${name}.d.ts`), join(outdir, `${name}.d.ts`));
+  await build({ entryPoints: { [VITE_PLUGIN.name]: VITE_PLUGIN.source }, outdir, bundle: true, format: "esm", platform: "node", target: "node22" });
   cpSync(join(REPOSITORY, "LICENSE"), join(outdir, "LICENSE"));
   cpSync("README.md", join(outdir, "README.md"));
   writeFileSync(join(outdir, "THIRD_PARTY_NOTICES.txt"), noticesOf(metafiles));
@@ -45,6 +46,7 @@ function packageJson({ production, development }: RuntimeManifest) {
         ]),
       ),
       "./icons/*": { types: `./${ICON_TYPES.name}.d.ts`, default: `./${production.icons.dir}/*.js` },
+      "./vite": { types: `./${VITE_PLUGIN.name}.d.ts`, default: `./${VITE_PLUGIN.name}.js` },
       "./package.json": "./package.json",
     },
     peerDependencies: pkg.peerDependencies,

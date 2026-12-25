@@ -32,4 +32,4 @@ copyReactTypes(join(DIST, "types"));
 
 const manifest: RuntimeManifest = { production: production!.files, development: development!.files };
 writeFileSync(join(DIST, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-writeNpmPackage(PACKAGE, DIST, manifest, [mermaid.metafile, icons.metafile, production!.kit, development!.kit]);
+await writeNpmPackage(PACKAGE, DIST, manifest, [mermaid.metafile, icons.metafile, production!.kit, development!.kit]);

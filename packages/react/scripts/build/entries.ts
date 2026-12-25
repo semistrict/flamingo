@@ -23,5 +23,8 @@ export const KIT_SPECIFIERS = Object.keys(KIT_ENTRIES) as KitSpecifier[];
 /** What the types of every icon are bundled from. */
 export const ICON_TYPES = { name: "flamingo-icon", source: "src/icons/icon.ts" } as const;
 
+/** `flamingo/vite`, for the builds of ejected apps: only the npm package has it, since pages cannot import it. */
+export const VITE_PLUGIN = { name: "flamingo-vite", source: "src/vite/index.ts" } as const;
+
 /** `flamingo/charts` as the name of its files: `flamingo-charts`. */
 export const entryName = (specifier: string) => specifier.replace(/^@/, "").replaceAll("/", "-");

@@ -4,6 +4,7 @@
 
 mod files;
 mod imports;
+mod later;
 mod mdx;
 mod memoize;
 
@@ -112,6 +113,9 @@ fn compile_module(path: &str, source: &str, language: Language, files: &SiteFile
         return Err(vec![SiteError { position, message }]);
     }
 
+    if language != Language::JavaScript {
+        later::hide_functions_that_run_later(&mut program, &allocator);
+    }
     let semantic = SemanticBuilder::new().with_check_syntax_error(true).with_build_nodes(true).build(&program);
     check(source, &semantic.diagnostics)?;
     if language != Language::JavaScript {

@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { transform } from "oxc-transform-react";
+import { parseSync } from "vite";
+import { hideFunctionsThatRunLater } from "../../src/vite/run-later.ts";
 
 /**
  * A module of the kit with its components and hooks compiled by React Compiler, as sites' own are: they
@@ -8,7 +10,8 @@ import { transform } from "oxc-transform-react";
  * A component that must run each time says so with `"use no memo"`.
  */
 export async function compileReact(path: string, source?: string): Promise<string> {
-  const { code, errors } = await transform(path, source ?? (await readFile(path, "utf8")), {
+  const written = source ?? (await readFile(path, "utf8"));
+  const { code, errors } = await transform(path, hideFunctionsThatRunLater(written, parseSync(path, written).program), {
     jsx: "preserve",
     reactCompiler: { panicThreshold: "all_errors" },
   });

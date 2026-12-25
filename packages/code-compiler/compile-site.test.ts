@@ -52,6 +52,19 @@ export default function App({ rows }) {
   });
 
   it.each([
+    ["given to a hook", `export function App() { const [open, setOpen] = useState(null); const save = useAction(async () => { await put(open.id); setOpen(null); }); return <Sheet open={open} onSave={save.run} />; }`],
+    ["given to a hook by its name", `export function App({ open }) { const put = () => send(open.id); const save = useAction(put); return <Sheet onSave={save.run} />; }`],
+    ["given to a hook of an object", `export function App({ open }) { const save = Kit.useAction(() => send(open.id)); return <Sheet onSave={save.run} />; }`],
+    ["that a hook returns", `export function useSave(open) { const [to] = useState("a"); return () => send(open.id, to); }`],
+    ["that a hook returns by its name", `export const useSave = (open) => { const [to] = useState("a"); const save = () => send(open.id, to); return save; }`],
+  ])("reads nothing early that is read by a function %s", (_which, source) => {
+    const { js, errors } = compile("app.jsx", `import { useState } from "react"; ${source}`);
+    expect(errors).toEqual([]);
+    expect(js).toMatch(/if \(\$\[\d+\] !== open\b(?!\.)/);
+    expect(js).not.toMatch(/!== open\.id| as unknown/);
+  });
+
+  it.each([
     ["breaks React's rules", `import { useRef } from "react"; export function App({ on }) { const last = useRef(on); last.current = on; return <p>{last.current}</p>; }`],
     ["asks for it", `export function App({ rows }) { "use no memo"; return <p>{rows.map(String)}</p>; }`],
   ])("leaves a component as it is written that %s", (_why, source) => {

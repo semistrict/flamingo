@@ -290,6 +290,18 @@ import App from "./app";
 mount(App);
 ```
 
+In `vite.config.js`, React Compiler makes components remember what they made, as in Flamingo:
+
+```js
+import react from "@vitejs/plugin-react";
+import { functionsRunLater } from "flamingo/vite";
+
+export default { plugins: [functionsRunLater(), react({ compiler: true })] };
+```
+
+React Compiler takes the functions that hooks are given to run at once, and reads early what they will need.
+`functionsRunLater()` keeps it from that: without it, `useAction(() => remove(open.id))` fails while nothing is `open`.
+
 Use the version of the package that belongs to your Flamingo: each release is made for one version of React.
 
 ## Working on it

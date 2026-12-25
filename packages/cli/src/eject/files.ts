@@ -34,6 +34,7 @@ export function viteConfig({ siteDir, outDir, hasDocuments }: { siteDir: string;
   return `import { cp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 ${hasDocuments ? MDX_IMPORTS : ""}import react from "@vitejs/plugin-react";
+import { functionsRunLater } from "flamingo/vite";
 import { defineConfig } from "vite";
 
 const site = ${JSON.stringify(siteDir)};
@@ -49,6 +50,8 @@ export default defineConfig({
   build: { outDir: resolve(out), emptyOutDir: true, chunkSizeWarningLimit: 1000, assetsInlineLimit: (file) => (file.endsWith(".glb") ? false : undefined) },
   plugins: [${hasDocuments ? "\n    documents()," : ""}
     // React Compiler, as in Flamingo: components remember what they made, without useMemo or useCallback.
+    // It takes what hooks are given to run at once: the first plugin keeps it from reading early what that needs later.
+    functionsRunLater(),
     react({ compiler: true }),
     otherFiles(),
   ],

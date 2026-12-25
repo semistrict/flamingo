@@ -126,7 +126,7 @@ What authors see is in [react.md](../apps/cloudflare/src/docs/react.md).
 - `flamingo deploy`, only when it uploads a build because `main` does not hold what is to be served.
 
 The compiler itself is `@flamingo/code-compiler`: oxc turns each module into one JavaScript file at the same path. Nothing is bundled and no types are checked.
-React Compiler (`oxc_react_compiler`, `src/site/memoize.rs`) is a part of it, so authors write no `useMemo`, `useCallback` or `memo`. A component that it cannot compile is served as it is written. `flamingo/react` itself is compiled in the same way when it is built (`packages/react/scripts/build/react-compiler.ts`), and there that is an error.
+React Compiler (`oxc_react_compiler`, `src/site/memoize.rs`) is a part of it, so authors write no `useMemo`, `useCallback` or `memo`. A component that it cannot compile is served as it is written. `flamingo/react` itself is compiled in the same way when it is built (`packages/react/scripts/build/react-compiler.ts`), and there that is an error. React Compiler takes the functions that hooks are given to run at once, and would read `open.id` of `useAction(() => remove(open.id))` while rendering, when `open` may be null: `src/site/later.rs` keeps it from that, and so does the Vite plugin `flamingo/vite` (`packages/react/src/vite/`) in the builds of `flamingo/react`, the Console and ejected sites.
 
 **On push.** The app is compiled before the branch moves. If that fails, the push is refused with every error (`SiteAppError`) and nothing changes.
 Otherwise it is stored as a build, together with the site's other files, and goes live in the transaction that moves the branch. If the push then fails, the build is deleted.
