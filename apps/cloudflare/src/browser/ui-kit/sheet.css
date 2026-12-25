@@ -145,6 +145,6 @@
   }
 
   .fl-dialog-content:not(:has(.fl-dialog-footer)) {
-    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 }

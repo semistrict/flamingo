@@ -67,14 +67,21 @@ async function popups(theme: ThemeName, width: number): Promise<void> {
       return left < 0 || right > document.documentElement.clientWidth;
     }));
     if (outside) problems.push(`${theme} ${width}: the ${name} is wider than the window`);
+    const covered = await frame.evaluate(() => {
+      const [header, footer] = ["header", "footer"].map((part) => document.querySelector(`.fl-dialog-content .fl-dialog-${part}`));
+      const top = header?.nextElementSibling?.getBoundingClientRect().top ?? Infinity;
+      const bottom = footer?.previousElementSibling?.getBoundingClientRect().bottom ?? 0;
+      return header !== null && footer !== null && (top < header!.getBoundingClientRect().bottom + 10 || bottom > footer!.getBoundingClientRect().top - 10);
+    });
+    if (covered) problems.push(`${theme} ${width}: the header or the footer of the ${name} covers what is between them`);
     await page.screenshot({ path: join(outdir!, `${theme}-${width}-${name}.png`) });
   };
   const settled = () => frame.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity));
   const button = (name: string) => frame.getByRole("button", { name, exact: true });
-  for (const name of ["Menu", "Popover", "Dialog", "Sheet", "Confirm"]) {
+  for (const name of ["Menu", "Popover", "Dialog", "Sheet", "Sheet left", "Sheet top", "Sheet bottom", "Confirm"]) {
     await button(name).click();
     await settled();
-    await shot(name.toLowerCase());
+    await shot(name.toLowerCase().replace(" ", "-"));
     await page.keyboard.press("Escape");
   }
   await frame.getByRole("combobox", { name: "Assignee" }).click();
@@ -291,7 +298,7 @@ async function writing(): Promise<void> {
   await page.keyboard.press("Enter");
   await note("the link button", "[the shop](https://example.com/paint)");
   await frame.waitForFunction(() => document.activeElement?.matches(".fl-editor-text")).catch(() => problems.push("editor: the cursor does not come back from the link's form"));
-  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowRight");
   await write(" now");
   await note("writing on after a link", "[the shop](https://example.com/paint) now");
   await button("Bold").focus();

@@ -87,9 +87,15 @@
   flex-direction: column;
   gap: 16px;
   min-height: 0;
-  padding: 16px 18px;
+  padding: 0 18px;
   overflow-y: auto;
   isolation: isolate;
+}
+
+/* Room above and below, by the gap to these: a header or footer would stick only within a padding. */
+.fl-dialog-content:not(:has(.fl-dialog-header))::before,
+.fl-dialog-content:not(:has(.fl-dialog-footer))::after {
+  content: "";
 }
 
 /* A form around all of it, for Enter to send. */
@@ -106,12 +112,12 @@
 
 .fl-dialog-content .fl-dialog-header {
   top: 0;
-  margin: -16px -18px 0;
+  margin: 0 -18px;
 }
 
 .fl-dialog-content .fl-dialog-footer {
   bottom: 0;
-  margin: auto -18px -16px;
+  margin: auto -18px 0;
 }
 
 /* A question with its answers and nothing between them needs no lines. */
