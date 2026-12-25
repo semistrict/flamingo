@@ -119,6 +119,29 @@ describe("Editor", () => {
     expect(screen.getByRole("button", { name: "Bold" }).getAttribute("aria-disabled")).not.toBe("true");
   });
 
+  it("keeps what is written while an app is still telling back what was written before", async () => {
+    const told: string[] = [];
+    const editor = (value: string) => <Editor aria-label="Notes" value={value} onChange={(value) => told.push(value)} />;
+    const level = () => screen.queryByRole("heading")?.tagName;
+    const { rerender } = render(editor("Plan"));
+    await userEvent.click(screen.getByRole("button", { name: "Heading 1" }));
+    await userEvent.click(screen.getByRole("button", { name: "Heading 2" }));
+    expect(told).toEqual(["# Plan", "## Plan"]);
+    rerender(editor("# Plan"));
+    expect(level()).toBe("H2");
+    rerender(editor("## Plan"));
+    expect(level()).toBe("H2");
+    // Now it is the app that wants what was there before.
+    rerender(editor("# Plan"));
+    expect(level()).toBe("H1");
+  });
+
+  it("has the cursor as soon as its label is clicked", () => {
+    render(<Form initial="Here" />);
+    fireEvent.click(screen.getByText("Notes"));
+    expect(document.activeElement === field()).toBe(true);
+  });
+
   it("can be formatted when React holds the page back, and Tiptap makes its editor anew", async () => {
     const loading = new Promise<void>((resolve) => setTimeout(resolve, 10));
     function Page() {

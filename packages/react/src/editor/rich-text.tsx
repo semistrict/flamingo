@@ -18,10 +18,14 @@ export interface RichTextProps {
   children(editor: Editor, text: ReactNode): ReactNode;
 }
 
+/** Of an app that never tells back what it was told, no more than so many texts are remembered. */
+const KEPT_TOLD = 100;
+
 /** Markdown, edited as it looks. */
 export function RichText({ value, onChange, placeholder = "", disabled = false, autoFocus = false, control, children }: RichTextProps) {
   /** The Markdown of what is in the editor: only another is put into it. */
   const known = useRef(value);
+  const told = useRef<string[]>([]);
   const editor = useEditor({
     extensions: [...EXTENSIONS, Placeholder.configure({ placeholder })],
     content: fromMarkdown(value).toJSON(),
@@ -43,6 +47,7 @@ export function RichText({ value, onChange, placeholder = "", disabled = false, 
       const text = toMarkdown(editor.state.doc);
       if (text === known.current) return;
       known.current = text;
+      told.current = [...told.current, text].slice(-KEPT_TOLD);
       onChange(text);
     },
   });
@@ -53,7 +58,11 @@ export function RichText({ value, onChange, placeholder = "", disabled = false, 
   });
 
   useEffect(() => {
-    if (value === known.current) return;
+    // Rendered late, it may be what was written a moment ago: putting that back would undo what was written since.
+    const caughtUp = value === known.current;
+    const late = !caughtUp && told.current.includes(value);
+    told.current = late ? told.current.slice(told.current.indexOf(value) + 1) : [];
+    if (caughtUp || late) return;
     known.current = value;
     const { from, to } = editor.state.selection;
     editor.chain().setContent(fromMarkdown(value).toJSON(), { emitUpdate: false }).setTextSelection({ from, to }).run();
@@ -63,7 +72,8 @@ export function RichText({ value, onChange, placeholder = "", disabled = false, 
   const labelId = control["aria-labelledby"];
   useEffect(() => {
     const label = labelId ? document.getElementById(labelId) : null;
-    const focus = () => void editor.commands.focus();
+    // Not Tiptap's command, which waits for the next frame: what is typed until then would be lost.
+    const focus = () => editor.view.focus();
     label?.addEventListener("click", focus);
     return () => label?.removeEventListener("click", focus);
   }, [editor, labelId]);
