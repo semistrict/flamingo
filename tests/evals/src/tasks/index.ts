@@ -7,6 +7,7 @@ import { onCallGuide } from "./on-call-guide.ts";
 import { openDealsReport } from "./open-deals-report.ts";
 import { ordersLookup } from "./orders-lookup.ts";
 import { ownNotes } from "./own-notes.ts";
+import { partLibrary } from "./part-library.ts";
 import { privateSalaries } from "./private-salaries.ts";
 import { renameField } from "./rename-field.ts";
 import { shiftHandover } from "./shift-handover.ts";
@@ -29,4 +30,5 @@ export const TASKS: readonly EvalTask[] = [
   laptopRegister,
   shiftHandover,
   handbookSearch,
+  partLibrary,
 ];

@@ -46,8 +46,9 @@ command its sandbox refused, or a tool that only works in production (below).
   to the CLI. `cli`: the CLI alone, which the prompt introduces in a sentence.
 - **The grader** acts as the site's members, through `@flamingo/client`, Git and Chromium. It never
   looks at how the agent got there, and no model judges anything. Tasks about choosing a library
-  (`support-load`, `stock-check`, `on-call-guide`, `laptop-register`, `shift-handover`, `handbook-search`) also look at the packages the site imports: a page may work with a
-  chart drawn by hand, and still show that the agent did not learn of `flamingo/charts`.
+  (`support-load`, `stock-check`, `on-call-guide`, `laptop-register`, `shift-handover`, `handbook-search`,
+  `part-library`) also look at the packages the site imports: a page may work with a chart drawn by
+  hand, and still show that the agent did not learn of `flamingo/charts`.
 
 The emulator cannot run code or render pages, so it does not offer `code_execute`, `code_describe`,
 `bindings_manage` or `site_preview`: agents have fewer tools here than in production. Do not write

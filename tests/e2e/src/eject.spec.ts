@@ -4,6 +4,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { triangleGlb } from "@flamingo/protocol/testing";
 import type { Page } from "@playwright/test";
 import { CLI, runCli } from "./support/cli.ts";
 import { expect, test } from "./support/fixtures.ts";
@@ -20,12 +21,13 @@ import { REPO_DIR } from "./support/worker-process.ts";
 
 const run = promisify(execFile);
 
-/** Uses what a site can have: a file imported, one named by address, a stylesheet, a module for later, a document, a chart and an icon. */
+/** Uses what a site can have: files imported, one named by address, a stylesheet, a module for later, a document, a chart and an icon. */
 const APP = `import { lazy, Suspense } from "react";
-import { Card, Page, useLive, useLocation } from "flamingo/react";
+import { Card, Page, useLive, useLoad, useLocation, useSite } from "flamingo/react";
 import { Sparkline } from "flamingo/charts";
 import Rocket from "flamingo/icons/rocket";
 import logo from "./images/logo.svg";
+import triangle from "./triangle.glb";
 import Notes from "./notes.mdx";
 import { unit } from "./items";
 import "./app.css";
@@ -33,7 +35,9 @@ import "./app.css";
 const Later = lazy(() => import("./later.jsx"));
 
 export default function App() {
+  const { site } = useSite();
   const { path } = useLocation();
+  const model = useLoad("model", () => site.readFile(triangle));
   const { records, loading } = useLive("items");
   return (
     <Page>
@@ -41,6 +45,7 @@ export default function App() {
       <Card title="Version one">
         <img alt="Logo" src={logo} />
         <p id="route">{path}</p>
+        <p id="model">{model.data?.length} bytes</p>
         <p id="items">{loading ? "…" : records.length + " " + unit}</p>
         <Rocket aria-label="Rocket" />
         <Sparkline values={[1, 3, 2]} aria-label="Items by day" />
@@ -55,6 +60,8 @@ export default function App() {
 `;
 // Too large to be put into the module that imports it.
 const LOGO = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">${'<rect width="20" height="20"/>'.repeat(300)}</svg>`;
+// Small enough for Vite to put into the module, where the page could not read it.
+const MODEL = triangleGlb();
 const SITE = {
   "site/app.jsx": APP,
   // Beside the route /items, whose page must not be taken for it.
@@ -63,6 +70,7 @@ const SITE = {
   "site/notes.mdx": `---\ntitle: Notes\n---\n\nimport { unit } from "./items";\n\n## What is new\n\n| Version | Of |\n| --- | --- |\n| Two | {unit} |\n`,
   "site/app.css": `#route { color: rgb(1, 2, 3); background: url("./images/logo.svg") }\n`,
   "site/images/logo.svg": LOGO,
+  "site/triangle.glb": MODEL,
   "site/report.html": `<!doctype html><title>Report</title><h1>Report</h1><script type="module" src="./report.js"></script>`,
   "site/report.js": `import { createSiteClient } from "/__flamingo/client.js";
 const { db } = await createSiteClient();
@@ -80,10 +88,10 @@ function problems(page: Page): string[] {
   return found;
 }
 
-async function write(dir: string, files: Record<string, string>): Promise<void> {
-  for (const [path, text] of Object.entries(files)) {
+async function write(dir: string, files: Record<string, string | Uint8Array>): Promise<void> {
+  for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(dir, path)), { recursive: true });
-    await writeFile(join(dir, path), text);
+    await writeFile(join(dir, path), content);
   }
 }
 
@@ -138,6 +146,7 @@ async function expectApp(page: Page, url: string, version: string): Promise<void
   await expect(app.locator("#route")).toHaveText("/items/42");
   await expect(app.locator("#route")).toHaveCSS("color", "rgb(1, 2, 3)");
   await expect(app.locator("#items")).toHaveText("0 items");
+  await expect(app.locator("#model")).toHaveText(`${MODEL.length} bytes`);
   await expect(app.locator("#later")).toHaveText("Loaded later");
   await expect(app.getByRole("img", { name: "Logo" })).toHaveJSProperty("naturalWidth", 20);
   await expect(app.getByRole("img", { name: "Rocket" })).toBeVisible();

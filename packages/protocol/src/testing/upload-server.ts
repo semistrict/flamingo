@@ -1,4 +1,4 @@
-import type { AssetIntentResponse } from "./types.ts";
+import type { AssetIntentResponse } from "../types.ts";
 
 /**
  * A stand-in for Flamingo's upload endpoints, for testing clients of upload intents

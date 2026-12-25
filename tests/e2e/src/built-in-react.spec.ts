@@ -1,8 +1,8 @@
 import type { Page, Response, WebSocketRoute } from "@playwright/test";
+import { triangleGlb } from "@flamingo/protocol/testing";
 import { finishFilling, startFilling } from "../../../apps/cloudflare/src/sites/preview-fill.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg, createSite, writeRecords } from "./support/flamingo.ts";
-import { triangleGlb } from "./support/glb.ts";
 import { deploySiteFiles, signInToSite, siteUrl } from "./support/site.ts";
 
 /**

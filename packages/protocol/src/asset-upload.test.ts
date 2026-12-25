@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { uploadIntentBody, type UploadProgress } from "./asset-upload.ts";
 import { FlamingoError } from "./errors.ts";
-import { createFakeUploadServer } from "./testing.ts";
+import { createFakeUploadServer } from "./testing/index.ts";
 
 const PART = 1024;
 const noDelay = { retryDelayMs: () => 0 };
