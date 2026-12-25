@@ -1,11 +1,12 @@
 import { Toolbar as Base } from "@base-ui/react/toolbar";
-import { useEditorState, type ChainedCommands, type Editor } from "@tiptap/react";
+import type { ChainedCommands, Editor } from "@tiptap/react";
 import { Bold, Code, Heading1, Heading2, Heading3, Italic, List, ListOrdered, ListTodo, Quote, Redo2, SquareCode, Strikethrough, Undo2, type LucideIcon } from "lucide-react";
 import { Fragment, type ComponentProps, type ReactNode } from "react";
 import { classNames } from "../class-names.ts";
 import { Kbd } from "../components/kbd.tsx";
 import { Tooltip } from "../components/tooltip.tsx";
 import { LinkButton } from "./link-button.tsx";
+import { useEditorValue } from "./use-editor-value.ts";
 
 interface Format {
   label: string;
@@ -59,10 +60,9 @@ export function Toolbar({ children }: { children: ReactNode }) {
 }
 
 export function FormatButtons({ editor, disabled }: { editor: Editor; disabled: boolean }) {
-  const states = useEditorState({
-    editor,
-    selector: ({ editor }) => FORMATS.map(({ is, run }) => ({ on: is && editor.isActive(...is), possible: run(editor.can().chain()).run() })),
-  });
+  const states = useEditorValue(editor, (editor) =>
+    FORMATS.map(({ is, run }) => ({ on: is && editor.isActive(...is), possible: run(editor.can().chain()).run() })),
+  );
   return GROUPS.map((formats, index) => (
     <Fragment key={index}>
       {formats.map((format) => {

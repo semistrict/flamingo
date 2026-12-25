@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { Suspense, use, useEffect, useLayoutEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { Field } from "../src/index.ts";
 import { Editor } from "../src/editor/index.ts";
@@ -114,6 +115,29 @@ describe("Editor", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(field().getAttribute("contenteditable")).toBe("true");
     expect(screen.getByRole("button", { name: "Bold" }).getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("can be formatted when React holds the page back, and Tiptap makes its editor anew", async () => {
+    const loading = new Promise<void>((resolve) => setTimeout(resolve, 10));
+    function Page() {
+      use(loading);
+      return <Editor aria-label="Notes" value="Here" onChange={() => {}} />;
+    }
+    // As in a browser: with `act`, React shows at once what it otherwise shows some time after a fallback.
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    try {
+      root.render(<Suspense fallback="Loading"><Page /></Suspense>);
+      const bold = await screen.findByRole("button", { name: "Bold" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(field().getAttribute("contenteditable")).toBe("true");
+      expect(bold.getAttribute("aria-disabled")).not.toBe("true");
+    } finally {
+      root.unmount();
+      container.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("cannot be written in while it is disabled", () => {

@@ -1,5 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
-import { useEditorState, type Editor } from "@tiptap/react";
+import type { Editor } from "@tiptap/react";
 import { Link } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Button } from "../components/button.tsx";
@@ -8,16 +8,14 @@ import { Input } from "../components/input.tsx";
 import { Row } from "../components/row.tsx";
 import { safeLink } from "../rich/safe-address.ts";
 import { ToolbarButton } from "./toolbar.tsx";
+import { useEditorValue } from "./use-editor-value.ts";
 
 /** Makes a link of the chosen text, or changes the one at the cursor. */
 export function LinkButton({ editor, disabled }: { editor: Editor; disabled: boolean }) {
   const [open, setOpen] = useState(false);
   const [address, setAddress] = useState("");
   const [wrong, setWrong] = useState(false);
-  const { on, possible } = useEditorState({
-    editor,
-    selector: ({ editor }) => ({ on: editor.isActive("link"), possible: !editor.isActive("codeBlock") }),
-  });
+  const { on, possible } = useEditorValue(editor, (editor) => ({ on: editor.isActive("link"), possible: !editor.isActive("codeBlock") }));
 
   const show = (next: boolean) => {
     setOpen(next);
@@ -43,6 +41,7 @@ export function LinkButton({ editor, disabled }: { editor: Editor; disabled: boo
   return (
     <Popover.Root open={open} onOpenChange={show}>
       <Popover.Trigger
+        disabled={disabled || !possible}
         render={
           <ToolbarButton label="Link" aria-pressed={on} disabled={disabled || !possible}>
             <Link size={16} />
