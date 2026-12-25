@@ -49,7 +49,7 @@ Save a file, and the page reloads.
 ## Files and Imports
 
 - **The page** is the default export of `app.jsx` or `app.tsx` in `site.dir`. Flamingo renders it, so there is no `index.html` and no call to `createRoot`.
-- **You can import** `react`, `react-dom`, `flamingo/react`, the other [built-in packages](#charts-and-icons), and the site's own files by relative path (`./parts/row`, with or without the extension).
+- **You can import** `react`, `react-dom`, `flamingo/react`, the other [built-in packages](#more-built-in-packages), and the site's own files by relative path (`./parts/row`, with or without the extension).
 - **TypeScript** works in `.ts` and `.tsx` files. Types are removed, not checked. The CLI sets up your editor to know the types of `flamingo/react`.
 - **Stylesheets:** `import "./app.css"` adds one to the page. Flamingo's own comes first, so yours can change it.
 - **Text** of more than a few paragraphs belongs in a document, `./rules.mdx`: see [Documents](#documents).
@@ -148,14 +148,21 @@ flowchart LR
 
 `Code` has a button to copy it. `Diagram` is written in Mermaid's language. Both take the theme's colors.
 
-## Charts and Icons
+## More Built-in Packages
 
-These are built in too. A page loads one only when the app imports it, so import what suits the job, and leave out what the page does not use.
+A page loads one of these only when the app imports it, so import what suits the job, and leave out what the page does not use.
 
 | Import | What it is for |
 | :--- | :--- |
-| `flamingo/charts` | Every chart: do not draw one with SVG, a canvas or CSS |
-| `flamingo/icons/<name>` | One icon, by its name on [lucide.dev/icons](https://lucide.dev/icons), in place of emoji and drawings of your own |
+| `flamingo/charts` | [Every chart](#charts-and-icons): do not draw one with SVG, a canvas or CSS |
+| `flamingo/icons/<name>` | [One icon](#charts-and-icons), by its name on [lucide.dev/icons](https://lucide.dev/icons), in place of emoji and drawings of your own |
+| `flamingo/table` | [Many records](#tables-of-records) to sort, search, filter, select, page through and export |
+| `flamingo/csv` | [Reading and writing CSV files](#csv-files): do not split lines yourself |
+| `flamingo/command` | [A command palette](#finding-by-typing) (⌘K) |
+| `flamingo/combobox` | [A choice among many](#finding-by-typing), found by typing; one or several. For a few, use `Select` |
+| `flamingo/calendar` | [A day or a range of days](#days): `DatePicker` and `Calendar` |
+
+## Charts and Icons
 
 ```jsx
 import { Chart, Sparkline } from "flamingo/charts";
@@ -173,6 +180,93 @@ import Rocket from "flamingo/icons/rocket";
 - **While the data loads,** pass `undefined`: `data={tasks.loading ? undefined : rows}`. The chart shows that it is loading.
 - **Any other chart** (scatter plot, histogram, heatmap, tree, flow): `<Plot definition={defineChart({ marks, scales })} />`, with the marks and scales of [TanStack Charts](https://tanstack.com/charts), which `flamingo/charts` exports.
 - **An icon** has the size and the color of the text around it. One without words needs a name: `<Button icon={<Trash2 />} label="Delete" />`.
+
+## Tables of Records
+
+```jsx
+import { DataTable } from "flamingo/table";
+
+const orders = useLive("orders", { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 500 });
+
+<DataTable
+  aria-label="Orders"
+  data={orders.loading ? undefined : orders.records}
+  columns={[
+    { accessorKey: "data.customer", header: "Customer" },
+    { accessorKey: "data.state", header: "State", filter: true, cell: ({ getValue }) => <Badge>{getValue()}</Badge> },
+    { accessorKey: "data.due", header: "Due" },
+    { accessorKey: "data.total", header: "Total", format: { style: "currency", currency: "EUR" } },
+    { id: "margin", header: "Margin", accessorFn: (order) => order.data.total - order.data.cost },
+  ]}
+  search="Search orders"
+  defaultSort={{ id: "data.total", desc: true }}
+  exportAs="orders.csv"
+/>
+```
+
+- **Columns** take their value from a field (`accessorKey`, with dots) or a function (`accessorFn`, which needs an `id`). Numbers and days are written as people do. `cell` decides what shows; sorting, search and the file go by the value.
+- **`filter: true`** on a column adds a choice of its values above the table. `search` looks in all columns.
+- **`onRowClick={(row) => …}`** opens a record, such as in a `Sheet`. `actions={(rows, clear) => <Button …/>}` lets people select rows, and shows this for them.
+- **Sorting, search and pages** (`pageSize`, 50) work on the records you pass, so load all that people should find: the query's `limit` counts.
+- A few rows that need none of this are for `Table` of `flamingo/react`.
+
+## CSV Files
+
+```jsx
+import { parseCsv, toCsv } from "flamingo/csv";
+
+<Input type="file" accept=".csv" onChange={async (event) => setRows(parseCsv(await event.target.files[0].text()))} />
+<Button onClick={() => site.download(toCsv(rows), "orders.csv")}>Export</Button>
+```
+
+- **`parseCsv(text)`** gives an object for each line, named by the first one: `{ Customer: "Ada", Total: "12.50" }`. It knows commas, semicolons, tabs and quotes. Every value is a text: turn numbers into numbers yourself, and show people what is wrong before you write anything.
+- **`toCsv(rows, columns)`** opens in Excel as it is. `columns` is `[{ header, value: (row) => … }]`; without it, every field is one.
+
+## Finding by Typing
+
+The parts of these are named as in shadcn/ui.
+
+```jsx
+import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "flamingo/command";
+import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "flamingo/combobox";
+
+useShortcuts({ "mod+k": () => setOpen(true) });
+
+<CommandDialog open={open} onOpenChange={setOpen}>
+  <CommandInput placeholder="Type a command or search…" />
+  <CommandList>
+    <CommandEmpty>Nothing found</CommandEmpty>
+    <CommandGroup heading="Tasks">
+      <CommandItem keywords={["add"]} onSelect={() => { setOpen(false); create(); }}>New task</CommandItem>
+    </CommandGroup>
+  </CommandList>
+</CommandDialog>
+
+<Field label="City">
+  <Combobox items={cities} value={city} onValueChange={setCity}>
+    <ComboboxInput placeholder="Search cities" />
+    <ComboboxContent>
+      <ComboboxEmpty>No such city</ComboboxEmpty>
+      <ComboboxList>{(city) => <ComboboxItem key={city} value={city}>{city}</ComboboxItem>}</ComboboxList>
+    </ComboboxContent>
+  </Combobox>
+</Field>
+```
+
+- **A command palette** also needs a button that opens it: a phone has no ⌘K.
+- **Items of a combobox** may be objects: give `itemToStringLabel={(person) => person.name}` and `isItemEqualToValue={(a, b) => a.id === b.id}`. With `multiple`, `value` is a list, and `ComboboxChips`, `ComboboxChip` and `ComboboxChipsInput` show it.
+
+## Days
+
+```jsx
+import { Calendar, DatePicker } from "flamingo/calendar";
+
+<Field label="Due"><DatePicker value={task.data.due} onChange={(due) => save({ due })} /></Field>
+<Calendar mode="range" selected={range} onSelect={setRange} disabled={{ before: new Date() }} />
+```
+
+- **`DatePicker`** takes and gives a text such as `2026-03-05`, or null: store that, and it sorts and means the same day everywhere. `min` and `max` are such texts too. On a phone it is the phone's own.
+- **`Calendar`** shows the month in the page, with `Date` objects: one, several (`mode="multiple"`) or a range (`{ from, to }`).
 
 ## Documents
 
