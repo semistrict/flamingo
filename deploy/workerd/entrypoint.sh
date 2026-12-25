@@ -236,6 +236,9 @@ if (( ${#TRUSTED_CERTS_LIST[@]} > 0 )); then
   INTERNET_TLS_OPTIONS+=", trustedCertificates = [${TRUSTED_CERTS_JOINED}]"
 fi
 
+# workerd takes the text of the assets' _headers from its configuration, not from the directory.
+ASSETS_CONFIG="$(jq -cn --rawfile headers /app/assets/_headers '{headers: $headers}')"
+
 cat > "$CONFIG_PATH" <<EOF
 using Workerd = import "/workerd/workerd.capnp";
 
@@ -256,7 +259,7 @@ const config :Workerd.Config = (
     )),
 ${CDP_SERVICE}
     (name = "flamingo", worker = .flamingoWorker),
-    (name = "assets-router", assets = (path = "/app/assets", userWorker = "flamingo")),
+    (name = "assets-router", assets = (path = "/app/assets", userWorker = "flamingo", config = $(capnp_str "$ASSETS_CONFIG"))),
   ],
   sockets = [
     (name = "http", address = $(capnp_str "$HTTP_ADDR"), http = (), service = "assets-router"),
