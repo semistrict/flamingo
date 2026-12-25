@@ -53,7 +53,8 @@ export function Composer({ channel, thread }) {
     setBusy(false);
     if (!sent) return;
     setText(""); setFiles([]); setLabels(null); setTask(null); setWhen(null);
-    input.current.focus();
+    // The post shows live before its reply arrives, so the reader may have moved on, and this box with them.
+    input.current?.focus();
   };
 
   const onKeyDown = (event) => {
