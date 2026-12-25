@@ -103,6 +103,10 @@ test("templates/github-repo-pulse: shows a repository of the viewer, once connec
   await expect(site.getByText(/branch main · 7 stars · private/)).toBeVisible();
   await expect(site.getByRole("button", { name: "Connect GitHub" })).toHaveCount(0);
   await expect(site.getByRole("figure").first()).toBeVisible();
+  // What changes at GitHub shows when it is asked again.
+  answers["/repos/acme/fence/pulls"] = [item(10, "Paint it blue")];
+  await site.getByRole("button", { name: "Reload from GitHub" }).click();
+  await expect(site.getByText("Paint it blue")).toBeVisible();
   expect(errors).toEqual([]);
 });
 

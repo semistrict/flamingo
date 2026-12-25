@@ -25,8 +25,12 @@ export default function App() {
           </div>
           <Row gap="sm">
             {connected && <RepositoryPicker pulse={pulse} />}
+            {/* The activity is GitHub's: Flamingo cannot tell when it changes. A site's own records, with useLive(), need no such button. */}
             {connected && (
-              <Button variant="outline" size="icon" aria-label="Refresh" disabled={activity.loading} onClick={activity.reload}><RefreshCw /></Button>
+              <Button variant="outline" disabled={activity.loading} onClick={activity.reload}>
+                <RefreshCw />
+                Reload from GitHub
+              </Button>
             )}
           </Row>
         </Row>

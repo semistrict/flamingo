@@ -289,6 +289,7 @@ test("templates/charts: a CSV file imported on the page changes every chart, and
 
   // The normal suite uses fixed data. Opt in to exercise the actual provider.
   const live = process.env.FLAMINGO_LIVE_USGS === "1";
+  let strongest = 6.1;
   if (!live) {
     const generated = Date.UTC(2026, 5, 30, 12);
     const quake = (id: string, mag: number | null, place: string, coordinates: number[]) => ({
@@ -297,7 +298,7 @@ test("templates/charts: a CSV file imported on the page changes every chart, and
     await page.route("**/apis/proxy/earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_week.geojson", (route) =>
       route.fulfill({ json: {
         metadata: { generated },
-        features: [quake("a", 2.5, "Nikiski, Alaska", [-151, 60, 40]), quake("b", 6.1, "Fiji", [178, -18, 600]), quake("c", 4.4, "Chile", [-71, -30, 20]), quake("d", 2, "Nevada", [-117, 38, 5]), quake("e", null, "Utah", [-111, 39, 5])],
+        features: [quake("a", 2.5, "Nikiski, Alaska", [-151, 60, 40]), quake("b", strongest, "Fiji", [178, -18, 600]), quake("c", 4.4, "Chile", [-71, -30, 20]), quake("d", 2, "Nevada", [-117, 38, 5]), quake("e", null, "Utah", [-111, 39, 5])],
       } }),
     );
   }
@@ -312,6 +313,10 @@ test("templates/charts: a CSV file imported on the page changes every chart, and
     // The one that is chosen is named on the globe.
     await list.getByRole("row", { name: /Chile/ }).click();
     await expect(site.getByText("4.4 · Chile")).toBeVisible();
+    // What changes in the feed shows when it is asked again.
+    strongest = 6.3;
+    await site.getByRole("button", { name: "Reload from USGS" }).click();
+    await expect(site.getByRole("region", { name: "In short" })).toContainText("6.3");
   }
   await page.setViewportSize({ width: 390, height: 820 });
   expect(await site.locator("body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
@@ -337,12 +342,13 @@ test("templates/workspace-calendar: explains setup and renders a read-only agend
   await expect(site.getByText("Sample", { exact: true })).toBeVisible();
   await expect(site.getByText("Design review")).toBeVisible();
   const today = localDay(new Date());
+  let lunch = "Lunch";
   await page.route("**/apis/proxy/calendarmcp.googleapis.com/mcp/v1", async route => {
     expect(route.request().headers()["x-flamingo-api"]).toBe("agenda");
     expect(route.request().postDataJSON()).toMatchObject({ method: "tools/call", params: { name: "list_events" } });
     await route.fulfill({ json: { id: 1, result: { structuredContent: { events: [
       { start: { date: today }, summary: "Planning day" },
-      { start: { dateTime: `${today}T12:00:00` }, end: { dateTime: `${today}T13:00:00` }, summary: "Lunch" },
+      { start: { dateTime: `${today}T12:00:00` }, end: { dateTime: `${today}T13:00:00` }, summary: lunch },
     ] } } } });
   });
   await site.getByRole("button", { name: "Check again" }).click();
@@ -351,6 +357,10 @@ test("templates/workspace-calendar: explains setup and renders a read-only agend
   await expect(site.locator("article").last()).toContainText("Lunch");
   await expect(site.locator("#week li").first()).toContainText("Lunch");
   await expect(site.getByText("Sample", { exact: true })).toHaveCount(0);
+  // What changes in the calendar shows when it is asked again.
+  lunch = "Late lunch";
+  await site.getByRole("button", { name: "Reload from Google Calendar" }).click();
+  await expect(site.locator("article").last()).toContainText("Late lunch");
   await page.emulateMedia({ colorScheme: "dark" });
   expect(await site.locator("body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
   expect(errors).toEqual([]);

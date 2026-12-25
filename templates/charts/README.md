@@ -20,7 +20,7 @@ The numbers are **made up**: twelve months from `seed.jsonc`, in the `sales` col
 
 ## Earthquakes
 
-The page asks the [feed of the U.S. Geological Survey](https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php) when someone opens it. `flamingo.jsonc` allows that one address, for reading, and it needs no key. For an outside API that people sign in to, see the `workspace-calendar` template.
+The page asks the [feed of the U.S. Geological Survey](https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php) when someone opens it, and again with **Reload from USGS**: changes to an outside feed do not appear by themselves, as those to the sales do. `flamingo.jsonc` allows that one address, for reading, and it needs no key. For an outside API that people sign in to, see the `workspace-calendar` template.
 
 ## Files
 

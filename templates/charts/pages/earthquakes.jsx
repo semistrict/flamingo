@@ -45,9 +45,10 @@ export function Earthquakes() {
           <h1>Earthquakes this week</h1>
           <p className="muted">Magnitude 2.5 and more, from the U.S. Geological Survey</p>
         </div>
+        {/* The feed is outside Flamingo, which cannot tell when it changes. The site's own records, as in sales.jsx, need no such button. */}
         <Button variant="outline" disabled={loading} onClick={reload}>
           <RefreshCw />
-          Refresh
+          Reload from USGS
         </Button>
       </Row>
       {error && <Empty role="alert">Could not load the earthquakes: {error.message}</Empty>}

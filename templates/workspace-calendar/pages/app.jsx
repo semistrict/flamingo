@@ -44,9 +44,10 @@ export default function App() {
           </header>
           {connected && (
             <Row gap="sm">
+              {/* The events are Google's: Flamingo cannot tell when they change. A site's own records, with useLive(), need no such button. */}
               <Button variant="outline" size="sm" disabled={loading} onClick={reload}>
                 <RefreshCw />
-                Refresh
+                Reload from Google Calendar
               </Button>
               <Button variant="ghost" size="sm" disabled={disconnect.pending} onClick={() => disconnect.run()}>
                 Disconnect here

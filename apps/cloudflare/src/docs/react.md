@@ -115,6 +115,10 @@ Read back, the field has a URL that works for an hour: `<img src={record.data.ph
 Changes to records show in `useLive()` at once, before the server has answered, and go away again if it refuses them.
 Check `loading` before you say that there is nothing: until the first answer, `records` is empty.
 
+Give no reload button to what `useLive()` or `useWatch()` shows: it is always current.
+What `useLoad()` got from an outside API is only as new as the last time it was asked for, so a button that calls `reload()` helps there.
+Name the source on it, such as "Reload from GitHub", so that nobody thinks the site's own records need it.
+
 ## Components
 
 They follow the organization's theme in light and dark, work with the keyboard and screen readers, and fit a phone.
