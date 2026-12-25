@@ -17,6 +17,8 @@ export default defineConfig({
   resolve: {
     tsconfigPaths: true,
   },
+  // Modules, so that the code highlighter's worker loads its parts as it needs them, not every language at once.
+  worker: { format: "es" },
   plugins: [
     // Builds the code compiler's wasm (Rust), which the Worker bundles, when its sources changed.
     codeCompiler(),

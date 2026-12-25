@@ -1,14 +1,16 @@
 import { useServerFn } from "@tanstack/react-start";
 import { FolderTree } from "lucide-react";
 import type { GitCommitDetails } from "@flamingo/core/git";
+import { browserOnly } from "@/components/browser-only";
 import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
 import { getInspectorGitCommit } from "@/server/inspector-fns.ts";
-import { GitFileDiff } from "./git-file-diff";
 import { GitLink, type GitScope } from "./git-link";
 import { GIT_ROOT, shortOid } from "./git-location.ts";
 import { CommitByline, commitSubject, DeployedBadge, GitLoading, GitReadError } from "./git-shared";
 import { useGitRead } from "./use-git-read.ts";
+
+const GitCommitFiles = browserOnly(import.meta.env.SSR ? null : () => import("./git-commit-files"));
 
 export function GitCommitView({ scope, oid, deployed }: { scope: GitScope; oid: string; deployed: boolean }) {
   const readCommit = useServerFn(getInspectorGitCommit);
@@ -34,9 +36,7 @@ export function GitCommitView({ scope, oid, deployed }: { scope: GitScope; oid: 
         <span className="text-rose-700 dark:text-rose-300">−{deletions}</span>
         {commit.parents.length > 1 && " · Merge commit, compared with its first parent"}
       </p>
-      {files.map((file) => (
-        <GitFileDiff key={file.path} siteId={siteId} commitOid={commit.oid} file={file} />
-      ))}
+      <GitCommitFiles fallback={<GitLoading label="Loading changes" />} siteId={siteId} value={value} />
       {truncated && (
         <p className="text-center text-xs text-muted-foreground">
           More files changed than can be listed here. Clone the repository to see them all.

@@ -28,6 +28,8 @@ const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_CHANGED_FILES = 300;
 const MAX_CHANGED_FILE_BYTES = 256 * 1024;
 const MAX_CHANGED_BYTES = 4 * 1024 * 1024;
+/** The most files a commit's tree lists. */
+const MAX_TREE_FILES = 5_000;
 /** How far back a commit named by its id is looked for. */
 const MAX_REACHABLE_COMMITS = 50_000;
 
@@ -61,6 +63,15 @@ export interface GitLogPage {
   revision: string;
   commits: GitCommitDetails[];
   nextCursor: string | null;
+}
+
+/** Every file of a commit, whatever its directory. */
+export interface GitTreeListing {
+  revision: string;
+  /** Full paths of files and symbolic links, without submodules. */
+  paths: string[];
+  /** Whether the commit has more files than are listed. */
+  truncated: boolean;
 }
 
 export interface GitChangedFile {
@@ -122,6 +133,14 @@ export class GitRepoBrowser {
     const size = this.#deps.objects.sizesSync([entry.oid]).get(entry.oid);
     if (size === undefined) throw this.#noSuchPath(path, revision);
     return { ...base, kind, size, content: size > MAX_FILE_BYTES ? null : await this.#readBlob(entry.oid) };
+  }
+
+  /** The paths of all files as of `revision`, to find one without going through its directories. */
+  async listFiles(input: { revision?: string }): Promise<GitTreeListing> {
+    const { revision, commit } = await this.#resolveRevision(input.revision);
+    const { changes, truncated } = await diffTrees(this.#deps.objects, null, commit.tree, { maxChanges: MAX_TREE_FILES });
+    const paths = changes.filter(({ after }) => after?.mode !== GITLINK_MODE).map(({ path }) => path);
+    return { revision, paths, truncated };
   }
 
   /**

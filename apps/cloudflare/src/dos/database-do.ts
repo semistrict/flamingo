@@ -64,7 +64,7 @@ import type { SecretRequestInfo } from "./database-apis-runtime.ts";
 import type { SiteBindingRecord } from "./database-bindings.ts";
 import type { RollbackResult } from "./database-checkpoints.ts";
 import type { GitHttpReply, GitImportOutcome, GitRepoStatus } from "./database-git.ts";
-import type { GitCommitChanges, GitLogPage, GitPathContent } from "./git-browse.ts";
+import type { GitCommitChanges, GitLogPage, GitPathContent, GitTreeListing } from "./git-browse.ts";
 import type {
   DatabaseInspectorOverview,
   DatabaseSummarizeCatalog,
@@ -828,6 +828,10 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async readGitPath(auth: AuthContext, input: { revision?: string; path: string }): Promise<GitPathContent> {
     return this.stores.gitStore.readGitPath(auth, input);
+  }
+
+  async readGitTree(auth: AuthContext, input: { revision?: string }): Promise<GitTreeListing> {
+    return this.stores.gitStore.readGitTree(auth, input);
   }
 
   async readGitLog(auth: AuthContext, input: { revision?: string; cursor?: string; limit?: number }): Promise<GitLogPage> {

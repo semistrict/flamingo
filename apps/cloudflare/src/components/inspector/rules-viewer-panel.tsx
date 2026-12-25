@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { AlertTriangle, CheckCircle2, GitBranch, Loader2, ShieldCheck } from "lucide-react";
 import type { ActiveRulesBundle, SecurityAuditReport } from "@flamingo/protocol";
+import { CodeFile } from "@/components/code";
 import { CopyButton } from "@/components/copy-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -122,10 +123,12 @@ export function RulesViewerPanel({ databaseId, rules }: RulesViewerPanelProps) {
               </ul>
             </div>
           )}
-          <div className="overflow-hidden rounded-lg border border-border bg-muted/40">
-            <pre className="max-h-[34rem] overflow-auto p-4 font-mono text-xs leading-relaxed text-foreground">
-              <code>{rules.rules}</code>
-            </pre>
+          <div className="overflow-hidden rounded-lg border border-border">
+            <CodeFile
+              fallback={<pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed">{rules.rules}</pre>}
+              path="flamingo.rules"
+              text={rules.rules}
+            />
           </div>
         </CardContent>
       </Card>

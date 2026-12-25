@@ -34,7 +34,7 @@ import type { DbMeta } from "./database-lifecycle.ts";
 import type { DatabaseRulesStore } from "./database-rules.ts";
 import type { DatabaseSchedulesStore } from "./database-schedules.ts";
 import type { DatabaseTriggersStore } from "./database-triggers.ts";
-import { GitRepoBrowser, type GitCommitChanges, type GitLogPage, type GitPathContent } from "./git-browse.ts";
+import { GitRepoBrowser, type GitCommitChanges, type GitLogPage, type GitPathContent, type GitTreeListing } from "./git-browse.ts";
 import {
   prepareGitConfigFromCommit,
   readCommitFile,
@@ -464,6 +464,12 @@ export class DatabaseGitStore {
     this.#deps.access.assertRead(auth);
     await this.#deps.legacyDeploys.settle();
     return this.#browser.readPath(input);
+  }
+
+  async readGitTree(auth: AuthContext, input: { revision?: string }): Promise<GitTreeListing> {
+    this.#deps.access.assertRead(auth);
+    await this.#deps.legacyDeploys.settle();
+    return this.#browser.listFiles(input);
   }
 
   async readGitLog(auth: AuthContext, input: { revision?: string; cursor?: string; limit?: number }): Promise<GitLogPage> {

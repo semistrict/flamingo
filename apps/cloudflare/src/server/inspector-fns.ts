@@ -30,5 +30,6 @@ export {
   getInspectorGitLog,
   getInspectorGitPath,
   getInspectorGitRepo,
+  getInspectorGitTree,
   type GitReadResult,
 } from "./inspector/git.ts";

@@ -1,15 +1,19 @@
 import { Fragment } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { CornerDownRight, File, FileSymlink, Folder, FolderGit2, type LucideIcon } from "lucide-react";
 import type { GitCommitDetails } from "@flamingo/core/git";
+import { CodeFile, PathTree } from "@/components/code";
 import { CopyButton } from "@/components/copy-button";
 import type { GitDirectoryEntry, GitEntryKind } from "@/dos/git-browse.ts";
+import { countLines } from "@/lib/count-lines.ts";
 import { formatBytes } from "@/lib/format-bytes.ts";
-import { getInspectorGitPath } from "@/server/inspector-fns.ts";
+import { getInspectorGitPath, getInspectorGitTree } from "@/server/inspector-fns.ts";
 import type { InspectorGitFile } from "@/server/inspector-git.ts";
-import { GitLink, type GitScope } from "./git-link";
+import { GitLink, gitLinkOptions, type GitScope } from "./git-link";
 import { shortOid } from "./git-location.ts";
 import { CommitByline, commitSubject, DeployedBadge, GitLoading, GitReadError } from "./git-shared";
+import { GitTreeLayout } from "./git-tree-layout";
 import { useGitRead } from "./use-git-read.ts";
 
 const ENTRY_ICONS: Record<GitEntryKind, LucideIcon> = {
@@ -36,7 +40,7 @@ export function GitFilesView({
     readPath({ data: { databaseId: siteId, revision, path }, signal }),
   );
 
-  return (
+  const view = (
     <div className="space-y-3">
       {path && <PathBreadcrumbs scope={scope} path={path} />}
       {error && <GitReadError message={error} />}
@@ -50,6 +54,32 @@ export function GitFilesView({
             <FileContent path={path} size={value.size} symlink={value.kind === "symlink"} file={value.file} />
           )}
         </div>
+      )}
+    </div>
+  );
+  return <GitTreeLayout tree={<RepositoryTree scope={scope} path={path} liveVersion={liveVersion} />}>{view}</GitTreeLayout>;
+}
+
+/** Every file of the revision, to go straight to one. Without it, the directory listings still lead everywhere. */
+function RepositoryTree({ scope, path, liveVersion }: { scope: GitScope; path: string; liveVersion: number }) {
+  const navigate = useNavigate();
+  const readTree = useServerFn(getInspectorGitTree);
+  const { siteId, revision } = scope;
+  const { value } = useGitRead(JSON.stringify([siteId, revision]), liveVersion, (signal) =>
+    readTree({ data: { databaseId: siteId, revision }, signal }),
+  );
+  if (!value || value.paths.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      <PathTree
+        fallback={null}
+        label="Repository"
+        paths={value.paths}
+        openPath={path}
+        onOpenFile={(file) => void navigate(gitLinkOptions(scope, { view: "files", path: file }))}
+      />
+      {value.truncated && (
+        <p className="text-xs text-muted-foreground">Only the first {value.paths.length.toLocaleString()} files are listed.</p>
       )}
     </div>
   );
@@ -187,12 +217,7 @@ function FileBody({ path, file, lines }: { path: string; file: InspectorGitFile;
       return lines === 0 ? (
         <FileNotice>This file is empty.</FileNotice>
       ) : (
-        <div className="flex overflow-x-auto bg-code-background py-3 font-mono text-xs leading-relaxed text-code-foreground">
-          <pre aria-hidden="true" className="sticky left-0 bg-code-background px-3 text-right text-muted-foreground/70 select-none">
-            {Array.from({ length: lines }, (_, index) => index + 1).join("\n")}
-          </pre>
-          <pre aria-label={`Contents of ${path}`} className="pr-4">{file.text}</pre>
-        </div>
+        <CodeFile fallback={<GitLoading label="Loading file" />} path={path} text={file.text} />
       );
     case "image":
       return (
@@ -209,10 +234,4 @@ function FileBody({ path, file, lines }: { path: string; file: InspectorGitFile;
 
 function FileNotice({ children }: { children: string }) {
   return <p className="px-3 py-8 text-center text-sm text-muted-foreground">{children}</p>;
-}
-
-/** A final newline ends the last line rather than starting another. */
-function countLines(text: string): number {
-  if (!text) return 0;
-  return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }

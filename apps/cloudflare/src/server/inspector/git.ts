@@ -2,12 +2,13 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { AuthContext } from "@flamingo/protocol";
 import type { DatabaseDO } from "../../dos/database-do.ts";
-import type { GitLogPage } from "../../dos/git-browse.ts";
+import type { GitLogPage, GitTreeListing } from "../../dos/git-browse.ts";
 import {
   readInspectorGitCommit,
   readInspectorGitLog,
   readInspectorGitPath,
   readInspectorGitRepo,
+  readInspectorGitTree,
   type InspectorGitCommit,
   type InspectorGitPath,
   type InspectorGitRepo,
@@ -23,6 +24,7 @@ const databaseId = z.string().min(1);
 const revision = z.string().min(1).max(256);
 const repoInput = z.object({ databaseId });
 const pathInput = z.object({ databaseId, revision: revision.optional(), path: z.string().max(4096) });
+const treeInput = z.object({ databaseId, revision: revision.optional() });
 const logInput = z.object({ databaseId, revision: revision.optional(), cursor: z.string().max(128).optional() });
 const commitInput = z.object({ databaseId, revision });
 
@@ -47,6 +49,12 @@ export const getInspectorGitPath = createServerFn({ method: "GET" })
   .validator((input: z.input<typeof pathInput>) => pathInput.parse(input))
   .handler(({ data: { databaseId: siteId, ...input } }): Promise<GitReadResult<InspectorGitPath>> =>
     readGit(siteId, (auth, db) => readInspectorGitPath(auth, db, input)),
+  );
+
+export const getInspectorGitTree = createServerFn({ method: "GET" })
+  .validator((input: z.input<typeof treeInput>) => treeInput.parse(input))
+  .handler(({ data: { databaseId: siteId, ...input } }): Promise<GitReadResult<GitTreeListing>> =>
+    readGit(siteId, (auth, db) => readInspectorGitTree(auth, db, input)),
   );
 
 export const getInspectorGitLog = createServerFn({ method: "GET" })

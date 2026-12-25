@@ -60,6 +60,19 @@ describe("browsing a site's Git repository", () => {
     expect(await rejection(db.readGitPath(owner, { path: "nope/x" }))).toMatchObject({ code: "NOT_FOUND" });
   });
 
+  it("lists every file of a revision, whatever its directory", async () => {
+    const { owner, db, push } = await setupRepo("git-browse-files");
+    const first = await push("first", { "site/index.html": "1", "README.md": "1" });
+    await push("second", { "site/index.html": "1", "site/js/app.js": "1", "README.md": "1" });
+
+    expect(await db.readGitTree(owner, {})).toEqual({
+      revision: MAIN,
+      paths: ["README.md", "site/index.html", "site/js/app.js"],
+      truncated: false,
+    });
+    expect(await db.readGitTree(owner, { revision: first })).toMatchObject({ paths: ["README.md", "site/index.html"] });
+  });
+
   it("shows images, other binary files, files kept in R2, and leaves out those too large", async () => {
     const { owner, db, push } = await setupRepo("git-browse-kinds");
     const long = "line\n".repeat(20_000);
@@ -112,7 +125,7 @@ describe("browsing a site's Git repository", () => {
         modeChange: null,
         additions: 1,
         deletions: 1,
-        body: { kind: "hunks", hunks: [{ oldStart: 1, newStart: 1, lines: [" one", "-two", "+2", " three"] }] },
+        body: { kind: "patch", patch: "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n", reachesEnd: true },
       },
       expect.objectContaining({ path: "gone.txt", status: "deleted", additions: 0, deletions: 1 }),
       expect.objectContaining({ path: "logo.png", status: "modified", body: { kind: "binary" } }),
@@ -120,10 +133,7 @@ describe("browsing a site's Git repository", () => {
         path: "new.txt",
         status: "added",
         additions: 1,
-        body: {
-          kind: "hunks",
-          hunks: [{ oldStart: 1, newStart: 1, lines: ["+hello", "\\ No newline at end of file"] }],
-        },
+        body: { kind: "patch", patch: "@@ -0,0 +1,1 @@\n+hello\n\\ No newline at end of file\n", reachesEnd: true },
       }),
     ]);
     const initial = await readInspectorGitCommit(owner, db, first);
@@ -131,6 +141,18 @@ describe("browsing a site's Git repository", () => {
       ["a.txt", "added"],
       ["gone.txt", "added"],
       ["logo.png", "added"],
+    ]);
+  });
+
+  it("says whether unchanged lines follow a file's last hunk", async () => {
+    const { owner, db, push } = await setupRepo("git-browse-diff-end");
+    const text = (first: string, last: string) => [first, "2", "3", "4", last, ""].join("\n");
+    await push("first", { "start.txt": text("1", "5"), "end.txt": text("1", "5") });
+    const oid = await push("second", { "start.txt": text("one", "5"), "end.txt": text("1", "five") });
+
+    expect((await readInspectorGitCommit(owner, db, oid)).files).toMatchObject([
+      { path: "end.txt", body: { reachesEnd: true } },
+      { path: "start.txt", body: { reachesEnd: false } },
     ]);
   });
 
@@ -172,6 +194,7 @@ describe("browsing a site's Git repository", () => {
       () => db.readGitLog(owner, { revision: replaced }),
       () => db.readGitLog(owner, { cursor: `${replaced}:${kept}` }),
       () => db.readGitPath(owner, { revision: replaced, path: "a.txt" }),
+      () => db.readGitTree(owner, { revision: replaced }),
     ]) {
       expect(await rejection(read())).toMatchObject({ code: "NOT_FOUND" });
     }
@@ -193,6 +216,7 @@ describe("browsing a site's Git repository", () => {
     expect(await db.readGitPath(owner, { path: "" })).toMatchObject({
       entries: [{ name: "lib", kind: "submodule", size: null }],
     });
+    expect(await db.readGitTree(owner, {})).toMatchObject({ paths: [] });
     expect(await rejection(db.readGitPath(owner, { path: "lib" }))).toMatchObject({ code: "NOT_FOUND" });
     expect(await rejection(db.readGitChanges(owner, tree.oid))).toMatchObject({ code: "NOT_FOUND" });
     expect((await readInspectorGitCommit(owner, db, commit.oid)).files).toMatchObject([
@@ -213,6 +237,7 @@ describe("browsing a site's Git repository", () => {
       for (const read of [
         () => db.readGitLog(outsider, {}),
         () => db.readGitPath(outsider, { path: "" }),
+        () => db.readGitTree(outsider, {}),
         () => db.readGitChanges(outsider, oid),
       ]) {
         expect((await rejection(read())).code).toMatch(/^(FORBIDDEN|RULE_DENIED|NOT_FOUND)/);
