@@ -74,6 +74,17 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
 4. **PITR Checkpoints & Rollback (`DatabaseDO`):** SQLite-backed DOs support 30-day Point-In-Time Recovery via `ctx.storage.getCurrentBookmark()`; `RESTORE_WINDOW_MS` (`packages/protocol/src/restore-window.ts`) is that window, and a checkpoint older than it is refused. Agents can call `site_manage({ action: "checkpoint" })` before bulk mutations and `site_manage({ action: "rollback" })` to restore a bookmark. Every entrypoint rolls back through `rollbackDatabase` (`apps/cloudflare/src/rollback.ts`): `rollbackToCheckpoint` arms the restore (`onNextSessionRestoreBookmark`) and answers; the next entry into that session restarts the object (`ctx.abort()` in the entry hook, as the platform documents after arming a restore), so the old session neither serves nor accepts writes the restore would discard; then `recordRestoredRollback` records the `checkpoint.rollback` audit entry in the restored session (one written before the restart would be restored away), retried with a fresh stub. Object storage is not rolled back and need not be: no object a restorable checkpoint's records can reference is deleted (orphaned files are kept for the whole restore window; see [assets](assets.md#reference-counting--orphan-garbage-collection)).
 5. **10 GB Storage Limit Behavior:** On `SQLITE_FULL`, `DatabaseDO` rejects new writes with `STORAGE_LIMIT_EXCEEDED` (`507`) while allowing `GET`, `LIST`, `DELETE`, and asset/record GC to reclaim space.
 
+
+## Examples in Every Organization
+
+The projects under `examples/` are sites in every organization's **Examples** folder, installed and updated the way a database migrates:
+
+1. **Build.** `packages/examples` runs `git subtree split` on each example at the commit being built, and packs its history into a chunk of its own that the Worker loads only when needed. The split is deterministic, so an unchanged example keeps its commit ID, and a changed one gets a child of the last. Builds therefore need the full Git history (`fetch-depth: 0`). Nothing is fetched at run time: what an organization gets is what was deployed.
+2. **Compare.** When an `OrgDO` starts (as it does after every deploy) `OrgExamplesStore` (`dos/org-examples.ts`) compares its `_examples` table with the bundled commits, without I/O, and marks what is new or changed as due.
+3. **Import.** The org's alarm works through what is due, one example at a time, last of its tasks. A new one gets a site, its code (`DatabaseGit.importCommit`) and its seed (`dos/site-import.ts`); a changed one is fast-forwarded like a push. Each failure is retried with backoff, 8 times, then waits for the next version.
+
+A site whose `main` is not at a commit we imported belongs to whoever changed it (`diverged`) and is left alone. A deleted one stays deleted. Seed documents are only ever created, never overwritten. Temporary organizations get no examples, and `IMPORT_EXAMPLES=false` turns it off for a deployment.
+
 ## Key Hierarchy
 
 ```

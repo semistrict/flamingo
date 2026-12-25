@@ -71,6 +71,9 @@ export interface Env {
   /** Optional shared cookie domain for cross-subdomain browser sessions (e.g. flamingo.semistrict.com); defaults to `SITE_SUBDOMAIN_BASE` on HTTPS when valid. */
   SESSION_COOKIE_DOMAIN?: string;
 
+  /** Set to "false" to keep the examples Flamingo ships (`examples/`) out of organizations (see `dos/org-examples.ts`). */
+  IMPORT_EXAMPLES?: string;
+
   // Optional platform bootstrap secret for creating orgs
   PLATFORM_ADMIN_SECRET?: string;
 

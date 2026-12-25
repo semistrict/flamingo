@@ -11,6 +11,7 @@ import {
   isTreeMode,
   isValidOid,
   parseCommitObject,
+  parsePackfile,
   parseTreeObject,
   ZERO_OID,
   type GitObject,
@@ -39,6 +40,7 @@ import { GitRepoBrowser, type GitCommitChanges, type GitLogPage, type GitPathCon
 import {
   isConfigBranchRef,
   prepareGitConfigFromCommit,
+  readCommitFile,
   type PreparedGitConfig,
 } from "./git-config-activation.ts";
 import { GitObjectRows } from "./git-objects.ts";
@@ -107,6 +109,19 @@ export interface GitRepoStatus {
   objectCount: number;
   deploy: GitDeployInfo | null;
 }
+
+/** What moving refs did besides, filled in by the transaction that moved them. */
+interface GitActivationEffect {
+  indexSignatureChanged: boolean;
+  configActivated: boolean;
+  deployRecorded: GitDeployInfo | null;
+}
+
+/**
+ * What {@link DatabaseGitStore.importCommit} did: `imported` the commit; found it there already
+ * (`current`); or left alone a branch that has gone its own way (`diverged`).
+ */
+export type GitImportOutcome = "imported" | "current" | "diverged";
 
 export interface GitHttpReply {
   contentType: string;
@@ -250,7 +265,7 @@ export class DatabaseGitStore {
     actor: AuditActor;
     deployedBy: string | null;
     isOrgAdmin: boolean;
-    effect: { indexSignatureChanged: boolean; configActivated: boolean; deployRecorded: GitDeployInfo | null };
+    effect: GitActivationEffect;
   }): GitRepoStore {
     const deps = this.#deps;
     const setHeadSync = (ref: string) => this.#setGitMetaSync("head", ref);
@@ -493,7 +508,7 @@ export class DatabaseGitStore {
   }
 
   async gitReceivePack(auth: AuthContext, requestBody: Uint8Array): Promise<GitHttpReply> {
-    const { dbMeta, hydrated } = this.#assertWriteAccess(auth, "push to this database's Git repository");
+    const { hydrated } = this.#assertWriteAccess(auth, "push to this database's Git repository");
     const actor = this.#deps.actorFromAuth(hydrated);
     const isOrgAdmin = Boolean(hydrated.member?.roles.includes("admin"));
     const existingRefCount = Number(
@@ -508,11 +523,7 @@ export class DatabaseGitStore {
       null;
     const preparedByRef = new Map<string, PreparedGitConfig>();
     const deployByRef = new Map<string, { commit: string; ref: string }>();
-    const activationEffect: {
-      indexSignatureChanged: boolean;
-      configActivated: boolean;
-      deployRecorded: GitDeployInfo | null;
-    } = { indexSignatureChanged: false, configActivated: false, deployRecorded: null };
+    const activationEffect: GitActivationEffect = { indexSignatureChanged: false, configActivated: false, deployRecorded: null };
     let rejectedAny = false;
 
     const repoStore = this.#repoStore({
@@ -594,13 +605,7 @@ export class DatabaseGitStore {
 
           if (!isConfigBranchRef(cmd.refName, headRefBefore, repoWasEmpty)) continue;
           try {
-            const prepared = await prepareGitConfigFromCommit(
-              {
-                readObject: (oid) => repoStore.readObject(oid),
-                validateBindingSource: (name, data) => this.#deps.bindingsStore.validateSource(name, data),
-              },
-              cmd.newOid,
-            );
+            const prepared = await this.#prepareConfig(repoStore, cmd.newOid);
             preparedByRef.set(cmd.refName, prepared);
           } catch (err) {
             const flg = toFlamingoError(err);
@@ -612,59 +617,137 @@ export class DatabaseGitStore {
       },
     });
 
-    if (activationEffect.indexSignatureChanged) {
-      this.#deps.startIndexRebuildSync();
-    }
-
-    let shouldGc = rejectedAny;
-    if (result.updatedRefs.length > 0) {
-      this.#deps.transactionSync(() => {
-        this.#deps.audit.recordSync({
-          action: "git.push",
-          resourceType: "git",
-          resourceId: dbMeta.databaseId,
-          resourceName: dbMeta.name,
-          actor,
-          details: {
-            refs: result.updatedRefs.map((r) => ({
-              ref: r.refName,
-              oldOid: r.oldOid,
-              newOid: r.newOid,
-            })),
-          },
-        });
-      });
-
-      let siteRefTouched = false;
-      const headRef = this.#headRefSync();
-      for (const r of result.updatedRefs) {
-        if (r.refName === DEPLOY_REF || r.refName === MAIN_REF || r.refName === headRef) {
-          siteRefTouched = true;
-        }
-        if (r.newOid === ZERO_OID) {
-          shouldGc = true;
-        } else if (r.oldOid !== ZERO_OID && !(await isCommitAncestor(repoStore, r.oldOid, r.newOid))) {
-          shouldGc = true;
-        }
-      }
-      if (siteRefTouched) {
-        this.#siteIndexCache = null;
-        await this.syncSiteSummaryToOrg(dbMeta);
-      }
-      this.#deps.broadcastInvalidation?.([
-        "git",
-        "audit",
-        ...(siteRefTouched ? (["site"] as const) : []),
-        ...(siteRefTouched || activationEffect.configActivated ? (["meta"] as const) : []),
-        ...(activationEffect.configActivated ? (["rules", "bindings", "schedules"] as const) : []),
-      ]);
-    }
-    if (shouldGc) {
-      await this.gcUnreferencedObjects().catch((err) => {
-        console.error("Opportunistic Git object GC failed:", err);
-      });
-    }
+    const { orphanedCommits } = await this.#finishRefUpdates(repoStore, actor, result.updatedRefs, activationEffect);
+    const shouldGc = rejectedAny || orphanedCommits;
+    if (shouldGc) await this.#collectGarbage();
     return { contentType: result.contentType, body: result.body };
+  }
+
+  /**
+   * What follows every push once its refs moved: rebuild changed indexes, audit it, and tell the
+   * organization and open pages. `orphanedCommits`: a ref no longer reaches what it did, so there
+   * may be objects to collect.
+   */
+  async #finishRefUpdates(
+    repoStore: GitRepoStore,
+    actor: AuditActor,
+    updatedRefs: readonly GitRefUpdateCommand[],
+    effect: GitActivationEffect,
+  ): Promise<{ orphanedCommits: boolean }> {
+    if (effect.indexSignatureChanged) this.#deps.startIndexRebuildSync();
+    if (updatedRefs.length === 0) return { orphanedCommits: false };
+
+    const dbMeta = this.#deps.getMetaOrThrow();
+    this.#deps.transactionSync(() => {
+      this.#deps.audit.recordSync({
+        action: "git.push",
+        resourceType: "git",
+        resourceId: dbMeta.databaseId,
+        resourceName: dbMeta.name,
+        actor,
+        details: {
+          refs: updatedRefs.map((r) => ({ ref: r.refName, oldOid: r.oldOid, newOid: r.newOid })),
+        },
+      });
+    });
+
+    let siteRefTouched = false;
+    let orphanedCommits = false;
+    const headRef = this.#headRefSync();
+    for (const r of updatedRefs) {
+      if (r.refName === DEPLOY_REF || r.refName === MAIN_REF || r.refName === headRef) siteRefTouched = true;
+      if (
+        r.newOid === ZERO_OID ||
+        (r.oldOid !== ZERO_OID && !(await isCommitAncestor(repoStore, r.oldOid, r.newOid)))
+      ) {
+        orphanedCommits = true;
+      }
+    }
+    if (siteRefTouched) {
+      this.#siteIndexCache = null;
+      await this.syncSiteSummaryToOrg(dbMeta);
+    }
+    this.#deps.broadcastInvalidation?.([
+      "git",
+      "audit",
+      ...(siteRefTouched ? (["site"] as const) : []),
+      ...(siteRefTouched || effect.configActivated ? (["meta"] as const) : []),
+      ...(effect.configActivated ? (["rules", "bindings", "schedules"] as const) : []),
+    ]);
+    return { orphanedCommits };
+  }
+
+  #prepareConfig(repoStore: GitRepoStore, commitOid: string): Promise<PreparedGitConfig> {
+    return prepareGitConfigFromCommit(
+      {
+        readObject: (oid) => repoStore.readObject(oid),
+        validateBindingSource: (name, data) => this.#deps.bindingsStore.validateSource(name, data),
+      },
+      commitOid,
+    );
+  }
+
+  /**
+   * Bring `refs/heads/main` to `commit`, from a pack holding its whole history, as Flamingo itself
+   * (no caller to authorize) and with everything a push does. Only a branch nobody else moved is
+   * brought along: one at `replaces` (what the last import left there), or one `commit` descends from.
+   */
+  async importCommit(input: {
+    commit: string;
+    pack: Uint8Array;
+    replaces: string | null;
+    actor: AuditActor;
+  }): Promise<GitImportOutcome> {
+    const { commit, replaces, actor } = input;
+    const store = this.#repoStore();
+    const refs = new Map((await store.listRefs()).map((ref) => [ref.name, ref.oid]));
+    const main = refs.get(MAIN_REF) ?? null;
+    if (main && (await isCommitAncestor(store, commit, main))) return "current";
+    // The site serves a deployment, or another branch, of someone's own.
+    if (refs.has(DEPLOY_REF) || (!main && refs.size > 0)) return "diverged";
+
+    const objects = await parsePackfile(input.pack);
+    const packed = new Map(objects.map((object) => [object.oid, object]));
+    if (main && main !== replaces) {
+      const descends = await isCommitAncestor({ readObject: async (oid) => packed.get(oid) ?? null }, main, commit);
+      if (!descends) return "diverged";
+    }
+
+    await store.putObjects(objects);
+    const effect: GitActivationEffect = { indexSignatureChanged: false, configActivated: false, deployRecorded: null };
+    const update: GitRefUpdateCommand = { refName: MAIN_REF, oldOid: main ?? ZERO_OID, newOid: commit };
+    let orphanedCommits = true;
+    try {
+      const activating = this.#repoStore({
+        preparedByRef: new Map([[MAIN_REF, await this.#prepareConfig(store, commit)]]),
+        deployByRef: new Map([[MAIN_REF, { commit, ref: MAIN_REF }]]),
+        actor,
+        deployedBy: null,
+        isOrgAdmin: false,
+        effect,
+      });
+      const [result] = await activating.applyRefUpdates([update], { atomic: true });
+      if (!result?.ok) {
+        throw new FlamingoError("VERSION_CONFLICT", `'${MAIN_REF}' moved while '${commit}' was being imported.`);
+      }
+      ({ orphanedCommits } = await this.#finishRefUpdates(store, actor, [update], effect));
+    } finally {
+      if (orphanedCommits) await this.#collectGarbage();
+    }
+    return "imported";
+  }
+
+  /** A file of the commit `refs/heads/main` is at, as text (`null` when there is none). */
+  async readMainFile(path: string): Promise<string | null> {
+    const store = this.#repoStore();
+    const main = (await store.listRefs()).find((ref) => ref.name === MAIN_REF);
+    return main ? readCommitFile((oid) => store.readObject(oid), main.oid, path) : null;
+  }
+
+  async #collectGarbage(): Promise<void> {
+    await this.gcUnreferencedObjects().catch((err: unknown) => {
+      console.error("Opportunistic Git object GC failed:", err);
+    });
   }
 
   #collectRootOidsSync(): string[] {
@@ -896,13 +979,7 @@ export class DatabaseGitStore {
     let prepared: PreparedGitConfig | null = null;
     if (shouldActivate) {
       try {
-        prepared = await prepareGitConfigFromCommit(
-          {
-            readObject: (oid) => repoStore.readObject(oid),
-            validateBindingSource: (name, data) => this.#deps.bindingsStore.validateSource(name, data),
-          },
-          commit.oid,
-        );
+        prepared = await this.#prepareConfig(repoStore, commit.oid);
       } catch (err) {
         await this.gcUnreferencedObjects().catch(() => {});
         throw err;

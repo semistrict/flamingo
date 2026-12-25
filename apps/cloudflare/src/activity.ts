@@ -36,10 +36,10 @@ const OTHER_STAKEHOLDERS_ONLY_KINDS: ReadonlySet<InboxEventKind> = new Set([
   "checkpoint.rollback",
 ]);
 
-/** True when `id` identifies a human user principal (not an agent or service key). */
+/** True when `id` identifies a human user principal (not an agent, a service key or Flamingo itself). */
 export function isHumanPrincipalId(id: string | null | undefined): id is string {
   if (!id) return false;
-  return !id.startsWith("agt_") && !id.startsWith("svc_") && id !== "system";
+  return !id.startsWith("agt_") && !id.startsWith("svc_") && !id.startsWith("sys_") && id !== "system";
 }
 
 /** Record that a user opened a site (Inspector or Hosted Site) in their `MemberDO`. */

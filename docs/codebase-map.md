@@ -15,7 +15,8 @@ A concise guide to the monorepo layout and recently decomposed modules so new hu
 | `packages/emulator` | Local SQLite (`node:sqlite`) + disk R2 runtime running the exact Worker & DOs for `flamingo dev` | `src/` |
 | `packages/cli` | `npx @semistrict/flamingo` CLI: MCP client, dynamic command discovery, offline embedded docs/skills, local emulator (`dev`), and Git-backed site workflows (`init`, `clone`, `deploy`, `seed`) | `src/cli.ts`, `src/project/`, `src/commands/workflows/`, `src/auth/` |
 | `apps/cloudflare` | Cloudflare Worker entrypoint, 4 SQLite Durable Objects, built-in Git Smart HTTP, R2 asset store, Dynamic Worker Loader runtime, and `/console/*` UI | `src/server.ts`, `src/api/`, `src/dos/`, `src/sites/`, `src/components/`, `src/browser/` |
-| `examples/` | Sample `flamingo.jsonc` apps (`agent-board`, `charts`, `issue-tracker`, `workspace-calendar`, …) | `examples/` |
+| `packages/examples` | Every example's subtree as a commit of its own, packed at build time for the Worker to import into organizations | `extract.ts`, `vite.ts` |
+| `examples/` | Sample `flamingo.jsonc` apps (`agent-board`, `board`, `charts`, `issue-tracker`, `workspace-calendar`, …), kept in every organization's **Examples** folder ([how](architecture.md#examples-in-every-organization)) | `examples/` |
 
 ## Cloudflare Worker & Durable Objects (`apps/cloudflare/src/`)
 

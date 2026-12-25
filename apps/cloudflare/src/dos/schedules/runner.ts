@@ -8,6 +8,7 @@ import {
 } from "@flamingo/protocol";
 import { bindingModule } from "@flamingo/core";
 import { databaseCodeRunner, databaseCodeRuntime } from "../../code/service.ts";
+import { serviceAuth } from "../service-auth.ts";
 import {
   DISALLOWED_SCHEDULE_METHODS,
   MAX_RESULT_PREVIEW_LENGTH,
@@ -72,22 +73,12 @@ export function buildScheduleServiceAuth(
   orgId: string,
   schedule: { id: string; name: string },
 ): AuthContext {
-  return {
+  return serviceAuth({
     orgId,
-    principalType: "service",
     uid: `sys_schedule:${schedule.id}`,
-    issuer: null,
-    member: null,
-    siteRoles: ["owner"],
-    agent: null,
-    session: null,
-    claims: {
-      name: `Schedule: ${schedule.name}`,
-      actorType: "system",
-    },
+    name: `Schedule: ${schedule.name}`,
     scopes: ["data:read", "data:write", "code:execute"],
-    bindingId: null,
-  };
+  });
 }
 
 function assertBindingExistsSync(deps: DatabaseSchedulesDependencies, bindingName: string): void {

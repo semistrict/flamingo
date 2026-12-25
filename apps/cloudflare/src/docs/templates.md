@@ -14,9 +14,16 @@ npx @semistrict/flamingo dev
 
 `flamingo clone` checks out the site's built-in Git Smart HTTP repository, configures the Flamingo Git credential helper, and writes `.flamingo.json` (git-excluded automatically) so `flamingo dev` and `flamingo deploy` work immediately.
 
+## Examples in Your Organization
+
+Every organization has an **Examples** folder with a site for each example project (`board`, `issue-tracker`, `polls`, `charts`, and more), ready to open. Flamingo keeps them up to date: when a new version of Flamingo changes an example, its site gets the change.
+
+- **Make one yours:** push a change to its code and Flamingo stops updating it. Records you add or edit are never touched, by updates either.
+- **Not interested?** Delete the site. It does not come back.
+
 ## Deploy a Fresh Copy From Any Site Repository
 
-To spin up a staging copy, fork an internal tool for another team, or deploy one of the example projects in `examples/*` (`agent-board`, `issue-tracker`, `polls`, `charts`, `explainer-doc`, `cloudflare-ops`, `aws-ops`):
+To spin up a staging copy, fork an internal tool for another team, or deploy one of the example projects in `examples/*` (`agent-board`, `board`, `issue-tracker`, `polls`, `charts`, `explainer-doc`, `cloudflare-ops`, `aws-ops`):
 
 ```sh
 # 1. Clone a source repo (either a Flamingo site or any Git repository with flamingo.jsonc)

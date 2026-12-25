@@ -39,6 +39,9 @@ jobs:
       url: ${{ steps.deploy.outputs.url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The Worker's build extracts examples/ with their history (packages/examples).
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
 
@@ -112,6 +115,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The Worker's build extracts examples/ with their history (packages/examples).
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
 

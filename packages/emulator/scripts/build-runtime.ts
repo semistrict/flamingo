@@ -71,6 +71,15 @@ const emulatorStubsPlugin: Plugin = {
         'export const COMPILER_VERSION = "emulator-disabled"; export function compilerModules() { throw new Error("Code/bindings execution is not enabled in the local Flamingo emulator."); }',
       loader: "js",
     }));
+    // The emulator serves the project it is started in, so it bundles no examples to import.
+    b.onResolve({ filter: /^@flamingo\/examples$/ }, (args) => ({
+      path: args.path,
+      namespace: "emulator-examples-stub",
+    }));
+    b.onLoad({ filter: /.*/, namespace: "emulator-examples-stub" }, () => ({
+      contents: "export const EXAMPLES = [];",
+      loader: "js",
+    }));
     b.onResolve({ filter: /^@cloudflare\/puppeteer$/ }, (args) => ({
       path: args.path,
       namespace: "emulator-puppeteer-stub",

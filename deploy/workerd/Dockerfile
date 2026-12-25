@@ -10,7 +10,7 @@ FROM ${WORKERD_IMAGE} AS workerd-bin
 
 FROM ${NODE_IMAGE} AS builder
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev \
+  && apt-get install -y --no-install-recommends ca-certificates curl gcc git libc6-dev \
   && rm -rf /var/lib/apt/lists/* \
   && corepack enable && corepack prepare pnpm@10.34.0 --activate
 
@@ -32,6 +32,7 @@ COPY packages/mcp/package.json packages/mcp/package.json
 COPY packages/client/package.json packages/client/package.json
 COPY packages/cli/package.json packages/cli/package.json
 COPY packages/code-compiler/package.json packages/code-compiler/package.json
+COPY packages/examples/package.json packages/examples/package.json
 COPY apps/cloudflare/package.json apps/cloudflare/package.json
 COPY tests/e2e/package.json tests/e2e/package.json
 
@@ -39,6 +40,8 @@ RUN pnpm install --frozen-lockfile
 
 COPY packages packages
 COPY apps/cloudflare apps/cloudflare
+# The Worker's build extracts examples/ from the commit checked out (packages/examples).
+COPY .git .git
 
 RUN pnpm --filter @flamingo/cloudflare build
 

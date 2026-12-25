@@ -3,10 +3,7 @@ function isOrgMember() {
 }
 
 function isOperator() {
-  return isOrgMember() && (
-    request.auth.token.flamingo.org_role == "admin" ||
-    "owner" in request.auth.token.flamingo.db_roles
-  );
+  return isOrgMember() && request.auth.token.flamingo.is_owner;
 }
 
 // All organization members can read cached AWS health, metrics, and cost snapshots;

@@ -125,6 +125,8 @@ export interface OrgLifecycleDependencies {
   pruneExpiredOAuthSync(now: number): void;
   flushTeams(): Promise<void>;
   flushInheritedRoles(): Promise<void>;
+  /** Bring the examples Flamingo ships up to date; when to run again, if at all. */
+  importExamples(): Promise<number | null>;
   deleteDatabase(input: { databaseId: string; confirmDatabaseId: string }): Promise<{ deleted: true; databaseId: string }>;
   recordAuditSync(entry: AuditEntryInput): void;
   fallbackActor(ownerId: string | null): AuditActor;
@@ -458,6 +460,7 @@ export class OrgLifecycleStore {
         "_database_slug_aliases",
         "_teams",
         "_databases",
+        "_examples",
         "_folder_roles",
         "_folders",
         "_agents",
@@ -489,5 +492,7 @@ export class OrgLifecycleStore {
     await this.deps.flushInheritedRoles();
     const nextTemp = await this.handleTemporaryExpiry(now);
     if (nextTemp !== null) await this.scheduleAlarm(Math.max(nextTemp, Date.now()));
+    const nextExamples = await this.deps.importExamples();
+    if (nextExamples !== null) await this.scheduleAlarm(nextExamples);
   }
 }

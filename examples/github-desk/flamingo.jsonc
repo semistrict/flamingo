@@ -1,0 +1,15 @@
+// Flamingo project manifest (JSONC: comments and trailing commas are supported).
+//   npx @semistrict/flamingo deploy examples/github-desk --create
+{
+  "schemaVersion": 1,
+  "name": "github-desk",
+  "description": "Pull requests waiting for you, repositories, and shared pins and notes, over a GitHub token pages never see.",
+  "rules": "flamingo.rules",
+  "site": {
+    "dir": "pages",
+    "theme": "inherit",
+    "routes": {
+      "/": { "title": "GitHub Desk" },
+    },
+  },
+}

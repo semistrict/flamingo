@@ -95,6 +95,18 @@ async function readTextFile(
   return textDecoder.decode(blob.content);
 }
 
+/** A file of `commitOid`'s tree, as text (`null` when the commit has no such file). */
+export async function readCommitFile(
+  readObject: PrepareGitConfigDeps["readObject"],
+  commitOid: string,
+  relPath: string,
+): Promise<string | null> {
+  const commit = await readObject(commitOid);
+  if (commit?.type !== "commit") return null;
+  const { tree } = parseCommitObject(commit.content);
+  return tree ? readTextFile(readObject, tree, relPath) : null;
+}
+
 async function listDirectoryFiles(
   readObject: PrepareGitConfigDeps["readObject"],
   rootTreeOid: string,

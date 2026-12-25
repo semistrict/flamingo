@@ -29,6 +29,7 @@ import {
   type InitOrgResult,
   type SetOrgSlugResult,
 } from "./org-lifecycle.ts";
+import { EXAMPLES_TABLE_SQL, OrgExamplesStore } from "./org-examples.ts";
 import { ORG_THEME_TABLE_SQL, OrgThemeStore } from "./org-theme.ts";
 import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
 import {
@@ -42,6 +43,7 @@ import type { CreateDeviceLoginInput } from "./org-oauth/types.ts";
 import { OrgQuotaStore, QUOTA_TABLES_SQL, type QuotaUsageEvent } from "./org-quota.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
+import { EXAMPLES } from "@flamingo/examples";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
 import {
   monotonicIdFactory,
@@ -112,6 +114,7 @@ export class OrgDO extends FlamingoDurableObject {
   private readonly lifecycle: OrgLifecycleStore;
   private readonly siteInfo: OrgSiteInfoStore;
   private readonly databases: OrgDatabasesStore;
+  private readonly examples: OrgExamplesStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
@@ -126,6 +129,7 @@ export class OrgDO extends FlamingoDurableObject {
       flushInheritedRoles: async () => {
         await this.folders.drainInheritedRoleSyncOutbox();
       },
+      importExamples: () => this.examples.run(),
       deleteDatabase: (input) => this.deleteDatabase(input),
       recordAuditSync: (entry) => this.audit.recordSync(entry),
       fallbackActor: (ownerId) => this.fallbackActor(ownerId),
@@ -269,6 +273,18 @@ export class OrgDO extends FlamingoDurableObject {
         this.env.DATABASE_DO.getByName(doNames.site(orgId, databaseId)).recordExternalAudit(entry),
       reportDatabaseActivity: (input) => reportDatabaseActivity(this.env, input),
     });
+    this.examples = new OrgExamplesStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      enabled: this.env.IMPORT_EXAMPLES?.trim().toLowerCase() !== "false",
+      examples: EXAMPLES,
+      isPermanentSync: () => this.lifecycle.getMetaOrNull()?.temporary === 0,
+      siteExistsSync: (siteId) => this.databases.getDatabaseMetaSync(siteId) !== null,
+      createFolder: (input) => this.createFolder(input),
+      provisionSite: (input) => this.provisionDatabase(input),
+      importSite: (siteId, input) =>
+        this.env.DATABASE_DO.getByName(doNames.site(this.lifecycle.getMetaOrThrow().org_id, siteId)).importSite(input),
+    });
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(CONNECTION_TABLES);
       // One transaction, so the one-time renames and their data rewrite land together.
@@ -284,6 +300,7 @@ export class OrgDO extends FlamingoDurableObject {
           ${ORG_THEME_TABLE_SQL}
           ${ORG_AUDIT_SQL}
           ${CONN_ACCESS_REQUESTS_TABLE_SQL}
+          ${EXAMPLES_TABLE_SQL}
         `);
         addMissingColumns(this.ctx.storage.sql, [
           ...ORG_META_COLUMN_MIGRATIONS,
@@ -295,6 +312,7 @@ export class OrgDO extends FlamingoDurableObject {
       });
       if (this.teams.hasPendingSync()) await this.lifecycle.scheduleAlarm(Date.now() + 30_000);
       if (this.folders.hasPendingInheritedRoleSync()) await this.lifecycle.scheduleAlarm(Date.now());
+      await this.scheduleExamples();
     });
   }
 
@@ -408,7 +426,15 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async initOrg(input: InitOrgInput): Promise<InitOrgResult> {
-    return this.lifecycle.initOrg(input);
+    const result = await this.lifecycle.initOrg(input);
+    await this.scheduleExamples();
+    return result;
+  }
+
+  /** Import what the running version's examples changed, soon and in the background (the alarm). */
+  private async scheduleExamples(): Promise<void> {
+    const at = this.examples.planSync(Date.now());
+    if (at !== null) await this.lifecycle.scheduleAlarm(at);
   }
 
   /**

@@ -112,7 +112,7 @@ Declare each binding in `flamingo.jsonc`:
   },
   // Optional declarative cron schedules for binding methods (reconciled atomically on Git push)
   "schedules": [
-    { "id": "close-overdue", "binding": "TASKS", "method": "sweep", "cron": "0 3 * * *" },
+    { "name": "close-overdue", "bindingName": "TASKS", "method": "sweep", "schedule": "0 3 * * *" },
   ],
 }
 ```
@@ -160,7 +160,7 @@ await env.TALLY.follow((total) => render(total));   // now, and after every chan
 ```
 
 - `onChange` gets a `snapshot` (the records matching now), then each change in order (`create`, `update` with its `previous`, `delete`, `enter`, `leave`), one at a time: the next waits until the previous `onChange` settled. When the engine can't catch up, or the connection to it drops for good, the watch starts over with a fresh `snapshot`, or ends with an `error` event.
-- A watch lasts until its `close()`, or until the binding instance stops: when the page goes away or the client's `env.close()` (a connection's instance), or when the run ends (`code_execute`). Callbacks a caller passes in stay usable for as long as the instance does: there is nothing to dispose.
+- A watch lasts until its `close()`, or until the binding instance stops: when the page goes away or the client's `env.close()` (a connection's instance), or when the run ends (`code_execute`). Callbacks a caller passes to a binding's own methods stay usable for as long as the instance does: there is nothing to dispose. A method of an object the binding returned (an `RpcTarget`) gets a callback for that one call only: keep `callback.dup()` to call it later, as `examples/board` does in `Channel.tail`.
 - Pass on what the caller may see, not the raw records: the binding decides, as for everything else. `examples/polls` pushes each viewer their own poll list, never a ballot.
 
 ## Trust: Bindings Are Server Code

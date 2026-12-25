@@ -38,6 +38,9 @@ importers:
       '@flamingo/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@flamingo/examples':
+        specifier: workspace:*
+        version: link:../../packages/examples
       '@flamingo/mcp':
         specifier: workspace:*
         version: link:../../packages/mcp
@@ -257,6 +260,16 @@ importers:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+
+  packages/examples:
+    dependencies:
+      '@flamingo/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.7
 
   packages/mcp:
     dependencies:

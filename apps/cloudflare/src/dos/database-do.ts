@@ -60,6 +60,7 @@ import type { RollbackResult } from "./database-checkpoints.ts";
 import type {
   DatabaseSiteSummary,
   GitHttpReply,
+  GitImportOutcome,
   GitRepoStatus,
   ResolvedSitePage,
 } from "./database-git.ts";
@@ -86,6 +87,7 @@ import { FlamingoDurableObject } from "./durable-object.ts";
 import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
 import type { ApiOAuthClient, ApiOAuthStart, ApiTokens } from "./page-apis.ts";
 import type { SharedApiCallPlan } from "./shared-api.ts";
+import { importSite, type SiteImportInput } from "./site-import.ts";
 
 export type {
   DatabaseInspectorOverview,
@@ -798,6 +800,19 @@ export class DatabaseDO extends FlamingoDurableObject {
     isOrgAdmin?: boolean;
   }): Promise<{ commitOid: string; treeOid: string }> {
     return this.stores.gitStore.commitSiteFiles(input);
+  }
+
+  /** Bring the site to a commit of a project Flamingo ships (see `site-import.ts`), for `OrgDO`. */
+  async importSite(input: SiteImportInput): Promise<GitImportOutcome> {
+    return importSite(
+      {
+        gitStore: this.stores.gitStore,
+        writes: this.stores.writes,
+        records: this.records,
+        getOrgId: () => this.stores.lifecycle.getMetaOrThrow().orgId,
+      },
+      input,
+    );
   }
 
   /* ----------------------------- PITR Checkpoints & Rollback ----------------------------- */

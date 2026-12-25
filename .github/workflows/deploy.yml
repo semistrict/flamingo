@@ -32,6 +32,9 @@ jobs:
       url: https://flamingo.semistrict.com
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The Worker's build extracts examples/ with their history (packages/examples).
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
 

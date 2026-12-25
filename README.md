@@ -54,8 +54,8 @@ Two ways to run an instance. Each takes a couple of minutes.
 You need a Cloudflare account, Node.js 22.18 or newer and pnpm 10 (`corepack enable`).
 
 1. In [`apps/cloudflare/cloudflare.config.ts`](apps/cloudflare/cloudflare.config.ts), set `domains`
-   and `PUBLIC_ORIGIN` to your domain and give the R2 bucket a name of your own. Remove
-   `FEATURED_TEMPLATES` unless you use it.
+   and `PUBLIC_ORIGIN` to your domain and give the R2 bucket a name of your own. Set
+   `IMPORT_EXAMPLES` to `"false"` there to keep the example sites out of new organizations.
 2. Generate the three secrets into `apps/cloudflare/.env.secrets` (git-ignored):
 
    ```bash
@@ -108,6 +108,7 @@ second node with live failover, and running the image without Compose.
 | `packages/commands` | `@flamingo/commands` | Every Flamingo command, defined once (input schema, scopes, annotations) |
 | `packages/mcp` | `@flamingo/mcp` | `/mcp` server: one MCP tool per command |
 | `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`) |
+| `packages/examples` | `@flamingo/examples` | The projects under `examples/`, extracted with `git subtree split` at build time and bundled with the Worker |
 | `packages/emulator` | `@flamingo/emulator` | Local SQLite (`node:sqlite`) + disk R2 runtime powering `flamingo dev` |
 | `packages/cli` | `@flamingo/cli` | MCP client, local emulator (`dev`), and Git-backed site tools (`init`, `clone`, `deploy`) published as `@semistrict/flamingo` |
 | `apps/cloudflare` | `@flamingo/cloudflare` | Worker, Durable Objects (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), built-in Git Smart HTTP, `/console/*` UI, `/mcp` |

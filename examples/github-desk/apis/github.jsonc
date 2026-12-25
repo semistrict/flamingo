@@ -1,0 +1,7 @@
+// The token is never committed: an owner enters it with
+//   npx @semistrict/flamingo apis request-secret
+{
+  "name": "GitHub",
+  "hosts": ["api.github.com"],
+  "auth": { "type": "headers", "headers": { "Authorization": null } },
+}
