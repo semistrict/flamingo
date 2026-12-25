@@ -1,6 +1,6 @@
 /**
- * Times as the viewer's clock shows them, kept as if that were UTC: the scale of a chart puts its
- * ticks at midnights and full hours of UTC, which then are the viewer's.
+ * Times as the viewer's clock shows them, kept as if that were UTC: a day is the same day everywhere,
+ * and the scale of a chart puts its ticks at midnights and full hours of UTC, which then are the viewer's.
  */
 
 const DAY_ONLY = /^\d{4}-\d{2}(-\d{2})?$/;

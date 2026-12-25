@@ -24,7 +24,8 @@
   color: var(--accent-foreground);
 }
 
-.fl-menu-item[data-disabled] {
+/* cmdk, of the command palette, says "false" where it could say nothing. */
+.fl-menu-item[data-disabled]:not([data-disabled="false"]) {
   opacity: 0.42;
   cursor: not-allowed;
 }
@@ -57,6 +58,13 @@
   height: 1px;
   margin: 4px -4px;
   background: var(--border);
+}
+
+.fl-menu-heading {
+  padding: 7px 9px 4px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
 }
 
 .fl-menu-empty {

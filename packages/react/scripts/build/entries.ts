@@ -7,6 +7,11 @@ export const KIT_ENTRIES = {
   "flamingo/react": "src/index.ts",
   "flamingo/charts": "src/charts/index.ts",
   "flamingo/mdx": "src/mdx/index.ts",
+  "flamingo/table": "src/table/index.ts",
+  "flamingo/csv": "src/csv/index.ts",
+  "flamingo/command": "src/command/index.tsx",
+  "flamingo/combobox": "src/combobox/index.tsx",
+  "flamingo/calendar": "src/calendar/index.ts",
 } as const satisfies Record<string, string>;
 
 export type KitSpecifier = keyof typeof KIT_ENTRIES;

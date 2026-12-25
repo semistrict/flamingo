@@ -1,0 +1,176 @@
+/* Days to choose from: `flamingo/calendar`. */
+
+.fl-calendar {
+  --day: 32px;
+  position: relative;
+  width: fit-content;
+  color: var(--foreground);
+  font-size: 13px;
+  user-select: none;
+}
+
+.fl-calendar-popup {
+  max-height: none;
+  padding: 10px;
+}
+
+.fl-calendar-months {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+.fl-calendar-nav {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.fl-calendar-turn,
+.fl-calendar-day {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--day);
+  height: var(--day);
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius) - 3px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.fl-calendar-turn {
+  color: var(--muted-foreground);
+  pointer-events: auto;
+}
+
+:is(.fl-calendar-turn, .fl-calendar-day):hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+:is(.fl-calendar-turn, .fl-calendar-day):focus-visible {
+  outline: 2px solid var(--ring);
+}
+
+.fl-calendar-turn[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.fl-calendar-caption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--day);
+  margin: 0 var(--day) 6px;
+  font-weight: 600;
+}
+
+.fl-calendar-dropdowns {
+  display: flex;
+  gap: 8px;
+}
+
+.fl-calendar-dropdown {
+  position: relative;
+  border-radius: calc(var(--radius) - 4px);
+}
+
+.fl-calendar-dropdown:focus-within {
+  outline: 2px solid var(--ring);
+}
+
+.fl-calendar-dropdown .fl-calendar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* Over its label, which is what shows. */
+.fl-calendar-select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.fl-calendar-grid {
+  border-collapse: collapse;
+}
+
+.fl-calendar-weekday,
+.fl-calendar-week-number {
+  width: var(--day);
+  height: 26px;
+  padding: 0;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.fl-calendar-cell {
+  padding: 1px 0;
+  text-align: center;
+}
+
+.fl-calendar-outside {
+  color: var(--muted-foreground);
+}
+
+.fl-calendar-today .fl-calendar-day {
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-weight: 600;
+}
+
+.fl-calendar-disabled .fl-calendar-day {
+  background: transparent;
+  color: var(--muted-foreground);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.fl-calendar-hidden {
+  visibility: hidden;
+}
+
+.fl-calendar-selected .fl-calendar-day {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  opacity: 1;
+}
+
+.fl-calendar-range-middle .fl-calendar-day {
+  width: 100%;
+  border-radius: 0;
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.fl-calendar-range-start:not(.fl-calendar-range-end) {
+  background: linear-gradient(to right, transparent 50%, var(--accent) 50%);
+}
+
+.fl-calendar-range-end:not(.fl-calendar-range-start) {
+  background: linear-gradient(to left, transparent 50%, var(--accent) 50%);
+}
+
+.fl-calendar :is(.fl-calendar-range-start, .fl-calendar-range-end) {
+  background-clip: content-box;
+}
+
+.fl-calendar-footer {
+  padding-top: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}

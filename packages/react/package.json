@@ -18,10 +18,12 @@
     "@base-ui/react": "^1.10.0",
     "@flamingo/client": "workspace:*",
     "@tanstack/charts": "1.6.1",
+    "cmdk": "1.1.1",
     "highlight.js": "^11.13.0",
     "lucide-react": "1.96.0",
     "marked": "^18.4.4",
-    "mermaid": "13.0.0"
+    "mermaid": "13.0.0",
+    "react-day-picker": "10.0.3"
   },
   "peerDependencies": {
     "react": "^19.3.1",

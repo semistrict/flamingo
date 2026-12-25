@@ -1,7 +1,9 @@
 # flamingo/react
 
 Hooks for a Flamingo site's live data, and components in its organization's theme. Beside it are packages that
-a page loads only when its code imports them: [charts](#charts) and [icons](#icons). A site can also be [a document](#documents-in-mdx).
+a page loads only when its code imports them: [charts](#charts), [icons](#icons), a [data table](#data-table-and-csv),
+[CSV](#data-table-and-csv), and a [command palette, combobox and calendar](#command-palette-combobox-and-calendar).
+A site can also be [a document](#documents-in-mdx).
 
 ```tsx
 import { Button, Card, Empty, Page, Skeleton, Stack, useAction, useLive, useSite } from "flamingo/react";
@@ -92,6 +94,68 @@ import Rocket from "flamingo/icons/rocket";
 
 There is one for each name on [lucide.dev/icons](https://lucide.dev/icons). `size` is by default a little more than the
 text around it, and the color is the text's. An icon without words needs an `aria-label`, on it or on its button.
+
+## Data table and CSV
+
+```tsx
+import { DataTable } from "flamingo/table";
+
+<DataTable
+  aria-label="Orders"
+  data={orders.loading ? undefined : orders.records}
+  columns={[
+    { accessorKey: "data.customer", header: "Customer" },
+    { accessorKey: "data.state", header: "State", filter: true, cell: ({ getValue }) => <Badge>{getValue()}</Badge> },
+    { accessorKey: "data.total", header: "Total", format: { style: "currency", currency: "EUR" } },
+  ]}
+  search="Search orders"
+  defaultSort={{ id: "data.total", desc: true }}
+  onRowClick={(order) => navigate(`/orders/${order.id}`)}
+  actions={(chosen, clear) => <Button onClick={() => archive.run(chosen).then(clear)}>Archive</Button>}
+  exportAs="orders.csv"
+/>
+```
+
+A click on a heading sorts, `search` goes through all columns, `filter` adds a choice of a column's values, `actions` makes
+rows selectable, and `exportAs` saves what was found as CSV. It shows `pageSize` rows (50) at a time. Columns are described as
+for TanStack Table. For a few rows that need none of this, use `Table`.
+
+`flamingo/csv` reads and writes files: `parseCsv(await file.text())` gives an object for each line, with texts for values,
+and `toCsv(rows, columns)` a text for `site.download()`.
+
+## Command palette, combobox and calendar
+
+Their parts are named as in [shadcn/ui](https://ui.shadcn.com), and look like the rest of the kit.
+
+```tsx
+import { Calendar, DatePicker } from "flamingo/calendar";
+import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "flamingo/combobox";
+import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "flamingo/command";
+
+<CommandDialog open={open} onOpenChange={setOpen}>
+  <CommandInput placeholder="Type a command or search…" />
+  <CommandList>
+    <CommandEmpty>Nothing found</CommandEmpty>
+    <CommandGroup heading="Tasks">
+      <CommandItem onSelect={create}>New task</CommandItem>
+    </CommandGroup>
+  </CommandList>
+</CommandDialog>
+
+<Combobox items={cities} value={city} onValueChange={setCity}>
+  <ComboboxInput placeholder="Search cities" />
+  <ComboboxContent>
+    <ComboboxEmpty>No such city</ComboboxEmpty>
+    <ComboboxList>{(city) => <ComboboxItem key={city} value={city}>{city}</ComboboxItem>}</ComboboxList>
+  </ComboboxContent>
+</Combobox>
+
+<Field label="Due"><DatePicker value={task.due} onChange={(due) => save(due)} /></Field>
+<Calendar mode="range" selected={range} onSelect={setRange} />
+```
+
+`DatePicker` takes and gives a text such as `2026-03-05`, or null, and is the device's own where there are fingers.
+`Calendar` has `Date` objects, one, several (`mode="multiple"`) or a range.
 
 ## Documents in MDX
 

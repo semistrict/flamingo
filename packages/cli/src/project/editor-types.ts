@@ -18,6 +18,11 @@ export const ASSET_EXTENSIONS = (
 const PACKAGE_TYPES = {
   "flamingo/react": "flamingo-react.d.ts",
   "flamingo/charts": "flamingo-charts.d.ts",
+  "flamingo/table": "flamingo-table.d.ts",
+  "flamingo/csv": "flamingo-csv.d.ts",
+  "flamingo/command": "flamingo-command.d.ts",
+  "flamingo/combobox": "flamingo-combobox.d.ts",
+  "flamingo/calendar": "flamingo-calendar.d.ts",
   "flamingo/mdx": "flamingo-mdx.d.ts",
   "flamingo/icons/*": "flamingo-icon.d.ts",
   react: "react/index.d.ts",

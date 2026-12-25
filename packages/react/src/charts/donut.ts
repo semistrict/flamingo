@@ -1,7 +1,7 @@
 import { pie, polar, radialArc } from "@tanstack/charts/polar";
 import type { ChartDefinition, ChartPoint } from "@tanstack/charts/react";
 import { tooltip } from "@tanstack/charts/tooltip";
-import type { NumberFormats } from "./format.ts";
+import type { NumberFormats } from "../formats/numbers.ts";
 import { placeKey, placeFormats } from "./cartesian.ts";
 import type { Points } from "./points.ts";
 import { COLORED_SERIES } from "./series-colors.ts";

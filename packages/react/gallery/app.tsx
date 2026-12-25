@@ -1,6 +1,7 @@
 /** Every component of `flamingo/react` and the packages beside it, to look at and to use by keyboard. */
 import { useState } from "react";
 import { Charts } from "./charts.tsx";
+import { Data } from "./data.tsx";
 import {
   Badge,
   Button,
@@ -57,6 +58,7 @@ export function App() {
         </Row>
         <Numbers />
         <Charts />
+        <Data />
         <Buttons />
         <Form />
         <Popups />

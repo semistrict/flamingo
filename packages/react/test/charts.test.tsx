@@ -2,9 +2,9 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Chart, Sparkline } from "../src/charts/index.ts";
 import { slicesOf } from "../src/charts/donut.ts";
-import { numberFormats } from "../src/charts/format.ts";
+import { numberFormats } from "../src/formats/numbers.ts";
 import { pointsOf } from "../src/charts/points.ts";
-import { axisTimeFormat, toWallTime } from "../src/charts/wall-time.ts";
+import { axisTimeFormat, toWallTime } from "../src/formats/wall-time.ts";
 
 const MONTHS = [
   { month: "2026-01-01", web: 1200, app: 300 },

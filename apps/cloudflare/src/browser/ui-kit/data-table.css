@@ -1,0 +1,117 @@
+/* A table that sorts, searches and pages: `flamingo/table`. */
+
+.fl-data-table {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fl-data-table-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+
+.fl-data-table-search {
+  flex: 1 1 180px;
+  max-width: 320px;
+}
+
+.fl-data-table-filter {
+  width: auto;
+}
+
+.fl-data-table-export {
+  margin-left: auto;
+}
+
+.fl-data-table-count {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.fl-table .fl-table-check {
+  width: 1%;
+  padding-right: 0;
+}
+
+.fl-table-check > .fl-toggle {
+  display: flex;
+}
+
+/* Numbers and days stay on one line, and texts take the width that is left. */
+.fl-table .fl-table-size {
+  white-space: nowrap;
+}
+
+.fl-table-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.fl-table-sort:hover {
+  color: var(--foreground);
+}
+
+.fl-table-sort:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.fl-table-sort-mark {
+  display: inline-flex;
+  opacity: 0;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.fl-table-sort:hover .fl-table-sort-mark {
+  opacity: 0.5;
+}
+
+.fl-table-sort .fl-table-sort-active {
+  color: var(--foreground);
+  opacity: 1;
+}
+
+.fl-table-sort-up {
+  transform: rotate(180deg);
+}
+
+.fl-table-opens {
+  cursor: pointer;
+}
+
+.fl-table-opens:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.fl-table tbody tr[data-selected] {
+  background: color-mix(in oklab, var(--primary) 9%, transparent);
+}
+
+.fl-data-table-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+
+.fl-data-table-turn {
+  display: inline-flex;
+  gap: 6px;
+}

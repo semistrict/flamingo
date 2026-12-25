@@ -7,7 +7,7 @@ import { Skeleton } from "../components/skeleton.tsx";
 import { contentKey } from "../hooks/content-key.ts";
 import { cartesianDefinition, placeFormats, type Stacked } from "./cartesian.ts";
 import { donutDefinition, slicesOf } from "./donut.ts";
-import { numberFormats, pageLanguage, percentFormat, type NumberFormat } from "./format.ts";
+import { numberFormats, pageLanguage, percentFormat, type NumberFormat } from "../formats/numbers.ts";
 import { Legend, type LegendItem } from "./legend.tsx";
 import { pointsOf, type FieldOf, type Points } from "./points.ts";
 import { seriesColors } from "./series-colors.ts";

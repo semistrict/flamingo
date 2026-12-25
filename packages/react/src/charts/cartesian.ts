@@ -5,10 +5,10 @@ import { scalePoint } from "@tanstack/charts/scales/point";
 import { scaleUtc } from "@tanstack/charts/scales/time";
 import { tooltip } from "@tanstack/charts/tooltip";
 import type { ChartDefinition, ChartPoint } from "@tanstack/charts/react";
-import type { NumberFormats } from "./format.ts";
+import type { NumberFormats } from "../formats/numbers.ts";
 import type { Point, Points } from "./points.ts";
 import { themedChart } from "./theme.ts";
-import { axisTimeFormat, fullTimeFormat } from "./wall-time.ts";
+import { axisTimeFormat, fullTimeFormat } from "../formats/wall-time.ts";
 
 export type Stacked = boolean | "percent";
 

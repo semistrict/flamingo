@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 
 const SHAPES = {
+  calendar: (
+    <>
+      <rect x="3" y="4" width="18" height="18" rx="2" />
+      <path d="M8 2v4M16 2v4M3 10h18" />
+    </>
+  ),
   check: <path d="M20 6 9 17l-5-5" />,
   chevron: <path d="m6 9 6 6 6-6" />,
   close: <path d="M18 6 6 18M6 6l12 12" />,
@@ -11,10 +17,19 @@ const SHAPES = {
     </>
   ),
   dash: <path d="M5 12h14" />,
+  download: <path d="M12 3v12M7 10l5 5 5-5M4 21h16" />,
   info: (
     <>
       <circle cx="12" cy="12" r="10" />
       <path d="M12 16v-4M12 8h.01" />
+    </>
+  ),
+  next: <path d="m9 18 6-6-6-6" />,
+  previous: <path d="m15 18-6-6 6-6" />,
+  search: (
+    <>
+      <circle cx="11" cy="11" r="8" />
+      <path d="m21 21-4.3-4.3" />
     </>
   ),
   success: (

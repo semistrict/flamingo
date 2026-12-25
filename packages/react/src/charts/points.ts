@@ -1,5 +1,5 @@
 import { reportToAuthor } from "../author-error.ts";
-import { toWallTime } from "./wall-time.ts";
+import { toWallTime } from "../formats/wall-time.ts";
 
 /** A field of the rows by its name, or a function of a row. */
 export type FieldOf<T> = (keyof T & string) | ((row: T) => unknown);

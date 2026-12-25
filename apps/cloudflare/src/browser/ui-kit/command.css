@@ -1,0 +1,110 @@
+/* What there is to do and to go to, found by typing: `flamingo/command`. */
+
+.fl-command {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 13.5px;
+}
+
+.fl-command-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+.fl-command-input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 14px;
+}
+
+.fl-command-input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.fl-command-list {
+  max-height: 340px;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+}
+
+.fl-command-item {
+  justify-content: flex-start;
+  gap: 9px;
+}
+
+.fl-command-item[data-selected="true"] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.fl-command-item > .fl-menu-shortcut {
+  margin-left: auto;
+}
+
+.fl-command-group [cmdk-group-heading] {
+  padding: 8px 9px 4px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.fl-command-empty {
+  padding: 28px 12px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+/* Near the top, where it stays as the list gets shorter. */
+.fl-command-viewport {
+  align-items: start;
+  padding-top: 12dvh;
+}
+
+.fl-command-dialog {
+  width: 560px;
+  background: var(--popover);
+}
+
+.fl-command-dialog > .fl-dialog-body {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+
+.fl-command-dialog .fl-command {
+  border: 0;
+  border-radius: 0;
+}
+
+/* Escape, a click beside it and a swipe close it. For screen readers, so does the button. */
+.fl-command-dialog > .fl-dialog-close:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .fl-command-dialog .fl-command-list {
+    height: 60dvh;
+    max-height: none;
+  }
+}

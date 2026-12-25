@@ -69,6 +69,18 @@ async function popups(theme: ThemeName, width: number): Promise<void> {
   await settled();
   await shot("select");
   await page.keyboard.press("Escape");
+  await button("Command palette").click();
+  await settled();
+  await shot("command");
+  await page.keyboard.press("Escape");
+  await frame.getByRole("combobox", { name: "City" }).click();
+  await settled();
+  await shot("combobox");
+  await page.keyboard.press("Escape");
+  await frame.getByRole("button", { name: /^Starts/ }).click();
+  await settled();
+  await shot("calendar");
+  await page.keyboard.press("Escape");
   await button("With a tooltip").hover();
   await frame.getByRole("tooltip").waitFor();
   await button("Toast").click();
@@ -97,6 +109,7 @@ async function keyboard(): Promise<void> {
   const focusedItem = (role: "option" | "menuitem", text: string) => () =>
     frame.evaluate(([role, text]) => document.activeElement?.getAttribute("role") === role && document.activeElement.textContent!.includes(text), [role, text] as const);
   const output = (id: string, text: string) => async () => (await frame.getByTestId(id).textContent())!.includes(text);
+  const inField = () => frame.evaluate(() => document.activeElement?.tagName === "INPUT");
   const gone = (role: "dialog" | "alertdialog" | "menu") => async () => (await frame.getByRole(role).count()) === 0;
 
   await frame.getByRole("combobox", { name: "Assignee" }).focus();
@@ -121,7 +134,7 @@ async function keyboard(): Promise<void> {
   await expect("space ticks the checkbox", output("state", '"done":true'));
   await press("Space");
   await expect("space unticks the checkbox", output("state", '"done":false'));
-  await frame.locator(".fl-checkbox").first().click();
+  await frame.locator(".fl-toggle", { hasText: "Done" }).locator(".fl-checkbox").click();
   await expect("a click on the box ticks it once", output("state", '"done":true'));
   await frame.getByText("Loud", { exact: true }).click();
   await expect("a click on the text switches it once", output("state", '"loud":true'));
@@ -147,7 +160,6 @@ async function keyboard(): Promise<void> {
   await button("Dialog").focus();
   await press("Enter");
   await frame.getByRole("dialog", { name: "New task" }).waitFor();
-  const inField = () => frame.evaluate(() => document.activeElement?.tagName === "INPUT");
   await expect("the dialog starts at its first field", inField);
   await page.keyboard.type("Paint");
   await press("Enter");
@@ -171,6 +183,26 @@ async function keyboard(): Promise<void> {
   await press("Tab", "Enter");
   await expect("Tab and Enter confirm", output("last", "confirmed: true"));
 
+  await press("ControlOrMeta+k");
+  await frame.getByRole("dialog", { name: "Command palette" }).waitFor();
+  await expect("the command palette starts at its field", inField);
+  await page.keyboard.type("lisb");
+  await expect("the command palette finds by typing", async () => (await frame.getByRole("option").allTextContents()).join() === "Lisbon");
+  await press("Enter");
+  await expect("Enter does what was found, and the palette closes", gone("dialog"));
+
+  await frame.getByRole("combobox", { name: "City" }).focus();
+  await page.keyboard.type("ber");
+  await press("ArrowDown", "Enter");
+  await expect("the combobox chooses with the arrow keys", async () => (await frame.getByRole("combobox", { name: "City" }).inputValue()) === "Bern");
+
+  await frame.getByRole("button", { name: /^Starts/ }).focus();
+  await press("Enter");
+  await expect("the date picker opens at its day", async () => (await frame.evaluate(() => document.activeElement?.getAttribute("aria-label")))?.includes("March 5th, 2026") ?? false);
+  await press("ArrowRight", "Enter");
+  await expect("the date picker chooses with the arrow keys", async () => (await frame.getByRole("button", { name: /^Starts/ }).textContent()) === "Mar 6, 2026");
+  await expect("the focus is back on the date picker", focused("Mar 6, 2026"));
+
   await frame.getByRole("tab", { name: "List" }).focus();
   await press("ArrowRight");
   await expect("the arrow keys change the tab", async () => (await frame.getByRole("tabpanel").textContent()) === "The board");
@@ -192,7 +224,7 @@ async function touch(): Promise<void> {
     await frame.getByRole("button", { name, exact: true }).tap();
     const panel = frame.locator(".fl-dialog");
     await panel.waitFor();
-    await frame.waitForFunction(() => document.querySelector(".fl-dialog")!.getAnimations().length === 0);
+    await frame.waitForFunction(() => document.querySelector(".fl-dialog:not([data-starting-style])")?.getAnimations().length === 0);
     await page.screenshot({ path: join(outdir!, `touch-${name.toLowerCase()}.png`) });
     const { y, height } = (await panel.boundingBox())!;
     if (Math.round(y + height) !== 780) problems.push(`touch: the ${name} is not at the bottom edge`);

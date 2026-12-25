@@ -1,0 +1,95 @@
+/* A field that offers what fits the text in it: `flamingo/combobox`. */
+
+.fl-combobox,
+.fl-combobox-chips {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  cursor: text;
+}
+
+.fl-combobox-chips {
+  flex-wrap: wrap;
+  gap: 4px;
+  height: auto;
+  min-height: 34px;
+  padding: 4px 6px;
+}
+
+:is(.fl-combobox, .fl-combobox-chips):focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
+}
+
+:is(.fl-combobox, .fl-combobox-chips):has([aria-invalid="true"]) {
+  border-color: var(--destructive);
+}
+
+:is(.fl-combobox, .fl-combobox-chips):has(input:disabled) {
+  opacity: 0.5;
+}
+
+.fl-combobox-input {
+  flex: 1;
+  min-width: 60px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.fl-combobox-input::placeholder {
+  color: var(--muted-foreground);
+  opacity: 0.8;
+}
+
+.fl-combobox-chips .fl-combobox-input {
+  height: 22px;
+}
+
+.fl-combobox-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius) - 5px);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.fl-combobox-button:hover {
+  color: var(--foreground);
+}
+
+.fl-combobox-chip {
+  gap: 0;
+  padding-right: 0;
+}
+
+.fl-combobox-chip[data-highlighted],
+.fl-combobox-chip:focus {
+  outline: 2px solid var(--ring);
+}
+
+.fl-combobox-chip .fl-combobox-button {
+  min-width: 20px;
+  min-height: 20px;
+}
+
+.fl-combobox-popup {
+  min-width: max(var(--anchor-width, 0px), 160px);
+}
+
+.fl-combobox-empty:not(:empty) {
+  padding: 8px 9px;
+  color: var(--muted-foreground);
+}

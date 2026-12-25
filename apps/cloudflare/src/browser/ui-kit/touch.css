@@ -78,6 +78,28 @@
     font-size: 14px;
   }
 
+  .fl-combobox-chips {
+    height: auto;
+    min-height: 42px;
+  }
+
+  .fl-combobox-button {
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .fl-command-input {
+    font-size: 16px;
+  }
+
+  .fl-calendar {
+    --day: 42px;
+  }
+
+  .fl-table-sort {
+    min-height: 32px;
+  }
+
   .fl-dialog-close {
     top: 6px;
     right: 6px;

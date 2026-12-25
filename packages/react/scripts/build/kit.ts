@@ -1,5 +1,6 @@
 import { build, type Metafile, type Plugin } from "esbuild";
-import { basename } from "node:path";
+import { readFile } from "node:fs/promises";
+import { basename, resolve } from "node:path";
 import { entryName, KIT_ENTRIES } from "./entries.ts";
 import { entryOutput } from "./manifest.ts";
 import { moduleOptions, reactOutside, type Mode } from "./esbuild-options.ts";
@@ -15,10 +16,28 @@ export async function buildKit(mode: Mode, outdir: string, mermaidFile: string):
   const { metafile } = await build({
     ...moduleOptions(mode, outdir),
     entryPoints: Object.fromEntries(Object.entries(KIT_ENTRIES).map(([specifier, source]) => [entryName(specifier), source])),
-    plugins: kitPlugins(mermaidFile),
+    plugins: [besideReactKit, ...kitPlugins(mermaidFile)],
   });
   return metafile;
 }
+
+/**
+ * Has each package import `flamingo/react`, which every page has loaded already. esbuild makes a
+ * file for each set of entries that share a module: this way what `flamingo/react` consists of has
+ * one such set, and stays in one file however many packages use parts of it.
+ */
+const besideReactKit: Plugin = {
+  name: "beside-react-kit",
+  setup(build) {
+    const { "flamingo/react": react, ...packages } = KIT_ENTRIES;
+    const sources = new Set(Object.values(packages).map((source) => resolve(source)));
+    build.onLoad({ filter: /[\\/]src[\\/].*index\.tsx?$/ }, async ({ path }) => {
+      if (!sources.has(path)) return undefined;
+      const contents = `${await readFile(path, "utf8")}\nimport ${JSON.stringify(resolve(react))};\n`;
+      return { contents, loader: path.endsWith("x") ? "tsx" : "ts" };
+    });
+  },
+};
 
 /** What the kit imports and is not built into it: React from the page, and the file Mermaid was built to. */
 export function kitPlugins(mermaidFile: string): Plugin[] {
