@@ -9,9 +9,9 @@ import type { WorkerProcess } from "./support/worker-process.ts";
  * without an error and shows it. Those whose pages also change records are in templates.spec.ts.
  */
 
-async function open(page: Page, flamingo: WorkerProcess, template: string, seed = true) {
+async function open(page: Page, flamingo: WorkerProcess, template: string) {
   const org = await bootstrapOrg(flamingo.url, template);
-  return openSite(page, org, await installTemplate(org, template, seed));
+  return openSite(page, org, await installTemplate(org, template));
 }
 
 /** The rows of the inventory's tab, once only those with `words` are left. */
@@ -45,10 +45,15 @@ test("templates/agent-board: shows its sample tasks", async ({ page, flamingo })
   expect(errors).toEqual([]);
 });
 
-test("templates/explainer-doc: shows the document and its checklist", async ({ page, flamingo }) => {
+test("templates/explainer-doc: shows the document with its contents, diagrams and checklist", async ({ page, flamingo }) => {
   const { site, errors } = await open(page, flamingo, "explainer-doc");
   await expect(site.getByRole("heading", { level: 1 })).toContainText("Reactive LiveQuery");
   await expect(site.getByText("Confirm deterministic sequence numbers survive Durable Object hibernation")).toBeVisible();
+  await expect(site.locator("figure svg[id]")).toHaveCount(3);
+  // Made from the headings of document.mdx.
+  await expect(site.getByRole("navigation", { name: "Table of contents" }).getByRole("link")).toHaveCount(8);
+  await site.getByRole("link", { name: "Guarantees & Limits" }).click();
+  await expect(site.getByRole("heading", { name: "Guarantees & Limits" })).toBeInViewport();
   expect(errors).toEqual([]);
 });
 
@@ -75,7 +80,8 @@ test("templates/github-desk: shows a repository of the viewer, with its commits 
     const path = new URL(route.request().url()).pathname.split("/api.github.com")[1]!;
     return route.fulfill({ json: answers[path] });
   });
-  const { site, errors } = await open(page, flamingo, "github-desk", false);
+  const org = await bootstrapOrg(flamingo.url, "GitHub Desk template");
+  const { site, errors } = await openSite(page, org, await installTemplate(org, "github-desk", false), "owner");
   await expect(site.getByRole("heading", { name: "Inbox" })).toBeVisible();
   await site.getByRole("navigation", { name: "Repositories" }).getByRole("link", { name: "fence" }).click();
   await expect(site.getByText("12 commits in the last year")).toBeVisible();

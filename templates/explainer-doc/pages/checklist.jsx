@@ -1,22 +1,14 @@
 import { Badge, Card, Checkbox, Stack, useAction, useLive, useSite } from "flamingo/react";
 
-const useChecklist = () => useLive("checklist", { orderBy: [{ field: "order", dir: "asc" }], limit: 50 });
-
-export function ChecklistProgress() {
-  const { records } = useChecklist();
-  const done = records.filter(({ data }) => data.done).length;
-  return (
-    <Badge variant={records.length > 0 && done === records.length ? "success" : "neutral"}>
-      {done} / {records.length}
-    </Badge>
-  );
-}
-
 export function Checklist() {
-  const { records } = useChecklist();
+  const { records } = useLive("checklist", { orderBy: [{ field: "order", dir: "asc" }], limit: 50 });
+  const done = records.filter(({ data }) => data.done).length;
   return (
     <>
       <p className="muted">
+        <Badge variant={records.length > 0 && done === records.length ? "success" : "neutral"}>
+          {done} / {records.length}
+        </Badge>{" "}
         Live-synced from the <code>checklist</code> collection — toggle any item to test real-time updates across tabs.
       </p>
       <Card>

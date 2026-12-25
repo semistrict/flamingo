@@ -72,16 +72,16 @@ export async function installTemplate(org: Org, template: string, seed = true): 
 }
 
 /**
- * Open the template's site as the organization's admin, viewing as a member (Security Rules apply),
- * and collect what the page and its shell log as errors (none are expected).
+ * Open the template's site as the organization's admin, viewing as a member (Security Rules apply) unless
+ * it is for its owners only, and collect what the page and its shell log as errors (none are expected).
  */
-export async function openSite(page: Page, org: Org, siteId: string): Promise<{ site: FrameLocator; errors: string[] }> {
+export async function openSite(page: Page, org: Org, siteId: string, as: "member" | "owner" = "member"): Promise<{ site: FrameLocator; errors: string[] }> {
   const errors: string[] = [];
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
   });
   page.on("pageerror", (error) => errors.push(error.message));
   await signInToSite(page, org, siteId, 5 * 60_000);
-  await page.goto(siteUrl(org, siteId, "/?viewAs=member"));
+  await page.goto(siteUrl(org, siteId, as === "member" ? "/?viewAs=member" : "/"));
   return { site: page.frameLocator("#flamingo-site"), errors };
 }
