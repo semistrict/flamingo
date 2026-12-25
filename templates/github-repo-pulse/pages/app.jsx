@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Page, Row, Stack } from "flamingo/react";
+import { Badge, Button, Card, CardAction, CardDescription, CardHeader, CardTitle, Page, Row, Stack } from "flamingo/react";
 import RefreshCw from "flamingo/icons/refresh-cw";
 import { Activity } from "./activity.jsx";
 import { Charts } from "./charts.jsx";
@@ -26,21 +26,23 @@ export default function App() {
           <Row gap="sm">
             {connected && <RepositoryPicker pulse={pulse} />}
             {connected && (
-              <Button icon={<RefreshCw />} label="Refresh" disabled={activity.loading} onClick={activity.reload} />
+              <Button variant="outline" size="icon" aria-label="Refresh" disabled={activity.loading} onClick={activity.reload}><RefreshCw /></Button>
             )}
           </Row>
         </Row>
 
         {!connected && (
-          <Card
-            title="See your own repositories"
-            description="This repository is made up. Sign in to GitHub to look at any that you can read. Flamingo keeps your token: this page never sees it."
-            actions={
-              <Button variant="primary" disabled={connect.pending} onClick={() => connect.run()}>
-                Connect GitHub
-              </Button>
-            }
-          />
+          <Card>
+            <CardHeader>
+              <CardTitle>See your own repositories</CardTitle>
+              <CardDescription>This repository is made up. Sign in to GitHub to look at any that you can read. Flamingo keeps your token: this page never sees it.</CardDescription>
+              <CardAction>
+                <Button disabled={connect.pending} onClick={() => connect.run()}>
+                  Connect GitHub
+                </Button>
+              </CardAction>
+            </CardHeader>
+          </Card>
         )}
         {activity.error && (
           <div className="problem" role="alert">

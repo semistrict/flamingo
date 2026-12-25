@@ -10,7 +10,7 @@ export function Questions() {
           <div key={id} className="inset">
             <Row between className="muted">
               {data.author}
-              <Badge variant={data.resolved ? "success" : "neutral"}>{data.resolved ? "Resolved" : "Open"}</Badge>
+              <Badge variant={data.resolved ? "success" : "secondary"}>{data.resolved ? "Resolved" : "Open"}</Badge>
             </Row>
             {data.body}
             {data.answer && <div className="answer">Answer: {data.answer}</div>}
@@ -38,7 +38,7 @@ function AskForm() {
     <form onSubmit={submit}>
       <Row gap="sm" nowrap>
         <Input aria-label="Your question" placeholder="Ask an open question about RFC-014…" value={body} onChange={(event) => setBody(event.target.value)} />
-        <Button variant="primary" disabled={!body.trim() || ask.pending}>
+        <Button disabled={!body.trim() || ask.pending}>
           Post
         </Button>
       </Row>

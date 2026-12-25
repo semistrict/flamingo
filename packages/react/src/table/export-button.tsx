@@ -20,8 +20,8 @@ export function ExportButton<Row>({ filename, rows, columns, disabled }: ExportB
     return site.download(toCsv(rows, values), filename, "text/csv");
   });
   return (
-    <Button className="fl-data-table-export" icon={<Icon name="download" />} disabled={disabled || save.pending} onClick={() => save.run()}>
-      Export
+    <Button variant="outline" className="fl-data-table-export" disabled={disabled || save.pending} onClick={() => save.run()}>
+      <Icon name="download" /> Export
     </Button>
   );
 }

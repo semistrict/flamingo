@@ -1,13 +1,14 @@
 /** Checked by `pnpm typecheck`: what must compile, and what must not. */
 import { useState } from "react";
-import { Select, Tabs, useEnv, useLive, usePresence, useSite, type MenuItem } from "../src/index.ts";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsList, TabsTrigger, toast, useEnv, useLive, usePresence, useSite } from "../src/index.ts";
 
 interface Task {
   title: string;
   done: boolean;
 }
 type State = "open" | "done";
-const STATES = [{ value: "open", label: "Open" }, { value: "done", label: "Done" }] as const;
+const NAMES: Record<State, string> = { open: "Open", done: "Done" };
+const Items = <><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="open">Open</SelectItem></SelectContent></>;
 
 export function Uses() {
   const [who, setWho] = useState<string | null>(null);
@@ -19,16 +20,19 @@ export function Uses() {
   const read = async (): Promise<string | undefined> => (await db.collection<Task>("tasks").get("1"))?.data.title;
   const typing: boolean | undefined = usePresence<{ typing: boolean }>("room").others[0]?.state.typing;
   const { TRACKER } = useEnv<{ TRACKER: { count(): number } }>();
-  const items: (MenuItem | false)[] = [who !== null && { label: "Clear", onSelect: () => setWho(null) }];
   return (
     <>
-      <Select value={who} onChange={setWho} options={[{ value: null, label: "Anyone" }, { value: "ada", label: "Ada" }]} />
-      <Select value={state} onChange={setState} options={STATES} />
-      <Select value={size} onChange={setSize} options={[10, 20].map((value) => ({ value, label: `${value} rows` }))} />
-      <Tabs value={state} onChange={setState} tabs={[{ value: "open", label: "Open" }, { value: "done", label: "Done" }]} />
-      {/* @ts-expect-error the state takes numbers */}
-      <Select value={size} onChange={setSize} options={[{ value: "ten", label: "Ten" }]} />
-      {title} {String(typing)} {String(TRACKER)} {String(read)} {items.length}
+      <Select value={who} onValueChange={setWho}>{Items}</Select>
+      <Select value={state} onValueChange={setState}>{Items}</Select>
+      <Select value={state} onValueChange={(value) => toast(NAMES[value])}>{Items}</Select>
+      <Select value={size} onValueChange={(value) => setSize(value * 2)}>{Items}</Select>
+      <Select defaultValue="open" onValueChange={(value) => value === "done" && setWho(value)}>{Items}</Select>
+      <Tabs value={state} onValueChange={setState}><TabsList><TabsTrigger value="open">Open</TabsTrigger></TabsList></Tabs>
+      {/* @ts-expect-error the items of a select of numbers are numbers */}
+      <Select value={size} onValueChange={setSize} items={[{ value: "ten", label: "Ten" }]}>{Items}</Select>
+      {/* @ts-expect-error a state that is not one of them */}
+      <Select value={size} onValueChange={(value) => toast(NAMES[value])}>{Items}</Select>
+      {title} {String(typing)} {String(TRACKER)} {String(read)}
     </>
   );
 }

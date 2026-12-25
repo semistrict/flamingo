@@ -4,7 +4,7 @@ import { Bold, Code, Heading1, Heading2, Heading3, Italic, List, ListOrdered, Li
 import { Fragment, type ComponentProps, type ReactNode } from "react";
 import { classNames } from "../class-names.ts";
 import { Kbd } from "../components/kbd.tsx";
-import { Tooltip } from "../components/tooltip.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../components/tooltip.tsx";
 import { LinkButton } from "./link-button.tsx";
 import { useEditorValue } from "./use-editor-value.ts";
 
@@ -96,8 +96,11 @@ export interface ToolbarButtonProps extends ComponentProps<"button"> {
 
 export function ToolbarButton({ label, keys, className, ...props }: ToolbarButtonProps) {
   return (
-    <Tooltip content={keys ? <>{label} <Kbd>{written(keys)}</Kbd></> : label}>
-      <Base.Button {...props} aria-label={label} className={classNames("fl-editor-button", className)} />
+    <Tooltip>
+      <TooltipTrigger render={<Base.Button {...props} aria-label={label} className={classNames("fl-editor-button", className)} />} />
+      <TooltipContent>
+        {label} {keys ? <Kbd>{written(keys)}</Kbd> : null}
+      </TooltipContent>
     </Tooltip>
   );
 }

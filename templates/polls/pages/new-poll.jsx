@@ -1,5 +1,20 @@
 import { useState } from "react";
-import { Button, Card, Field, Input, Row, Stack, Textarea, useAction, useEnv } from "flamingo/react";
+import {
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Field,
+  FieldDescription,
+  FieldLabel,
+  Input,
+  Row,
+  Stack,
+  Textarea,
+  useAction,
+  useEnv,
+} from "flamingo/react";
 import { DatePicker } from "flamingo/calendar";
 
 /** The end of a day on the viewer's clock. */
@@ -26,30 +41,39 @@ export function NewPoll() {
     setLastDay(null);
   };
   return (
-    <Card title="Ask something">
-      <form onSubmit={submit} autoComplete="off">
-        <Stack gap="sm">
-          <Field label="Question">
-            <Input required maxLength={200} placeholder="Where should we have lunch?" value={question} onChange={(event) => setQuestion(event.target.value)} />
-          </Field>
-          <Field label="Choices, one per line">
-            <Textarea required rows={3} placeholder={"Tacos\nRamen\nSalad"} value={choices} onChange={(event) => setChoices(event.target.value)} />
-          </Field>
-          <Field label="Last day to vote" hint="Without one, it stays open until you close it.">
-            <DatePicker className="last-day" value={lastDay} onChange={setLastDay} min={today()} placeholder="No end" />
-          </Field>
-          <Row gap="sm">
-            <Button variant="primary" disabled={open.pending}>
-              Open poll
-            </Button>
-            {open.error && (
-              <span className="problem" role="alert">
-                {open.error.message}
-              </span>
-            )}
-          </Row>
-        </Stack>
-      </form>
+    <Card>
+      <CardHeader>
+        <CardTitle>Ask something</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={submit} autoComplete="off">
+          <Stack gap="sm">
+            <Field>
+              <FieldLabel>Question</FieldLabel>
+              <Input required maxLength={200} placeholder="Where should we have lunch?" value={question} onChange={(event) => setQuestion(event.target.value)} />
+            </Field>
+            <Field>
+              <FieldLabel>Choices, one per line</FieldLabel>
+              <Textarea required rows={3} placeholder={"Tacos\nRamen\nSalad"} value={choices} onChange={(event) => setChoices(event.target.value)} />
+            </Field>
+            <Field>
+              <FieldLabel>Last day to vote</FieldLabel>
+              <DatePicker className="last-day" value={lastDay} onChange={setLastDay} min={today()} placeholder="No end" />
+              <FieldDescription>Without one, it stays open until you close it.</FieldDescription>
+            </Field>
+            <Row gap="sm">
+              <Button disabled={open.pending}>
+                Open poll
+              </Button>
+              {open.error && (
+                <span className="problem" role="alert">
+                  {open.error.message}
+                </span>
+              )}
+            </Row>
+          </Stack>
+        </form>
+      </CardContent>
     </Card>
   );
 }

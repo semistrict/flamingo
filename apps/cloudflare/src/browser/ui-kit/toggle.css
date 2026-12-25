@@ -1,21 +1,5 @@
 /* Switches and checkboxes, with the text beside them. */
 
-.fl-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  color: var(--foreground);
-  font-size: 13px;
-  line-height: 1.35;
-  cursor: pointer;
-  user-select: none;
-}
-
-.fl-toggle[data-disabled] {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-
 .fl-switch {
   display: inline-flex;
   flex-shrink: 0;
@@ -62,13 +46,24 @@
   transition: background-color 130ms ease, border-color 130ms ease;
 }
 
-.fl-toggle:hover:not([data-disabled]) :is(.fl-checkbox, .fl-switch):not([data-checked]) {
+:is(.fl-checkbox, .fl-switch):not([data-checked], [data-disabled]):is(:hover, .fl-label:hover *) {
   border-color: color-mix(in oklab, var(--muted-foreground) 60%, var(--foreground));
 }
 
 .fl-checkbox[data-checked] {
   border-color: transparent;
   background: var(--primary);
+}
+
+.fl-checkbox[data-disabled],
+.fl-switch[data-disabled] {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* The label is as pale already. */
+.fl-label [data-disabled]:is(.fl-checkbox, .fl-switch) {
+  opacity: 1;
 }
 
 .fl-checkbox-mark {

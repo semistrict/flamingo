@@ -21,7 +21,7 @@ const tickets: SeedDocument[] = Array.from({ length: 412 }, (_, i) => ({
 const ticketsOf = (team: string) =>
   MONTHS.map((month) => tickets.filter(({ data }) => data.team === team && (data.openedAt as string).startsWith(month)).length);
 
-const APP = `import { Card, Page, Stack, Stat, useLive } from "flamingo/react";
+const APP = `import { Card, CardContent, CardHeader, CardTitle, Page, Stack, Stat, useLive } from "flamingo/react";
 import { Chart } from "flamingo/charts";
 
 export default function App() {
@@ -42,8 +42,11 @@ export default function App() {
       <Stack>
         <h1>Support load</h1>
         <Stat label="Tickets" value={loading ? "…" : records.length} />
-        <Card title="Tickets by month">
-          <Chart type="line" data={loading ? null : rows} x="month" y="tickets" series="team" aria-label="Tickets by month and team" />
+        <Card>
+          <CardHeader><CardTitle>Tickets by month</CardTitle></CardHeader>
+          <CardContent>
+            <Chart type="line" data={loading ? null : rows} x="month" y="tickets" series="team" aria-label="Tickets by month and team" />
+          </CardContent>
         </Card>
       </Stack>
     </Page>

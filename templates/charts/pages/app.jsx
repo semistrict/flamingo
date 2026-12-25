@@ -1,12 +1,7 @@
-import { Page, Stack, Tabs, useLocation, useSite } from "flamingo/react";
+import { Page, Stack, Tabs, TabsList, TabsTrigger, useLocation, useSite } from "flamingo/react";
 import { Earthquakes } from "./earthquakes.jsx";
 import { Sales } from "./sales.jsx";
 import "./app.css";
-
-const PAGES = [
-  { value: "/", label: "Sales" },
-  { value: "/earthquakes", label: "Earthquakes" },
-];
 
 export default function App() {
   const { path } = useLocation();
@@ -14,7 +9,12 @@ export default function App() {
   return (
     <Page>
       <Stack gap="lg">
-        <Tabs aria-label="Data" tabs={PAGES} value={path} onChange={(to) => site.navigate(to)} />
+        <Tabs value={path} onValueChange={(to) => site.navigate(to)}>
+          <TabsList aria-label="Data">
+            <TabsTrigger value="/">Sales</TabsTrigger>
+            <TabsTrigger value="/earthquakes">Earthquakes</TabsTrigger>
+          </TabsList>
+        </Tabs>
         {path === "/earthquakes" ? <Earthquakes /> : <Sales />}
       </Stack>
     </Page>

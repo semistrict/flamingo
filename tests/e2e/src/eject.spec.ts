@@ -23,7 +23,7 @@ const run = promisify(execFile);
 
 /** Uses what a site can have: files imported, one named by address, a stylesheet, a module for later, a document, a chart and an icon. */
 const APP = `import { lazy, Suspense } from "react";
-import { Card, Page, useLive, useLoad, useLocation, useSite } from "flamingo/react";
+import { Card, CardContent, CardHeader, CardTitle, Page, useLive, useLoad, useLocation, useSite } from "flamingo/react";
 import { Sparkline } from "flamingo/charts";
 import Rocket from "flamingo/icons/rocket";
 import logo from "./images/logo.svg";
@@ -42,7 +42,9 @@ export default function App() {
   return (
     <Page>
       <title>Our items</title>
-      <Card title="Version one">
+      <Card>
+        <CardHeader><CardTitle>Version one</CardTitle></CardHeader>
+        <CardContent>
         <img alt="Logo" src={logo} />
         <p id="route">{path}</p>
         <p id="model">{model.data?.length} bytes</p>
@@ -53,6 +55,7 @@ export default function App() {
         <Suspense>
           <Later />
         </Suspense>
+        </CardContent>
       </Card>
     </Page>
   );

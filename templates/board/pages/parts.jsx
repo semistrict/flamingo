@@ -86,7 +86,7 @@ export function LineForm({ label, placeholder, value, button, onSave, onClose, c
       <Input size="sm" name="text" autoFocus aria-label={label} placeholder={placeholder} defaultValue={value} />
       {button && (
         <>
-          <Button size="sm" variant="primary">{button}</Button>
+          <Button size="sm">{button}</Button>
           <Button size="sm" variant="ghost" type="button" onClick={onClose}>Cancel</Button>
         </>
       )}

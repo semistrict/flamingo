@@ -1,4 +1,4 @@
-import { Card } from "flamingo/react";
+import { Card, CardContent, CardHeader, CardTitle } from "flamingo/react";
 import { Chart } from "flamingo/charts";
 import { useInventory } from "./use-aws.js";
 
@@ -18,8 +18,13 @@ function Bars({ title, of: { records, loading }, ...chart }) {
   // An account without any, or a role that may not read them.
   if (!loading && records.length === 0) return null;
   return (
-    <Card title={title}>
-      <Chart horizontal data={loading ? undefined : records.map(({ data }) => data)} aria-label={title} {...chart} />
+    <Card>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Chart horizontal data={loading ? undefined : records.map(({ data }) => data)} aria-label={title} {...chart} />
+      </CardContent>
     </Card>
   );
 }

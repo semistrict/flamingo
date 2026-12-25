@@ -1,37 +1,105 @@
 /** Every component of `flamingo/react` and the packages beside it, to look at and to use by keyboard. */
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Charts } from "./charts.tsx";
 import { Data } from "./data.tsx";
 import {
   Badge,
   Button,
   Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
   Checkbox,
   Code,
   confirm,
   Diagram,
   Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
   Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
   Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
   Input,
   Kbd,
+  KbdGroup,
+  Label,
   Markdown,
-  Menu,
   Page,
   Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
   RelativeTime,
   Row,
   Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+  Separator,
   Sheet,
+  SheetClose,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
   Skeleton,
   Stack,
   Stat,
   Switch,
   Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   Textarea,
   toast,
   Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   useAction,
   useLive,
 } from "../src/index.ts";
@@ -46,7 +114,9 @@ const PEOPLE = [
   { value: "eve", label: "Eve (away)", disabled: true },
 ];
 
-const VARIANTS = ["neutral", "primary", "success", "warning", "info", "destructive"] as const;
+const BUTTONS = ["default", "outline", "secondary", "ghost", "destructive", "link"] as const;
+const BADGES = ["default", "secondary", "outline", "success", "warning", "info", "destructive", "ghost", "link"] as const;
+const SIDES = ["top", "right", "bottom", "left"] as const;
 const dots = <span aria-hidden="true">•••</span>;
 
 export function App() {
@@ -90,41 +160,57 @@ function Buttons() {
     throw new Error("The printer is on fire.");
   });
   return (
-    <Card title="Buttons and badges" description="Every variant and size" actions={<Button size="sm">Edit</Button>} footer={<Button variant="primary">Save</Button>}>
-      <Stack>
-        <Row gap="sm">
-          <Button>Default</Button>
-          <Button variant="primary">Primary</Button>
-          <Button variant="secondary">Secondary</Button>
-          <Button variant="ghost">Ghost</Button>
-          <Button variant="destructive">Destructive</Button>
-          <Button disabled>Disabled</Button>
-        </Row>
-        <Row gap="sm">
-          <Button size="sm" icon={dots}>
-            Small
-          </Button>
-          <Button size="lg">Large</Button>
-          <Button icon={dots} label="More" />
-          <Button aria-pressed={on} onClick={() => setOn(!on)}>
-            Filter
-          </Button>
-          <Button onClick={slow.run} disabled={slow.pending}>
-            {slow.pending ? "Working…" : "Slow action"}
-          </Button>
-          <Button onClick={broken.run}>Broken action</Button>
-        </Row>
-        <Row gap="xs">
-          {VARIANTS.map((variant) => (
-            <Badge key={variant} variant={variant}>
-              {variant}
-            </Badge>
-          ))}
-          <Kbd>⌘</Kbd>
-          <Kbd>K</Kbd>
-          <RelativeTime at={Date.now() - 180_000} />
-        </Row>
-      </Stack>
+    <Card>
+      <CardHeader>
+        <CardTitle>Buttons and badges</CardTitle>
+        <CardDescription>Every variant and size</CardDescription>
+        <CardAction>
+          <Button variant="outline" size="sm">Edit</Button>
+        </CardAction>
+      </CardHeader>
+      <CardContent>
+        <Stack>
+          <Row gap="sm">
+            {BUTTONS.map((variant) => (
+              <Button key={variant} variant={variant}>
+                {variant}
+              </Button>
+            ))}
+            <Button variant="outline" disabled>Disabled</Button>
+          </Row>
+          <Row gap="sm">
+            <Button variant="outline" size="xs">Tiny</Button>
+            <Button variant="outline" size="sm">
+              {dots}
+              Small
+            </Button>
+            <Button variant="outline" size="lg">Large</Button>
+            <Button variant="outline" size="icon" aria-label="More">{dots}</Button>
+            <Button variant="outline" aria-pressed={on} onClick={() => setOn(!on)}>
+              Filter
+            </Button>
+            <Button variant="outline" onClick={slow.run} disabled={slow.pending}>
+              {slow.pending ? "Working…" : "Slow action"}
+            </Button>
+            <Button variant="outline" onClick={broken.run}>Broken action</Button>
+          </Row>
+          <Row gap="xs">
+            {BADGES.map((variant) => (
+              <Badge key={variant} variant={variant}>
+                {variant}
+              </Badge>
+            ))}
+            <KbdGroup>
+              <Kbd>⌘</Kbd>
+              <Kbd>K</Kbd>
+            </KbdGroup>
+            <RelativeTime at={Date.now() - 180_000} />
+          </Row>
+        </Stack>
+      </CardContent>
+      <CardFooter>
+        <Button>Save</Button>
+      </CardFooter>
     </Card>
   );
 }
@@ -135,136 +221,269 @@ function Form() {
   const [loud, setLoud] = useState(true);
   const [done, setDone] = useState(false);
   return (
-    <Card title="Controls">
-      <Stack>
-        <Field label="Title" hint="A few words">
-          <Input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Paint the fence" />
-        </Field>
-        <Field label="Slug" error="Another task has this slug.">
-          <Input defaultValue="paint" />
-        </Field>
-        <Field label="Photo">
-          <Input type="file" accept="image/*" />
-        </Field>
-        <Field label="Notes">
-          <Textarea placeholder="What there is to know" />
-        </Field>
-        <Field label="Assignee">
-          <Select value={who} onChange={setWho} options={PEOPLE} />
-        </Field>
-        <Row>
-          <Select aria-label="Small" size="sm" value={who} onChange={setWho} options={PEOPLE} />
-          <Select aria-label="Unset" value="" onChange={() => {}} options={[{ value: "a", label: "A" }]} placeholder="Choose a letter" />
-          <Input size="sm" aria-label="Search" placeholder="Search" style={{ width: 140 }} />
-        </Row>
-        <Row>
-          <Switch checked={loud} onChange={setLoud}>
-            Loud
-          </Switch>
-          <Checkbox checked={done} onChange={setDone}>
-            Done
-          </Checkbox>
-          <Checkbox checked onChange={() => {}} disabled>
-            Fixed
-          </Checkbox>
-        </Row>
-        <output data-testid="state">{JSON.stringify({ who, loud, done })}</output>
-      </Stack>
+    <Card>
+      <CardHeader>
+        <CardTitle>Controls</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Stack>
+          <Field>
+            <FieldLabel>Title</FieldLabel>
+            <Input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Paint the fence" />
+            <FieldDescription>A few words</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel>Slug</FieldLabel>
+            <Input defaultValue="paint" />
+            <FieldError>Another task has this slug.</FieldError>
+          </Field>
+          <Field>
+            <FieldLabel>Photo</FieldLabel>
+            <Input type="file" accept="image/*" />
+          </Field>
+          <Field>
+            <FieldLabel>Notes</FieldLabel>
+            <Textarea placeholder="What there is to know" />
+          </Field>
+          <Field>
+            <FieldLabel>Assignee</FieldLabel>
+            <Select value={who} onValueChange={setWho}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PEOPLE.map(({ value, label, disabled }) => (
+                  <SelectItem key={value} value={value} disabled={disabled}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+          <Row>
+            <Select value={who} onValueChange={setWho}>
+              <SelectTrigger size="sm" aria-label="Small">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PEOPLE.map(({ value, label, disabled }) => (
+                  <SelectItem key={value} value={value} disabled={disabled}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value="" onValueChange={() => {}}>
+              <SelectTrigger aria-label="Unset">
+                <SelectValue placeholder="Choose a letter" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectLabel>Vowels</SelectLabel>
+                  <SelectItem value="a">A</SelectItem>
+                  <SelectItem value="e">E</SelectItem>
+                </SelectGroup>
+                <SelectSeparator />
+                <SelectItem value="b">B</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input size="sm" aria-label="Search" placeholder="Search" style={{ width: 140 }} />
+          </Row>
+          <Row>
+            <Label>
+              <Switch checked={loud} onCheckedChange={setLoud} />
+              Loud
+            </Label>
+            <Label>
+              <Checkbox checked={done} onCheckedChange={setDone} />
+              Done
+            </Label>
+            <Label>
+              <Checkbox checked disabled onCheckedChange={() => {}} />
+              Fixed
+            </Label>
+          </Row>
+          <Separator />
+          <FieldSet>
+            <FieldLegend>Tell me</FieldLegend>
+            <FieldDescription>By mail, once a day</FieldDescription>
+            <FieldGroup>
+              <Field orientation="horizontal">
+                <Checkbox defaultChecked />
+                <FieldLabel>When a task is mine</FieldLabel>
+              </Field>
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel>Every change</FieldLabel>
+                  <FieldDescription>Also those of tasks that are not mine</FieldDescription>
+                </FieldContent>
+                <Switch />
+              </Field>
+            </FieldGroup>
+          </FieldSet>
+          <output data-testid="state">{JSON.stringify({ who, loud, done })}</output>
+        </Stack>
+      </CardContent>
     </Card>
   );
 }
 
 function Popups() {
-  const [open, setOpen] = useState(false);
-  const [details, setDetails] = useState(false);
-  const [name, setName] = useState("");
   const [last, setLast] = useState("nothing");
-  const close = () => setOpen(false);
   return (
-    <Card title="Popups">
-      <Stack>
-        <Row gap="sm">
-          <Menu
-            trigger={<Button>Menu</Button>}
-            items={[
-              { label: "Rename", icon: "✎", shortcut: "R", onSelect: () => setLast("rename") },
-              { label: "Move", disabled: true, onSelect: () => {} },
-              "separator",
-              { label: "Delete", destructive: true, onSelect: () => setLast("delete") },
-            ]}
-          />
-          <Popover trigger={<Button>Popover</Button>} aria-label="Filter">
-            {(done) => (
-              <Stack gap="sm">
-                <Field label="Text">
+    <Card>
+      <CardHeader>
+        <CardTitle>Popups</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Stack>
+          <Row gap="sm">
+            <DropdownMenu>
+              <DropdownMenuTrigger render={<Button variant="outline" />}>Menu</DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuItem onClick={() => setLast("rename")}>
+                  ✎ Rename <DropdownMenuShortcut>R</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled>Move</DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onClick={() => setLast("delete")}>
+                  Delete
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>View</DropdownMenuLabel>
+                  <DropdownMenuCheckboxItem defaultChecked>Finished tasks</DropdownMenuCheckboxItem>
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>Sort by</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent>
+                      <DropdownMenuItem>Name</DropdownMenuItem>
+                      <DropdownMenuItem>Last change</DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Popover>
+              <PopoverTrigger render={<Button variant="outline" />}>Popover</PopoverTrigger>
+              <PopoverContent>
+                <PopoverHeader>
+                  <PopoverTitle>Filter</PopoverTitle>
+                  <PopoverDescription>Only tasks with these words</PopoverDescription>
+                </PopoverHeader>
+                <Field>
+                  <FieldLabel>Text</FieldLabel>
                   <Input />
                 </Field>
-                <Button size="sm" onClick={done}>
-                  Apply
-                </Button>
-              </Stack>
-            )}
-          </Popover>
-          <Tooltip content="A few words about it">
-            <Button icon={dots} label="With a tooltip" />
-          </Tooltip>
-          <Button onClick={() => setOpen(true)}>Dialog</Button>
-          <Button onClick={() => setDetails(true)}>Sheet</Button>
-          <Button onClick={async () => setLast(`confirmed: ${await confirm({ title: "Delete the task?", description: "Its comments go with it. This cannot be undone.", confirmText: "Delete", destructive: true })}`)}>
-            Confirm
-          </Button>
-          <Button onClick={() => VARIANTS.length && toast({ title: "Heads up", description: "The build is slower than it was yesterday.", variant: "warning" })}>Toast</Button>
-        </Row>
-        <output data-testid="last">{last}</output>
-        <Tabs
-          aria-label="View"
-          tabs={[
-            { value: "list", label: "List", content: "The list" },
-            { value: "board", label: "Board", content: "The board" },
-            { value: "log", label: "Log", content: "The log", disabled: true },
-          ]}
-        />
-      </Stack>
-      <Dialog
-        open={open}
-        onClose={close}
-        title="New task"
-        description="It starts as open, and yours."
-        onSubmit={() => {
-          setLast(`submitted ${name}`);
-          close();
-        }}
-        footer={
-          <>
-            <Button type="button" onClick={close}>
-              Cancel
+              </PopoverContent>
+            </Popover>
+            <Tooltip>
+              <TooltipTrigger render={<Button variant="outline" size="icon" aria-label="With a tooltip" />}>{dots}</TooltipTrigger>
+              <TooltipContent>A few words about it</TooltipContent>
+            </Tooltip>
+            <NewTask onAdd={(name) => setLast(`submitted ${name}`)} />
+            {SIDES.map((side) => (
+              <Details key={side} side={side} />
+            ))}
+            <Button variant="outline" onClick={async () => setLast(`confirmed: ${await confirm({ title: "Delete the task?", description: "Its comments go with it. This cannot be undone.", confirmText: "Delete", destructive: true })}`)}>
+              Confirm
             </Button>
-            <Button variant="primary">Add task</Button>
-          </>
-        }
-      >
-        <Stack>
-          <Field label="Name">
+            <Button variant="outline" onClick={() => toast.warning("Heads up", { description: "The build is slower than it was yesterday.", action: { label: "Look", onClick: () => setLast("looked") } })}>
+              Toast
+            </Button>
+          </Row>
+          <output data-testid="last">{last}</output>
+          <Tabs defaultValue="list">
+            <TabsList aria-label="View">
+              <TabsTrigger value="list">List</TabsTrigger>
+              <TabsTrigger value="board">Board</TabsTrigger>
+              <TabsTrigger value="log" disabled>
+                Log
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="list">The list</TabsContent>
+            <TabsContent value="board">The board</TabsContent>
+          </Tabs>
+          <Tabs defaultValue="open">
+            <TabsList variant="line" aria-label="State">
+              <TabsTrigger value="open">Open</TabsTrigger>
+              <TabsTrigger value="done">Done</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+function NewTask({ onAdd }: { onAdd(name: string): void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    onAdd(name);
+    setOpen(false);
+  };
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger render={<Button variant="outline" />}>Dialog</DialogTrigger>
+      <DialogContent>
+        <form onSubmit={submit}>
+          <DialogHeader>
+            <DialogTitle>New task</DialogTitle>
+            <DialogDescription>It starts as open, and yours.</DialogDescription>
+          </DialogHeader>
+          <Field>
+            <FieldLabel>Name</FieldLabel>
             <Input value={name} onChange={(event) => setName(event.target.value)} />
           </Field>
-          <Field label="Who">
-            <Select value="ada" onChange={() => {}} options={PEOPLE} />
+          <Field>
+            <FieldLabel>Who</FieldLabel>
+            <Select defaultValue="ada">
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PEOPLE.map(({ value, label, disabled }) => (
+                  <SelectItem key={value} value={value} disabled={disabled}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </Field>
-        </Stack>
-      </Dialog>
-      <Sheet open={details} onClose={() => setDetails(false)} title="Paint the fence" description="Opened two hours ago" footer={<Button variant="primary">Finish</Button>}>
-        <Stack>
-          {["Buy paint", "Sand the wood", "First coat", "Second coat"].map((step) => (
-            <Checkbox key={step} checked={step === "Buy paint"} onChange={() => {}}>
-              {step}
-            </Checkbox>
-          ))}
-          <Field label="Comment">
-            <Textarea placeholder="Anything to say?" />
-          </Field>
-        </Stack>
-      </Sheet>
-    </Card>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+            <Button>Add task</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Details({ side }: { side: (typeof SIDES)[number] }) {
+  return (
+    <Sheet>
+      <SheetTrigger render={<Button variant="outline" />}>{side === "right" ? "Sheet" : `Sheet ${side}`}</SheetTrigger>
+      <SheetContent side={side}>
+        <SheetHeader>
+          <SheetTitle>Paint the fence</SheetTitle>
+          <SheetDescription>Opened two hours ago</SheetDescription>
+        </SheetHeader>
+        {["Buy paint", "Sand the wood", "First coat", "Second coat"].map((step) => (
+          <Label key={step}>
+            <Checkbox defaultChecked={step === "Buy paint"} />
+            {step}
+          </Label>
+        ))}
+        <Field>
+          <FieldLabel>Comment</FieldLabel>
+          <Textarea placeholder="Anything to say?" />
+        </Field>
+        <SheetFooter>
+          <SheetClose render={<Button />}>Finish</SheetClose>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
   );
 }
 
@@ -273,31 +492,37 @@ function Tasks() {
   return (
     <Stack>
       <Table>
-        <thead>
-          <tr>
-            <th>Task</th>
-            <th>Created by</th>
-            <th>Last change</th>
-            <th>State</th>
-          </tr>
-        </thead>
-        <tbody>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Task</TableHead>
+            <TableHead>Created by</TableHead>
+            <TableHead>Last change</TableHead>
+            <TableHead>State</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {tasks.records.map((task) => (
-            <tr key={task.id}>
-              <td>{task.data.title}</td>
-              <td>Ada Lovelace</td>
-              <td>Two hours ago</td>
-              <td>
+            <TableRow key={task.id}>
+              <TableCell>{task.data.title}</TableCell>
+              <TableCell>Ada Lovelace</TableCell>
+              <TableCell>Two hours ago</TableCell>
+              <TableCell>
                 <Badge variant="info">Open</Badge>
-              </td>
-            </tr>
+              </TableCell>
+            </TableRow>
           ))}
-        </tbody>
+        </TableBody>
       </Table>
       <Skeleton height={20} />
       <Empty>
-        No comments yet.
-        <Button size="sm">Write the first</Button>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">✎</EmptyMedia>
+          <EmptyTitle>No comments yet</EmptyTitle>
+          <EmptyDescription>What people say about the task shows here.</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button variant="outline" size="sm">Write the first</Button>
+        </EmptyContent>
       </Empty>
     </Stack>
   );
@@ -306,20 +531,35 @@ function Tasks() {
 function Rich() {
   return (
     <>
-      <Card title="Markdown">
-        <Markdown inline={[{ match: /@(\w+)/, render: ([, name]) => <Badge variant="primary">{name}</Badge> }]}>{MARKDOWN}</Markdown>
+      <Card>
+        <CardHeader>
+          <CardTitle>Markdown</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Markdown inline={[{ match: /@(\w+)/, render: ([, name]) => <Badge>{name}</Badge> }]}>{MARKDOWN}</Markdown>
+        </CardContent>
       </Card>
-      <Card title="Code">
-        <Stack>
-          <Code file="tasks.ts" mark="2,4-5">
-            {SOURCE}
-          </Code>
-          <Code lang="rules">{"match /tasks/{id} {\n  allow read: if request.auth != null; // everyone here\n}"}</Code>
-        </Stack>
+      <Card>
+        <CardHeader>
+          <CardTitle>Code</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Stack>
+            <Code file="tasks.ts" mark="2,4-5">
+              {SOURCE}
+            </Code>
+            <Code lang="rules">{"match /tasks/{id} {\n  allow read: if request.auth != null; // everyone here\n}"}</Code>
+          </Stack>
+        </CardContent>
       </Card>
       {Object.entries(DIAGRAMS).map(([name, source]) => (
-        <Card key={name} title={name}>
-          <Diagram aria-label={name}>{source}</Diagram>
+        <Card key={name}>
+          <CardHeader>
+            <CardTitle>{name}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Diagram aria-label={name}>{source}</Diagram>
+          </CardContent>
         </Card>
       ))}
     </>

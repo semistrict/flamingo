@@ -193,11 +193,11 @@ describe("useAction", () => {
   });
 
   it("says what it made", async () => {
-    const action = await renderAction(async (number) => ({ number }), ({ number }) => (number > 1 ? { title: `Created #${number}`, variant: "warning" } : null));
+    const action = await renderAction(async (number) => ({ number }), ({ number }) => (number > 1 ? `Created #${number}` : null));
     await act(async () => void (await action.run(1)));
     expect(document.querySelector(".fl-toast")).toBeNull();
     await act(async () => void (await action.run(2)));
-    expect(document.querySelector(".fl-toast-warning")!.textContent).toBe("Created #2");
+    expect(document.querySelector(".fl-toast-success")!.textContent).toBe("Created #2");
   });
 
   it("leaves an error to the page that shows it in place", async () => {

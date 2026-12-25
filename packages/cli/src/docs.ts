@@ -241,7 +241,7 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
   - **Write it in React** as \`site/app.jsx\` (or \`app.tsx\`): no \`package.json\`, no build. It may import \`react\`, \`flamingo/react\`, \`flamingo/charts\`, \`flamingo/icons/<name>\`, the other packages below, and its own files. \`dev\`, \`git push\` and \`deploy\` compile it, and report mistakes with file and line. See \`npx @semistrict/flamingo docs react\`.
   - \`useSite()\` gives \`db\` and \`site\` as the current viewer; \`useLive("tasks", { orderBy, limit })\` gives records that stay up to date; \`useAction(fn)\` runs a write and shows its failure.
-  - Use the components of \`flamingo/react\` (\`Page\`, \`Stack\`, \`Card\`, \`Button\`, \`Field\`, \`Input\`, \`Select\`, \`Dialog\`, \`Menu\`, \`Tabs\`, \`Table\`, \`Badge\`, \`Markdown\`, \`Code\`, \`Diagram\`, \`toast()\`, \`confirm()\`) before writing your own.
+  - Use the components of \`flamingo/react\` (\`Page\`, \`Stack\`, \`Card\`, \`Button\`, \`Field\`, \`Input\`, \`Select\`, \`Dialog\`, \`DropdownMenu\`, \`Tabs\`, \`Table\`, \`Badge\`, \`Markdown\`, \`Code\`, \`Diagram\`, \`toast()\`, \`confirm()\`) before writing your own. Their parts and props are those of shadcn/ui's Base UI components (\`CardHeader\`, \`DialogContent\`, \`onValueChange\`, \`render={<Button />}\`), without Tailwind.
   - Charts come from \`flamingo/charts\` (\`<Chart type="line" data={rows} x="month" y="total" series="team" aria-label="…" />\`; also \`bar\`, \`area\`, \`donut\`, \`Sparkline\`), and icons from \`flamingo/icons/<name>\` (\`import Rocket from "flamingo/icons/rocket"\`, named as on lucide.dev/icons). Do not draw either by hand.
   - Records to sort, search, filter, select or export go in \`<DataTable data={records} columns={[{ accessorKey: "data.name", header: "Name" }]} search exportAs="names.csv" />\` from \`flamingo/table\`. CSV files are read and written by \`flamingo/csv\` (\`parseCsv(text)\`, \`toCsv(rows)\`).
   - \`flamingo/command\` is a command palette and \`flamingo/combobox\` a choice among many, found by typing, with the parts of shadcn/ui. \`flamingo/calendar\` has \`<DatePicker value="2026-03-05" onChange={(day) => …} />\` and \`Calendar\`. A page loads only the packages it imports.
@@ -330,7 +330,7 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
 - Pages run in an opaque-origin, network-less sandbox (no \`fetch()\`, no cookies, no \`localStorage\`/\`IndexedDB\`).
 - Write the page in React as \`site/app.jsx\`: no \`package.json\`, no build. It reads and writes the database as the viewer, and live queries show changes at once:
   \`\`\`jsx
-  import { Button, Card, Page, useAction, useLive, useSite } from "flamingo/react";
+  import { Button, Card, CardAction, CardHeader, CardTitle, Page, useAction, useLive, useSite } from "flamingo/react";
 
   export default function App() {
     const { db } = useSite();
@@ -340,7 +340,12 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
       <Page>
         <title>Tasks</title>
         {tasks.records.map((task) => (
-          <Card key={task.id} title={task.data.title} actions={<Button onClick={() => finish.run(task.id)}>Finish</Button>} />
+          <Card key={task.id}>
+            <CardHeader>
+              <CardTitle>{task.data.title}</CardTitle>
+              <CardAction><Button onClick={() => finish.run(task.id)}>Finish</Button></CardAction>
+            </CardHeader>
+          </Card>
         ))}
       </Page>
     );

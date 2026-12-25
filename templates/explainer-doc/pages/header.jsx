@@ -8,8 +8,8 @@ export function DocumentHeader() {
   return (
     <header>
       <Row gap="sm" className="muted">
-        <Badge variant="primary">{code}</Badge>
-        <Badge>{status}</Badge>
+        <Badge>{code}</Badge>
+        <Badge variant="secondary">{status}</Badge>
         {owner && `${owner} · Target ${targetRelease} · ${revision}`}
       </Row>
       <h1>Reactive LiveQuery & Multiplexed Sync Architecture</h1>

@@ -26,8 +26,8 @@ export function IssueDetails({ issue, onClose }) {
       <header className="details-header">
         <span className="issue-id">{identifier}</span>
         <Row gap="sm" nowrap>
-          <Button size="sm" variant="ghost" icon={<Trash />} label="Delete issue" disabled={remove.pending} onClick={remove.run} />
-          <Button size="sm" variant="ghost" icon={<X />} label="Close (Esc)" onClick={onClose} />
+          <Button variant="ghost" size="icon-sm" aria-label="Delete issue" disabled={remove.pending} onClick={remove.run}><Trash /></Button>
+          <Button variant="ghost" size="icon-sm" aria-label="Close (Esc)" onClick={onClose}><X /></Button>
         </Row>
       </header>
       <div className="details-body">

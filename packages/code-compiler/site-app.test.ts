@@ -91,7 +91,7 @@ export default () => <Row total={sum()} logo={logo} later={Later} />;`,
   it("says which of Flamingo's packages the page needs, and which only later", async () => {
     const result = await build({
       "app.jsx": `import Rocket from "flamingo/icons/rocket"; import { Card } from "flamingo/react"; import { useState } from "react";
-const Report = () => import("./report"); const Undo = () => import("flamingo/icons/undo"); export default () => <Card title={<Rocket />}>{String([Report, Undo, useState])}</Card>;`,
+const Report = () => import("./report"); const Undo = () => import("flamingo/icons/undo"); export default () => <Card><Rocket />{String([Report, Undo, useState])}</Card>;`,
       "report.tsx": `import { Chart } from "flamingo/charts"; import type { IconProps } from "flamingo/icons/x"; import Rocket from "flamingo/icons/rocket"; export default (props: IconProps) => <Chart {...props} x="a" y="b" data={[Rocket]} aria-label="a" />;`,
     });
     if (!result.ok) throw new Error(result.errors.map(formatSiteError).join("\n"));

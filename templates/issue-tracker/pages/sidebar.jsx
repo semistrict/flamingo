@@ -30,9 +30,9 @@ export function Sidebar({ team, onTeam, scope, onScope, onCreate, onCommand }) {
       <div className="workspace">
         <span className="workspace-mark">{site.info.siteName[0]?.toUpperCase()}</span>
         <span className="workspace-name">{site.info.siteName}</span>
-        <Button size="sm" variant="ghost" icon={<Search />} label="Find a command or issue (⌘K)" onClick={onCommand} />
-        <Button className="menu-button" size="sm" variant="ghost" icon={<Menu />} label="Views, teams and projects" aria-expanded={shown} onClick={() => setShown(!shown)} />
-        <Button size="sm" variant="ghost" icon={<Plus />} label="New issue (C)" onClick={onCreate} />
+        <Button variant="ghost" size="icon-sm" aria-label="Find a command or issue (⌘K)" onClick={onCommand}><Search /></Button>
+        <Button variant="ghost" className="menu-button" size="icon-sm" aria-label="Views, teams and projects" aria-expanded={shown} onClick={() => setShown(!shown)}><Menu /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="New issue (C)" onClick={onCreate}><Plus /></Button>
       </div>
       <Group title="Views">
         {VIEWS.map(({ id, label, Icon }) => (

@@ -20,6 +20,31 @@
   border-color: color-mix(in oklab, var(--primary) 34%, transparent);
 }
 
+.fl-badge-outline {
+  background: transparent;
+}
+
+.fl-badge-ghost {
+  background: transparent;
+  color: var(--muted-foreground);
+  border-color: transparent;
+}
+
+.fl-badge-link {
+  padding: 0;
+  background: transparent;
+  color: var(--primary);
+  border-color: transparent;
+}
+
+a.fl-badge {
+  text-decoration: none;
+}
+
+a.fl-badge:hover {
+  border-color: color-mix(in oklab, var(--border) 60%, var(--foreground));
+}
+
 .fl-badge-success {
   background: var(--success-surface);
   color: var(--success);
@@ -77,6 +102,19 @@
   vertical-align: middle;
 }
 
+.fl-table tfoot :is(td, th) {
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
+  font-weight: 500;
+}
+
+.fl-table-caption {
+  padding: 10px 14px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  caption-side: bottom;
+}
+
 .fl-table tbody tr:last-child td {
   border-bottom: 0;
 }
@@ -90,6 +128,25 @@
   border-top: 1px solid var(--border);
   margin: 12px 0;
   width: 100%;
+}
+
+.fl-separator {
+  flex-shrink: 0;
+  align-self: stretch;
+  height: 1px;
+  background: var(--border);
+}
+
+.fl-separator[aria-orientation="vertical"] {
+  width: 1px;
+  height: auto;
+}
+
+.fl-kbd-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: inherit;
 }
 
 .fl-kbd {
@@ -127,11 +184,4 @@
 @keyframes fl-shimmer {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
-}
-
-/* An icon beside words. */
-.fl-icon {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
 }

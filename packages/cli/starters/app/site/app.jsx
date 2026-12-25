@@ -1,5 +1,21 @@
 import { useState } from "react";
-import { Badge, Button, Card, Checkbox, Empty, Input, Page, Row, Skeleton, Stack, useAction, useLive, useSite, useViewer } from "flamingo/react";
+import {
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  Empty,
+  Input,
+  Label,
+  Page,
+  Row,
+  Skeleton,
+  Stack,
+  useAction,
+  useLive,
+  useSite,
+  useViewer,
+} from "flamingo/react";
 
 // This file is the page: Flamingo renders what it exports. Save it, and the page reloads.
 export default function App() {
@@ -17,7 +33,7 @@ export default function App() {
             <h1 style={{ margin: 0, fontSize: "1.5rem" }}>Items</h1>
             <p style={{ margin: "4px 0 0", color: "var(--muted-foreground)" }}>Signed in as {viewer.name ?? viewer.principalType}</p>
           </div>
-          <Badge>{open} open</Badge>
+          <Badge variant="secondary">{open} open</Badge>
         </Row>
         <Card>
           <Stack>
@@ -49,7 +65,7 @@ function AddItem() {
     <form onSubmit={submit}>
       <Row gap="sm" nowrap>
         <Input aria-label="New item" placeholder="Add an item…" value={title} onChange={(event) => setTitle(event.target.value)} />
-        <Button variant="primary" disabled={!title.trim() || add.pending}>
+        <Button disabled={!title.trim() || add.pending}>
           Add
         </Button>
       </Row>
@@ -61,8 +77,9 @@ function Item({ item }) {
   const { db } = useSite();
   const tick = useAction((done) => db.collection("items").update(item.id, { done }));
   return (
-    <Checkbox checked={item.data.done === true} onChange={tick.run}>
+    <Label>
+      <Checkbox checked={item.data.done === true} onCheckedChange={tick.run} />
       {item.data.title}
-    </Checkbox>
+    </Label>
   );
 }

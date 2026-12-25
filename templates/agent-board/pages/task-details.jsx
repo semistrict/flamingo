@@ -1,13 +1,39 @@
 import { useState } from "react";
-import { Badge, Button, Empty, Field, Markdown, op, RelativeTime, Row, Sheet, Stack, Textarea, useAction, useLive, useSite, useViewer } from "flamingo/react";
+import {
+  Badge,
+  Button,
+  Empty,
+  Field,
+  FieldLabel,
+  Markdown,
+  op,
+  RelativeTime,
+  Row,
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  Stack,
+  Textarea,
+  useAction,
+  useLive,
+  useSite,
+  useViewer,
+} from "flamingo/react";
 import Bot from "flamingo/icons/bot";
 import { channelOf, columnOf, useLease } from "./tasks.js";
 
 /** All there is about a task, and what was said on the way, along the side of the board. */
 export function TaskDetails({ task, tasks, onClose }) {
   return (
-    <Sheet open={Boolean(task)} onClose={onClose} title={task?.data.title ?? "Task"}>
-      {task && <Details key={task.path} task={task} tasks={tasks} />}
+    <Sheet open={Boolean(task)} onOpenChange={onClose}>
+      {/* While it closes there is no task, and the sheet still shows the last one. */}
+      <SheetContent>
+        <SheetHeader>
+          <SheetTitle>{task?.data.title}</SheetTitle>
+        </SheetHeader>
+        {task && <Details key={task.path} task={task} tasks={tasks} />}
+      </SheetContent>
     </Sheet>
   );
 }
@@ -19,10 +45,10 @@ function Details({ task, tasks }) {
   return (
     <Stack gap="lg">
       <Row gap="xs">
-        <Badge variant="primary">{columnOf(task)}</Badge>
-        <Badge>#{channelOf(task)}</Badge>
+        <Badge>{columnOf(task)}</Badge>
+        <Badge variant="secondary">#{channelOf(task)}</Badge>
         {labels.map((label) => (
-          <Badge key={label}>{label}</Badge>
+          <Badge variant="secondary" key={label}>{label}</Badge>
         ))}
         {reviewApproved && <Badge variant="success">Approved</Badge>}
       </Row>
@@ -37,7 +63,7 @@ function Details({ task, tasks }) {
           <h2>Waits for</h2>
           {waitsFor.map((other) => (
             <p key={other.path}>
-              {other.data.title} <Badge>{columnOf(other)}</Badge>
+              {other.data.title} <Badge variant="secondary">{columnOf(other)}</Badge>
             </p>
           ))}
         </section>
@@ -74,7 +100,7 @@ function Replies({ task }) {
           <article key={id} className="reply">
             <Row gap="xs">
               <strong>{nameOf(data.author)}</strong>
-              {data.kind && data.kind !== "comment" && <Badge>{data.kind}</Badge>}
+              {data.kind && data.kind !== "comment" && <Badge variant="secondary">{data.kind}</Badge>}
               <span className="muted">
                 <RelativeTime at={createdAt} />
               </span>
@@ -89,11 +115,12 @@ function Replies({ task }) {
           }}
         >
           <Stack gap="sm">
-            <Field label="Reply">
+            <Field>
+              <FieldLabel>Reply</FieldLabel>
               <Textarea rows={2} placeholder="An answer, or something the agent should know" value={text} onChange={(event) => setText(event.target.value)} />
             </Field>
             <Row>
-              <Button disabled={!text.trim() || send.pending}>Send</Button>
+              <Button variant="outline" disabled={!text.trim() || send.pending}>Send</Button>
             </Row>
           </Stack>
         </form>

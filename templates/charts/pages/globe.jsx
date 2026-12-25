@@ -28,7 +28,7 @@ export default function Globe({ quakes, chosen, onChoose }) {
             <meshStandardMaterial color={mark} />
           </mesh>
           <Html position={[0, 0.09, 0]} center>
-            <Badge>
+            <Badge variant="secondary">
               {chosen.magnitude.toFixed(1)} · {chosen.place}
             </Badge>
           </Html>

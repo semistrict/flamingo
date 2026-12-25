@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Kbd, Select } from "flamingo/react";
+import { Kbd, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "flamingo/react";
 import { useBoard } from "./board.jsx";
 import { Avatar, IconButton, LineForm, LinkButton } from "./parts.jsx";
 
@@ -95,7 +95,18 @@ function ActAs() {
       <div className="as">
         <Avatar name={me.name} />
         <span className="muted">as</span>
-        <Select size="sm" aria-label="Act as" value={route.as} options={options} onChange={(profile) => (profile === "+" ? setAdding(true) : go({ as: profile }))} />
+        <Select value={route.as} onValueChange={(profile) => (profile === "+" ? setAdding(true) : go({ as: profile }))}>
+          <SelectTrigger size="sm" aria-label="Act as">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
     </>
   );

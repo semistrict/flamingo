@@ -3,7 +3,7 @@
 import { Badge } from "flamingo/react";
 import { number, usd } from "./format.js";
 
-const Count = ({ of, none = "neutral" }) => <Badge variant={of > 0 ? "destructive" : none}>{number(of ?? 0)}</Badge>;
+const Count = ({ of, none = "secondary" }) => <Badge variant={of > 0 ? "destructive" : none}>{number(of ?? 0)}</Badge>;
 const measured = (value, unit) => <code>{value ? `${number(value)} ${unit}` : "—"}</code>;
 
 export const SECTIONS = [
@@ -46,7 +46,7 @@ export const SECTIONS = [
         field: "changePct",
         header: "Delta",
         cell: ({ changePct = 0 }) => (
-          <Badge variant={changePct > 0 ? "warning" : changePct < 0 ? "success" : "neutral"}>
+          <Badge variant={changePct > 0 ? "warning" : changePct < 0 ? "success" : "secondary"}>
             {changePct > 0 && "+"}
             {changePct.toFixed(1)}%
           </Badge>
@@ -73,7 +73,7 @@ export const SECTIONS = [
       { field: "name", header: "Name" },
       { field: "instanceType", header: "Type", filter: true, cell: ({ instanceType }) => <code>{instanceType}</code> },
       { field: "az", header: "AZ", cell: ({ az }) => <code>{az}</code> },
-      { field: "state", header: "State", filter: true, cell: ({ state }) => <Badge variant={state === "running" ? "success" : "neutral"}>{state}</Badge> },
+      { field: "state", header: "State", filter: true, cell: ({ state }) => <Badge variant={state === "running" ? "success" : "secondary"}>{state}</Badge> },
       { field: "cpuAvgPct", header: "Avg CPU", cell: ({ cpuAvgPct = 0 }) => <code>{cpuAvgPct.toFixed(1)}%</code> },
     ],
   },
@@ -83,7 +83,7 @@ export const SECTIONS = [
     empty: "No S3 buckets cached",
     columns: [
       { field: "name", header: "Bucket", cell: ({ name }) => <code>{name}</code> },
-      { field: "region", header: "Region", filter: true, cell: ({ region }) => <Badge>{region}</Badge> },
+      { field: "region", header: "Region", filter: true, cell: ({ region }) => <Badge variant="secondary">{region}</Badge> },
       { field: "storageGb", header: "Storage", cell: ({ storageGb }) => measured(storageGb, "GB") },
       { field: "versioning", header: "Versioning", cell: ({ versioning }) => <Badge variant={versioning === "Enabled" ? "success" : "warning"}>{versioning}</Badge> },
       { field: "encryption", header: "Encryption", cell: ({ encryption }) => <code>{encryption}</code> },

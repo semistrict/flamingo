@@ -63,10 +63,10 @@ function ConfirmDialog({ title, description, confirmText = "Continue", cancelTex
               {description != null ? <AlertDialog.Description className="fl-dialog-description">{description}</AlertDialog.Description> : null}
             </div>
             <div className="fl-dialog-footer">
-              <Button ref={cancel} onClick={() => answer(false)}>
+              <Button ref={cancel} variant="outline" onClick={() => answer(false)}>
                 {cancelText}
               </Button>
-              <Button ref={go} variant={destructive ? "destructive" : "primary"} onClick={() => answer(true)}>
+              <Button ref={go} variant={destructive ? "destructive" : "default"} onClick={() => answer(true)}>
                 {confirmText}
               </Button>
             </div>

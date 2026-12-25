@@ -65,7 +65,7 @@ function Header({ repo, onNewIssue }) {
             <GitFork /> {repo.forks_count}
           </span>
           {repo.language && <span>{repo.language}</span>}
-          {repo.private && <Badge variant="primary">private</Badge>}
+          {repo.private && <Badge>private</Badge>}
           <span>
             pushed <RelativeTime at={repo.pushed_at} />
           </span>
@@ -73,7 +73,8 @@ function Header({ repo, onNewIssue }) {
       </div>
       <Row gap="sm">
         <PinButton repo={repo.full_name} />
-        <Button variant="primary" icon={<Plus />} onClick={onNewIssue}>
+        <Button onClick={onNewIssue}>
+          <Plus />
           New issue
         </Button>
       </Row>
@@ -90,9 +91,9 @@ function Commits({ commits }) {
             {commit.message.split("\n")[0]}
           </a>
           <Row gap="xs">
-            <Badge>{sha.slice(0, 7)}</Badge>
-            {commit.author?.name && <Badge>{commit.author.name}</Badge>}
-            <Badge>
+            <Badge variant="secondary">{sha.slice(0, 7)}</Badge>
+            {commit.author?.name && <Badge variant="secondary">{commit.author.name}</Badge>}
+            <Badge variant="secondary">
               <RelativeTime at={(commit.author ?? commit.committer).date} />
             </Badge>
           </Row>

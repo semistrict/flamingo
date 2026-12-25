@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Dialog, Input, Stack, useAction } from "flamingo/react";
+import { Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle, Input, useAction } from "flamingo/react";
 import { Editor } from "flamingo/editor";
 import { useGitHub } from "./github.js";
 
@@ -10,7 +10,8 @@ export function NewIssue({ repo, onCreated, onClose }) {
   const [body, setBody] = useState("");
 
   const create = useAction(
-    async () => {
+    async (event) => {
+      event.preventDefault();
       const issue = await gh(`/repos/${repo}/issues`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -24,28 +25,21 @@ export function NewIssue({ repo, onCreated, onClose }) {
   );
 
   return (
-    <Dialog
-      open
-      onClose={onClose}
-      onSubmit={create.run}
-      title={`New issue in ${repo}`}
-      style={{ width: 620 }}
-      footer={
-        <>
-          <span className="muted posted">Posted to GitHub as you</span>
-          <Button type="button" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" disabled={!title.trim() || create.pending}>
-            Create issue
-          </Button>
-        </>
-      }
-    >
-      <Stack gap="sm">
-        <Input aria-label="Issue title" placeholder="Issue title" value={title} onChange={(event) => setTitle(event.target.value)} />
-        <Editor aria-label="Description" placeholder="Describe it…" value={body} onChange={setBody} />
-      </Stack>
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent style={{ width: 620 }}>
+        <form onSubmit={create.run}>
+          <DialogHeader>
+            <DialogTitle>New issue in {repo}</DialogTitle>
+          </DialogHeader>
+          <Input aria-label="Issue title" placeholder="Issue title" value={title} onChange={(event) => setTitle(event.target.value)} />
+          <Editor aria-label="Description" placeholder="Describe it…" value={body} onChange={setBody} />
+          <DialogFooter>
+            <span className="muted posted">Posted to GitHub as you</span>
+            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+            <Button disabled={!title.trim() || create.pending}>Create issue</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
     </Dialog>
   );
 }

@@ -1,15 +1,10 @@
-import { Badge, Button, Kbd, Select, Tabs } from "flamingo/react";
+import { Badge, Button, Kbd, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsList, TabsTrigger } from "flamingo/react";
 import Kanban from "flamingo/icons/square-kanban";
 import List from "flamingo/icons/list";
 import Plus from "flamingo/icons/plus";
 import Search from "flamingo/icons/search";
 import { PRIORITIES, SORTS, VIEWS } from "./issues.js";
 import { useWorkspace } from "./workspace.jsx";
-
-const DISPLAYS = [
-  { value: "list", label: <><List /> List</> },
-  { value: "board", label: <><Kanban /> Board</> },
-];
 
 export function Toolbar({ scope, count, filters, onFilters, display, onDisplay, onCreate, searchRef }) {
   const { projects, cycles, labels } = useWorkspace();
@@ -23,31 +18,64 @@ export function Toolbar({ scope, count, filters, onFilters, display, onDisplay, 
   return (
     <header className="toolbar">
       <h1 className="toolbar-title">
-        {title} <Badge>{count}</Badge>
+        {title} <Badge variant="secondary">{count}</Badge>
       </h1>
       <label className="search">
         <Search />
         <input ref={searchRef} aria-label="Search issues" placeholder="Search issues…" value={filters.search} onChange={(event) => set("search")(event.target.value)} />
         <Kbd>/</Kbd>
       </label>
-      <Select
-        size="sm"
-        aria-label="Filter by priority"
-        value={filters.priority}
-        onChange={set("priority")}
-        options={[{ value: null, label: "All priorities" }, ...PRIORITIES.map(({ id, label }) => ({ value: id, label }))]}
-      />
-      <Select
-        size="sm"
-        aria-label="Filter by label"
-        value={filters.label}
-        onChange={set("label")}
-        options={[{ value: null, label: "All labels" }, ...labels.records.map(({ id, data }) => ({ value: id, label: data.name }))]}
-      />
-      <Select size="sm" aria-label="Sort issues" value={filters.sort} onChange={set("sort")} options={SORTS} />
+      <Select value={filters.priority} onValueChange={set("priority")}>
+        <SelectTrigger size="sm" aria-label="Filter by priority">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={null}>All priorities</SelectItem>
+          {PRIORITIES.map(({ id, label }) => (
+            <SelectItem key={id} value={id}>
+              {label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select value={filters.label} onValueChange={set("label")}>
+        <SelectTrigger size="sm" aria-label="Filter by label">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={null}>All labels</SelectItem>
+          {labels.records.map(({ id, data }) => (
+            <SelectItem key={id} value={id}>
+              {data.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select value={filters.sort} onValueChange={set("sort")}>
+        <SelectTrigger size="sm" aria-label="Sort issues">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {SORTS.map(({ value, label }) => (
+            <SelectItem key={value} value={value}>
+              {label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
       <div className="toolbar-right">
-        <Tabs aria-label="Display mode" tabs={DISPLAYS} value={display} onChange={onDisplay} />
-        <Button size="sm" variant="primary" icon={<Plus />} onClick={onCreate}>
+        <Tabs value={display} onValueChange={onDisplay}>
+          <TabsList aria-label="Display mode">
+            <TabsTrigger value="list">
+              <List /> List
+            </TabsTrigger>
+            <TabsTrigger value="board">
+              <Kanban /> Board
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <Button size="sm" onClick={onCreate}>
+          <Plus />
           New Issue
         </Button>
       </div>

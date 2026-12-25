@@ -80,16 +80,43 @@
   line-height: 1.45;
 }
 
-.fl-dialog-form {
+/* What a page puts in a dialog: it scrolls between the header and the footer, which stay. */
+.fl-dialog-content {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  min-height: 0;
-}
-
-.fl-dialog-body {
+  gap: 16px;
   min-height: 0;
   padding: 16px 18px;
   overflow-y: auto;
+  isolation: isolate;
+}
+
+/* A form around all of it, for Enter to send. */
+.fl-dialog-content > form {
+  display: contents;
+}
+
+.fl-dialog-content :is(.fl-dialog-header, .fl-dialog-footer) {
+  position: sticky;
+  z-index: 1;
+  flex: none;
+  background: var(--card);
+}
+
+.fl-dialog-content .fl-dialog-header {
+  top: 0;
+  margin: -16px -18px 0;
+}
+
+.fl-dialog-content .fl-dialog-footer {
+  bottom: 0;
+  margin: auto -18px -16px;
+}
+
+/* A question with its answers and nothing between them needs no lines. */
+.fl-dialog-content .fl-dialog-header:has(+ .fl-dialog-footer) {
+  border-bottom: 0;
 }
 
 .fl-dialog-footer {

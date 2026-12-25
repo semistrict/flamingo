@@ -72,14 +72,14 @@ function Actions({ task: { id, data } }) {
     Assign: isManager && !isFinished && ((text) => task().assign(text.replace(/^@/, "") || null)),
     "Cancel task": isManager && !isFinished && (() => task().cancel()),
   };
-  const variant = { Claim: "primary", Unblock: "primary", Release: "ghost", "Cancel task": "ghost" };
+  const variant = { Claim: "default", Unblock: "default", Release: "ghost", "Cancel task": "ghost" };
   return (
     <>
       <div className="row">
         {Object.entries(ACTIONS).map(
           ([name, run]) =>
             run && (
-              <Button key={name} size="sm" variant={variant[name]} onClick={() => (name in QUESTIONS ? setAsking(name) : act(run))}>
+              <Button key={name} size="sm" variant={variant[name] ?? "outline"} onClick={() => (name in QUESTIONS ? setAsking(name) : act(run))}>
                 {name}
               </Button>
             ),

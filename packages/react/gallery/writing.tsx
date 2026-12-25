@@ -1,6 +1,6 @@
 /** `flamingo/editor`. */
 import { useState } from "react";
-import { Card, Field, Stack } from "../src/index.ts";
+import { Card, CardContent, CardHeader, CardTitle, Field, FieldDescription, FieldLabel, Stack } from "../src/index.ts";
 import { Editor } from "../src/editor/index.ts";
 
 const TEXT = `## Painting the fence
@@ -29,13 +29,22 @@ export function Writing() {
   const [text, setText] = useState(TEXT);
   const [note, setNote] = useState("");
   return (
-    <Card title="Writing">
-      <Stack>
-        <Field label="Description"><Editor value={text} onChange={setText} /></Field>
-        <Field label="Note" hint="Everyone here sees it"><Editor value={note} onChange={setNote} placeholder="What happened?" /></Field>
-        <output data-testid="note" hidden>{note}</output>
-        <Field label="With HTML"><Editor value="Press <kbd>K</kbd>" onChange={() => {}} /></Field>
-      </Stack>
+    <Card>
+      <CardHeader>
+        <CardTitle>Writing</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Stack>
+          <Field><FieldLabel>Description</FieldLabel><Editor value={text} onChange={setText} /></Field>
+          <Field>
+            <FieldLabel>Note</FieldLabel>
+            <Editor value={note} onChange={setNote} placeholder="What happened?" />
+            <FieldDescription>Everyone here sees it</FieldDescription>
+          </Field>
+          <output data-testid="note" hidden>{note}</output>
+          <Field><FieldLabel>With HTML</FieldLabel><Editor value="Press <kbd>K</kbd>" onChange={() => {}} /></Field>
+        </Stack>
+      </CardContent>
     </Card>
   );
 }

@@ -1,5 +1,5 @@
 import { Input } from "../components/input.tsx";
-import { Select } from "../components/select.tsx";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/select.tsx";
 
 export function Search({ value, onChange, placeholder }: { value: string; onChange(value: string): void; placeholder: string }) {
   return (
@@ -18,6 +18,19 @@ export interface ValueFilterProps {
 export function ValueFilter({ name, choices, value, onChange }: ValueFilterProps) {
   // The last row with the chosen value may be gone.
   const all = value !== undefined && !choices.includes(value) ? [...choices, value] : choices;
-  const options = [{ value: null, label: `${name}: all` }, ...all.map((choice) => ({ value: choice, label: choice }))];
-  return <Select<string | null> aria-label={name} className="fl-data-table-filter" value={value ?? null} options={options} onChange={onChange} />;
+  return (
+    <Select<string | null> value={value} onValueChange={onChange}>
+      <SelectTrigger aria-label={name} className="fl-data-table-filter">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={null}>{`${name}: all`}</SelectItem>
+        {all.map((choice) => (
+          <SelectItem key={choice} value={choice}>
+            {choice}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }

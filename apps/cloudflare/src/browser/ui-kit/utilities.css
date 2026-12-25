@@ -16,3 +16,16 @@
     transform: none;
   }
 }
+
+/* For screen readers only. Many write it this way out of habit, and then the words must not show. */
+:is(.fl-sr-only, .sr-only) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+  white-space: nowrap;
+}

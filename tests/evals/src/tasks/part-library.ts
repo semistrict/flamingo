@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { EvalTask } from "../task.ts";
 
 const APP = `import { useState } from "react";
-import { Asset, Button, Card, Field, Input, Page, Stack, useAction, useLive, useSite } from "flamingo/react";
+import { Asset, Button, Card, CardContent, CardHeader, CardTitle, Field, FieldLabel, Input, Page, Stack, useAction, useLive, useSite } from "flamingo/react";
 import { Model, Scene } from "flamingo/3d";
 
 export default function App() {
@@ -22,11 +22,16 @@ export default function App() {
       <title>Part library</title>
       <Stack>
         <h1>Part library</h1>
-        <Field label="Name"><Input value={name} onChange={(event) => setName(event.target.value)} /></Field>
-        <Field label="File"><Input type="file" accept=".glb" onChange={(event) => setFile(event.target.files[0])} /></Field>
-        <Button variant="primary" disabled={!name || !file || add.pending} onClick={() => add.run()}>Add part</Button>
-        {parts.map(({ id, data }) => <Button key={id} onClick={() => setChosen(id)}>{data.name}</Button>)}
-        {part && <Card title="Model"><Scene aria-label={part.data.name}><Model src={part.data.model} /></Scene></Card>}
+        <Field><FieldLabel>Name</FieldLabel><Input value={name} onChange={(event) => setName(event.target.value)} /></Field>
+        <Field><FieldLabel>File</FieldLabel><Input type="file" accept=".glb" onChange={(event) => setFile(event.target.files[0])} /></Field>
+        <Button disabled={!name || !file || add.pending} onClick={() => add.run()}>Add part</Button>
+        {parts.map(({ id, data }) => <Button key={id} variant="outline" onClick={() => setChosen(id)}>{data.name}</Button>)}
+        {part && (
+          <Card>
+            <CardHeader><CardTitle>Model</CardTitle></CardHeader>
+            <CardContent><Scene aria-label={part.data.name}><Model src={part.data.model} /></Scene></CardContent>
+          </Card>
+        )}
       </Stack>
     </Page>
   );

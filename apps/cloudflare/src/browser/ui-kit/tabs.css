@@ -68,3 +68,46 @@
   outline-offset: 4px;
   border-radius: 2px;
 }
+
+.fl-tab-list-line {
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.fl-tab-list-line > .fl-tab {
+  height: 32px;
+  padding: 0 2px;
+  border-radius: 0;
+}
+
+.fl-tab-list-line > .fl-tab[data-active] {
+  background: transparent;
+  color: var(--foreground);
+  box-shadow: inset 0 -2px var(--primary);
+}
+
+.fl-tabs-vertical {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.fl-tabs-vertical > .fl-tab-list {
+  flex: none;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.fl-tabs-vertical .fl-tab {
+  justify-content: flex-start;
+}
+
+.fl-tabs-vertical > .fl-tab-panel {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+}

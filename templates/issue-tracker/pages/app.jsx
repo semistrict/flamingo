@@ -82,7 +82,7 @@ function Tracker() {
             {issues.error ? (
               <Empty className="notice">
                 <p>{issues.error.message}</p>
-                <Button size="sm" onClick={issues.resync}>Retry</Button>
+                <Button variant="outline" size="sm" onClick={issues.resync}>Retry</Button>
               </Empty>
             ) : (
               <Issues issues={shown} selectedKey={selectedKey} onOpen={open} onCreate={setCreating} searching={filters.search !== ""} />

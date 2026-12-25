@@ -1,4 +1,4 @@
-import { Select } from "flamingo/react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "flamingo/react";
 import { Mark } from "./issue-marks.jsx";
 import { PRIORITIES, STATUSES } from "./issues.js";
 import { useWorkspace } from "./workspace.jsx";
@@ -18,5 +18,16 @@ export function IssueSelect({ field, value, onChange }) {
     cycleId: { label: "Cycle", options: [{ value: "", label: "No cycle" }, ...cycles.records.map(named)] },
     estimate: { label: "Estimate", options: [{ value: null, label: "None" }, ...POINTS.map((points) => ({ value: points, label: `${points} pts` }))] },
   }[field];
-  return <Select size="sm" aria-label={label} value={value} onChange={onChange} options={options} />;
+  return <Select value={value} onValueChange={onChange}>
+    <SelectTrigger size="sm" aria-label={label}>
+      <SelectValue />
+    </SelectTrigger>
+    <SelectContent>
+      {options.map(({ value, label }) => (
+        <SelectItem key={value} value={value}>
+          {label}
+        </SelectItem>
+      ))}
+    </SelectContent>
+  </Select>;
 }

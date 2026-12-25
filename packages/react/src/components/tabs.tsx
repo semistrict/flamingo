@@ -1,52 +1,46 @@
 import { Tabs as Base } from "@base-ui/react/tabs";
-import type { ReactNode } from "react";
-import { authorError } from "../author-error.ts";
+import type { ComponentProps } from "react";
 import { classNames } from "../class-names.ts";
+import { reportMisnamed } from "./misnamed.ts";
 
-export interface Tab<V extends string> {
-  value: V;
-  label: ReactNode;
-  /** Shown below the tabs while this one is chosen. Leave it out to show something of your own by `value`. */
-  content?: ReactNode;
-  disabled?: boolean;
-}
-
-export interface TabsProps<V extends string> {
-  tabs: readonly Tab<V>[];
-  /** The chosen one. Without `value`, the tabs keep it themselves and start with the first. */
+export interface TabsProps<V extends string> extends Omit<ComponentProps<"div">, "defaultValue" | "onChange"> {
+  /** The chosen one. Without it the tabs keep it themselves, and start with `defaultValue`. */
   value?: V;
+  defaultValue?: V;
   /** Called with the tab's value, not an event. */
-  onChange?(value: NoInfer<V>): void;
-  /** What they choose between, read aloud. */
-  "aria-label"?: string;
-  className?: string;
+  onValueChange?(value: NoInfer<V>): void;
+  orientation?: "horizontal" | "vertical";
 }
 
-export function Tabs<V extends string>({ tabs, value, onChange, className, ...props }: TabsProps<V>) {
-  if (!Array.isArray(tabs)) {
-    throw authorError('<Tabs> needs tabs, a list such as [{ value: "open", label: "Open", content: <OpenTasks /> }].');
-  }
-  return (
-    <Base.Root
-      value={value}
-      defaultValue={value === undefined ? tabs[0]?.value : undefined}
-      onValueChange={(next) => onChange?.(next as V)}
-      className={classNames("fl-tabs", className)}
-    >
-      <Base.List className="fl-tab-list" activateOnFocus aria-label={props["aria-label"]}>
-        {tabs.map((tab) => (
-          <Base.Tab key={tab.value} value={tab.value} disabled={tab.disabled} className="fl-tab">
-            {tab.label}
-          </Base.Tab>
-        ))}
-      </Base.List>
-      {tabs.map((tab) =>
-        tab.content === undefined ? null : (
-          <Base.Panel key={tab.value} value={tab.value} className="fl-tab-panel">
-            {tab.content}
-          </Base.Panel>
-        ),
-      )}
-    </Base.Root>
-  );
+/** A `TabsList` with a `TabsTrigger` for each, and a `TabsContent` for each that shows something here. */
+export function Tabs<V extends string = string>({ onValueChange, orientation = "horizontal", className, ...props }: TabsProps<V>) {
+  reportMisnamed("Tabs", props, { onChange: "onValueChange={(value) => …}", tabs: "<TabsList><TabsTrigger value>…</TabsTrigger></TabsList><TabsContent value>…</TabsContent>" });
+  return <Base.Root {...props} orientation={orientation} onValueChange={(value) => onValueChange?.(value as V)} className={classNames("fl-tabs", orientation === "vertical" && "fl-tabs-vertical", className)} />;
+}
+
+export interface TabsListProps extends ComponentProps<"div"> {
+  /** `line` has a line under the chosen tab, in place of a box around them all. */
+  variant?: "default" | "line";
+}
+
+/** The tabs to choose from. Say what they choose between in `aria-label`. */
+export function TabsList({ variant = "default", className, ...props }: TabsListProps) {
+  return <Base.List activateOnFocus {...props} className={classNames("fl-tab-list", variant === "line" && "fl-tab-list-line", className)} />;
+}
+
+export interface TabsTriggerProps extends Omit<ComponentProps<"button">, "value"> {
+  value: string;
+}
+
+export function TabsTrigger({ className, ...props }: TabsTriggerProps) {
+  return <Base.Tab {...props} className={classNames("fl-tab", className)} />;
+}
+
+export interface TabsContentProps extends ComponentProps<"div"> {
+  value: string;
+}
+
+/** Shown while its tab is chosen. */
+export function TabsContent({ className, ...props }: TabsContentProps) {
+  return <Base.Panel {...props} className={classNames("fl-tab-panel", className)} />;
 }

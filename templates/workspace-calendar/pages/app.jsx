@@ -44,7 +44,8 @@ export default function App() {
           </header>
           {connected && (
             <Row gap="sm">
-              <Button size="sm" icon={<RefreshCw />} disabled={loading} onClick={reload}>
+              <Button variant="outline" size="sm" disabled={loading} onClick={reload}>
+                <RefreshCw />
                 Refresh
               </Button>
               <Button variant="ghost" size="sm" disabled={disconnect.pending} onClick={() => disconnect.run()}>

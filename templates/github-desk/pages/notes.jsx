@@ -29,10 +29,10 @@ export function NoteEditor({ item, itemKey, note, onClose }) {
       <Stack gap="xs">
         <Textarea autoFocus aria-label="Note" placeholder="Private note (stored in this Flamingo database)…" value={text} onChange={(event) => setText(event.target.value)} />
         <Row gap="sm">
-          <Button variant="primary" disabled={save.pending}>
+          <Button disabled={save.pending}>
             Save
           </Button>
-          <Button type="button" onClick={onClose}>
+          <Button variant="outline" type="button" onClick={onClose}>
             Cancel
           </Button>
         </Row>

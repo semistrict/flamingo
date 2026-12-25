@@ -1,0 +1,67 @@
+/*
+ * Classes of @semistrict/flamingo-react 0.8 that later versions do without. An app with a build of its own
+ * has its version from npm, and its looks from here.
+ */
+.fl-dialog-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.fl-dialog-body {
+  min-height: 0;
+  padding: 16px 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.fl-sheet > .fl-dialog-form {
+  height: 100%;
+}
+
+.fl-sheet .fl-dialog-body {
+  flex: 1;
+}
+
+.fl-command-dialog > .fl-dialog-body {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+
+.fl-card-heading {
+  min-width: 0;
+}
+
+.fl-card-actions {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+.fl-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.fl-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fl-toggle[data-disabled] {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse) {
+  .fl-toggle {
+    min-height: 36px;
+    font-size: 15px;
+  }
+}

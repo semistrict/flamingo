@@ -47,18 +47,9 @@
   scroll-padding-block: 4px;
 }
 
-.fl-command-item {
-  justify-content: flex-start;
-  gap: 9px;
-}
-
 .fl-command-item[data-selected="true"] {
   background: var(--accent);
   color: var(--accent-foreground);
-}
-
-.fl-command-item > .fl-menu-shortcut {
-  margin-left: auto;
 }
 
 .fl-command-group [cmdk-group-heading] {
@@ -85,9 +76,8 @@
   background: var(--popover);
 }
 
-.fl-command-dialog > .fl-dialog-body {
-  display: flex;
-  flex-direction: column;
+.fl-command-dialog > .fl-dialog-content {
+  gap: 0;
   padding: 0;
 }
 

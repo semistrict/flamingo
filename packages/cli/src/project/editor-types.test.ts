@@ -52,7 +52,7 @@ export default function App() {
   const tracker = useEnv<{ TRACKER: Tracker }>().TRACKER;
   const title: string | undefined = records[0]?.data.title;
   return (
-    <Button variant="primary" onClick={() => setOpen(!open)}>
+    <Button variant="outline" onClick={() => setOpen(!open)}>
       <img src={logo} alt={title} />
       {createPortal(tracker.count(), document.body)}
     </Button>

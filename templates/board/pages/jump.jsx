@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Dialog, Input } from "flamingo/react";
+import { Dialog, DialogContent, Input } from "flamingo/react";
 import { useBoard } from "./board.jsx";
 
 /** ⌘K: go to a view or a channel, or look for words everywhere. */
@@ -28,28 +28,30 @@ export function Jump() {
     event.preventDefault();
   };
   return (
-    <Dialog open onClose={() => setPanel(null)} aria-label="Jump to" className="jump" style={{ width: 480 }}>
-      <Input
-        role="combobox"
-        aria-expanded
-        aria-controls="places"
-        aria-activedescendant={`place-${at}`}
-        aria-label="Jump to"
-        placeholder="jump to a channel, or find…"
-        value={text}
-        onChange={(event) => {
-          setText(event.target.value);
-          setAt(0);
-        }}
-        onKeyDown={onKeyDown}
-      />
-      <ul id="places" role="listbox" aria-label="Places">
-        {shown.map((place, i) => (
-          <li key={place.label} id={`place-${i}`} role="option" aria-selected={i === at} onMouseMove={() => setAt(i)} onClick={() => choose(place)}>
-            {place.label}
-          </li>
-        ))}
-      </ul>
+    <Dialog open onOpenChange={() => setPanel(null)}>
+      <DialogContent aria-label="Jump to" showCloseButton={false} className="jump" style={{ width: 480 }}>
+        <Input
+          role="combobox"
+          aria-expanded
+          aria-controls="places"
+          aria-activedescendant={`place-${at}`}
+          aria-label="Jump to"
+          placeholder="jump to a channel, or find…"
+          value={text}
+          onChange={(event) => {
+            setText(event.target.value);
+            setAt(0);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        <ul id="places" role="listbox" aria-label="Places">
+          {shown.map((place, i) => (
+            <li key={place.label} id={`place-${i}`} role="option" aria-selected={i === at} onMouseMove={() => setAt(i)} onClick={() => choose(place)}>
+              {place.label}
+            </li>
+          ))}
+        </ul>
+      </DialogContent>
     </Dialog>
   );
 }

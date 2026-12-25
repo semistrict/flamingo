@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Card, Empty, Row, Stack, Stat, Tabs, useLive } from "flamingo/react";
+import { Button, Card, CardAction, CardContent, CardHeader, CardTitle, Empty, Row, Stack, Stat, Tabs, TabsList, TabsTrigger, useLive } from "flamingo/react";
 import { Chart, Sparkline } from "flamingo/charts";
 import { DataTable } from "flamingo/table";
 import Upload from "flamingo/icons/upload";
@@ -8,11 +8,6 @@ import { SalesImport } from "./sales-import.jsx";
 const USD = { style: "currency", currency: "USD", maximumFractionDigits: 0 };
 const dollars = new Intl.NumberFormat("en-US", USD);
 const CHANNELS = { online: "Online", retail: "Retail" };
-const LOOKS = [
-  { value: "bar", label: "Bars" },
-  { value: "area", label: "Area" },
-  { value: "line", label: "Lines" },
-];
 
 const COLUMNS = [
   { accessorKey: "month", header: "Month" },
@@ -34,7 +29,8 @@ export function Sales() {
       <title>Sales · Charts</title>
       <Row between>
         <h1>Monthly sales</h1>
-        <Button icon={<Upload />} onClick={() => setImporting(true)}>
+        <Button variant="outline" onClick={() => setImporting(true)}>
+          <Upload />
           Import CSV
         </Button>
       </Row>
@@ -46,11 +42,30 @@ export function Sales() {
         <>
           <Totals months={months ?? []} />
           <div className="charts">
-            <Card title="By month" actions={<Tabs aria-label="Kind of chart" tabs={LOOKS} value={look} onChange={setLook} />}>
-              <Chart type={look} data={months} x="month" y={["online", "retail"]} labels={CHANNELS} stacked={look !== "line"} format={USD} aria-label="Sales by month" />
+            <Card>
+              <CardHeader>
+                <CardTitle>By month</CardTitle>
+                <CardAction>
+                  <Tabs value={look} onValueChange={setLook}>
+                    <TabsList aria-label="Kind of chart">
+                      <TabsTrigger value="bar">Bars</TabsTrigger>
+                      <TabsTrigger value="area">Area</TabsTrigger>
+                      <TabsTrigger value="line">Lines</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </CardAction>
+              </CardHeader>
+              <CardContent>
+                <Chart type={look} data={months} x="month" y={["online", "retail"]} labels={CHANNELS} stacked={look !== "line"} format={USD} aria-label="Sales by month" />
+              </CardContent>
             </Card>
-            <Card title="By channel">
-              <Chart type="donut" data={months && shares(months)} x="channel" y="total" format={USD} aria-label="Sales by channel" />
+            <Card>
+              <CardHeader>
+                <CardTitle>By channel</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Chart type="donut" data={months && shares(months)} x="channel" y="total" format={USD} aria-label="Sales by channel" />
+              </CardContent>
             </Card>
           </div>
           <DataTable aria-label="Months" data={months} columns={COLUMNS} defaultSort={{ id: "month", desc: true }} pageSize={12} exportAs="sales.csv" />

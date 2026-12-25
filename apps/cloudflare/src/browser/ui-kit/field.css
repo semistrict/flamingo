@@ -122,3 +122,111 @@
   font-size: 12px;
   color: var(--destructive);
 }
+
+.fl-label:has(.fl-checkbox, .fl-switch) {
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fl-label:has([data-disabled]:is(.fl-checkbox, .fl-switch)) {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+p.fl-field-hint {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.fl-field-error ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.fl-field-horizontal {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.fl-field-horizontal:has(> .fl-field-content > .fl-field-hint) {
+  align-items: flex-start;
+}
+
+.fl-field-horizontal > :is(.fl-field-label, .fl-field-content) {
+  flex: 1;
+  min-width: 0;
+}
+
+/* What is ticked or switched is not squeezed, and a field takes what the label leaves. */
+.fl-field-horizontal > :is(.fl-input, .fl-textarea, .fl-select-trigger) {
+  flex: 2;
+}
+
+.fl-field-content {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fl-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  container-type: inline-size;
+}
+
+@container (min-width: 480px) {
+  .fl-field-responsive {
+    flex-direction: row;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .fl-field-responsive > * {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.fl-field-set {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.fl-field-legend {
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fl-field-legend.fl-label {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+/* `gap` does not reach a legend, which browsers place by themselves. */
+.fl-field-legend + * {
+  margin-top: 8px;
+}
+
+.fl-field-separator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.fl-field-separator > .fl-separator {
+  flex: 1;
+}

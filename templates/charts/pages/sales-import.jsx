@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Badge, Button, Field, Input, Sheet, Stack, useAction, useSite } from "flamingo/react";
+import { Badge, Button, Field, FieldDescription, FieldError, FieldLabel, Input, Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle, useAction, useSite } from "flamingo/react";
 import { parseCsv } from "flamingo/csv";
 import { DataTable } from "flamingo/table";
 
@@ -39,22 +39,24 @@ export function SalesImport({ open, onClose, known }) {
   );
 
   return (
-    <Sheet
-      open={open}
-      onClose={close}
-      title="Import sales"
-      footer={
-        <Button variant="primary" disabled={!rows.length || Boolean(problem) || save.pending} onClick={() => save.run()}>
-          {rows.length ? `Import ${rows.length} months` : "Import"}
-        </Button>
-      }
-    >
-      <Stack>
-        <Field label="CSV file" hint="With the columns month (2026-03), online and retail" error={problem}>
+    <Sheet open={open} onOpenChange={close}>
+      <SheetContent>
+        <SheetHeader>
+          <SheetTitle>Import sales</SheetTitle>
+        </SheetHeader>
+        <Field>
+          <FieldLabel>CSV file</FieldLabel>
           <Input type="file" accept=".csv" onChange={async (event) => setRows(parseCsv(await event.target.files[0].text()))} />
+          <FieldDescription>With the columns month (2026-03), online and retail</FieldDescription>
+          <FieldError>{problem}</FieldError>
         </Field>
         {rows.length > 0 && <DataTable aria-label="Rows of the file" data={rows} columns={COLUMNS} pageSize={24} />}
-      </Stack>
+        <SheetFooter>
+          <Button disabled={!rows.length || Boolean(problem) || save.pending} onClick={() => save.run()}>
+            {rows.length ? `Import ${rows.length} months` : "Import"}
+          </Button>
+        </SheetFooter>
+      </SheetContent>
     </Sheet>
   );
 }

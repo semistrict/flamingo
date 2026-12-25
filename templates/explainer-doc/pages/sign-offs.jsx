@@ -20,7 +20,7 @@ export function SignOffs() {
           <span className="muted">
             {loading ? "Loading sign-offs…" : `${records.length} ${records.length === 1 ? "reviewer" : "reviewers"} signed off`}
           </span>
-          <Button size="sm" variant={signed ? undefined : "primary"} disabled={!uid || loading || toggle.pending} onClick={() => toggle.run()}>
+          <Button size="sm" variant={signed ? "outline" : "default"} disabled={!uid || loading || toggle.pending} onClick={() => toggle.run()}>
             {!uid ? "Sign in to approve" : signed ? "Withdraw sign-off" : `Sign off as ${name ?? uid}`}
           </Button>
         </Row>

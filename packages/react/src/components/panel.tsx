@@ -1,99 +1,133 @@
 import { Drawer } from "@base-ui/react/drawer";
-import { useRef, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import { reportToAuthor } from "../author-error.ts";
+import { createContext, use, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { authorError, reportToAuthor } from "../author-error.ts";
 import { classNames } from "../class-names.ts";
 import { PHONE, TOUCH, useMedia } from "../hooks/use-media.ts";
+import { asElement, type AsElement } from "./as-element.ts";
 import { Icon } from "./icon.tsx";
 
-/** What `<Dialog>` and `<Sheet>` have in common. */
+/** What `<Dialog>` and `<Sheet>` have in common: something above the page, which the focus stays in. */
 export interface PanelProps {
-  open: boolean;
-  /** Escape, the close button, a click outside, or a swipe on a phone: set `open` to false. */
-  onClose(): void;
-  title?: ReactNode;
-  description?: ReactNode;
-  /** The buttons, at the bottom right. */
-  footer?: ReactNode;
-  /**
-   * Makes the content and the footer a form, for Enter and a submit button to work:
-   * `onSubmit={() => save.run()}`. The page is not left, so there is no need for `preventDefault()`.
-   */
-  onSubmit?(event: FormEvent<HTMLFormElement>): void;
-  "aria-label"?: string;
-  className?: string;
-  style?: CSSProperties;
+  open?: boolean;
+  defaultOpen?: boolean;
+  /** Called with false for Escape, the close button, a click outside, or a swipe on a phone. */
+  onOpenChange?(open: boolean): void;
   children?: ReactNode;
 }
 
-interface Look {
-  component: string;
-  /** Classes of the panel, and of what it is placed in. */
-  panel: string;
-  viewport: string;
-  /** Where it goes when it is swiped away, unless on a phone, where that is down. */
-  away: "down" | "left" | "right";
+export type Side = "top" | "right" | "bottom" | "left";
+
+interface PanelState {
+  open: boolean;
+  /** Where the content goes when it is swiped away. */
+  setAway(side: Side): void;
 }
 
-/** Something above the page, which the focus stays in. On a phone it comes up from the bottom, and can be swiped down again. */
-export function Panel({ look, open, onClose, onSubmit, className, style, ...content }: PanelProps & { look: Look }) {
+const PanelContext = createContext<PanelState | null>(null);
+
+const DIRECTIONS = { top: "up", right: "right", bottom: "down", left: "left" } as const;
+
+/** On a phone it comes up from the bottom, and can be swiped down again. */
+export function Panel({ open: given, defaultOpen = false, onOpenChange, children }: PanelProps) {
+  const [own, setOwn] = useState(defaultOpen);
+  const [away, setAway] = useState<Side>("bottom");
   const phone = useMedia(PHONE);
-  const label = content["aria-label"];
-  if (open && content.title == null && !label) reportToAuthor(`A <${look.component}> needs a title, or an aria-label where none is to show.`);
+  const open = given ?? own;
+  const state = useMemo(() => ({ open, setAway }), [open]);
+  const change = (next: boolean) => {
+    setOwn(next);
+    onOpenChange?.(next);
+  };
+  return (
+    <PanelContext value={state}>
+      <Drawer.Root open={open} onOpenChange={change} swipeDirection={phone ? "down" : DIRECTIONS[away]}>
+        {children}
+      </Drawer.Root>
+    </PanelContext>
+  );
+}
+
+export interface PanelButtonProps extends Omit<ComponentProps<"button">, "children">, AsElement {}
+
+export function PanelTrigger({ component, ...props }: PanelButtonProps & { component: string }) {
+  return <Drawer.Trigger {...asElement(component, props)} />;
+}
+
+export function PanelClose({ component, ...props }: PanelButtonProps & { component: string }) {
+  return <Drawer.Close {...asElement(component, props)} />;
+}
+
+export interface PanelContentProps extends ComponentProps<"div"> {
+  /** The × in its corner. Without it, have a `Close` in the content. */
+  showCloseButton?: boolean;
+}
+
+interface Look {
+  /** `Dialog` or `Sheet`, whose content it is. */
+  component: string;
+  /** Classes of the content, and of what it is placed in. */
+  panel: string;
+  viewport: string;
+  away: Side;
+}
+
+export function PanelContent({ look, showCloseButton = true, className, children, onSubmit, ...props }: PanelContentProps & { look: Look }) {
+  const panel = use(PanelContext);
+  if (!panel) throw authorError(`<${look.component}Content> belongs in a <${look.component}>.`);
+  const { open, setAway } = panel;
+  useLayoutEffect(() => setAway(look.away), [setAway, look.away]);
 
   // Its first field, or with a finger itself: the keyboard would cover half of what just opened.
   const popup = useRef<HTMLDivElement>(null);
   const firstFocus = useMedia(TOUCH) ? popup : true;
 
   // It shows what it did while it closes: the page often has nothing more to put in it.
-  const shown = useRef(content);
-  if (open) shown.current = content;
-  const parts = <Parts {...shown.current} />;
+  const shown = useRef(children);
+  if (open) shown.current = children;
   return (
-    <Drawer.Root open={open} onOpenChange={(next) => next || onClose()} swipeDirection={phone ? "down" : look.away}>
-      <Drawer.VirtualKeyboardProvider>
-        <Drawer.Portal>
-          <Drawer.Backdrop className="fl-backdrop" />
-          <Drawer.Viewport className={look.viewport}>
-            <Drawer.Popup ref={popup} initialFocus={firstFocus} aria-label={label} className={classNames(look.panel, className)} style={style}>
-              {onSubmit ? (
-                <form className="fl-dialog-form" onSubmit={(event) => submit(event, onSubmit)}>
-                  {parts}
-                </form>
-              ) : (
-                parts
-              )}
-              {/* Last, so that the focus starts at the first control of the content. */}
+    <Drawer.VirtualKeyboardProvider>
+      <Drawer.Portal>
+        <Drawer.Backdrop className="fl-backdrop" />
+        <Drawer.Viewport className={look.viewport}>
+          <Drawer.Popup
+            {...props}
+            ref={popup}
+            initialFocus={firstFocus}
+            onSubmit={(event) => {
+              onSubmit?.(event);
+              // React passes events on to the components around the panel, and a form there is not the one sent.
+              event.stopPropagation();
+            }}
+            className={classNames(look.panel, className)}
+          >
+            <div className="fl-dialog-handle" aria-hidden="true" />
+            {/* A mouse selects the text in it, where a finger moves the panel. */}
+            <Drawer.Content className="fl-dialog-content">{shown.current}</Drawer.Content>
+            {/* Last, so that the focus starts at the first control of the content. */}
+            {showCloseButton ? (
               <Drawer.Close className="fl-dialog-close" aria-label="Close">
                 <Icon name="close" />
               </Drawer.Close>
-            </Drawer.Popup>
-          </Drawer.Viewport>
-        </Drawer.Portal>
-      </Drawer.VirtualKeyboardProvider>
-    </Drawer.Root>
+            ) : null}
+            {props["aria-label"] || props["aria-labelledby"] ? null : <NeedsTitle component={look.component} panel={popup} />}
+          </Drawer.Popup>
+        </Drawer.Viewport>
+      </Drawer.Portal>
+    </Drawer.VirtualKeyboardProvider>
   );
 }
 
-function Parts({ title, description, children, footer }: Pick<PanelProps, "title" | "description" | "children" | "footer">) {
-  return (
-    <>
-      <div className="fl-dialog-handle" aria-hidden="true" />
-      {title != null || description != null ? (
-        <div className="fl-dialog-header">
-          {title != null ? <Drawer.Title className="fl-dialog-title">{title}</Drawer.Title> : null}
-          {description != null ? <Drawer.Description className="fl-dialog-description">{description}</Drawer.Description> : null}
-        </div>
-      ) : null}
-      {/* A mouse selects the text in it, where a finger moves the panel. */}
-      {children != null ? <Drawer.Content className="fl-dialog-body">{children}</Drawer.Content> : null}
-      {footer != null ? <div className="fl-dialog-footer">{footer}</div> : null}
-    </>
-  );
+function NeedsTitle({ component, panel }: { component: string; panel: RefObject<HTMLElement | null> }) {
+  useEffect(() => {
+    if (!panel.current?.querySelector(".fl-dialog-title")) reportToAuthor(`A <${component}Content> needs a <${component}Title>, or an aria-label where none is to show.`);
+  }, [component, panel]);
+  return null;
 }
 
-function submit(event: FormEvent<HTMLFormElement>, onSubmit: (event: FormEvent<HTMLFormElement>) => void): void {
-  event.preventDefault();
-  // React passes events on to the components around the panel, and a form there is not the one sent.
-  event.stopPropagation();
-  onSubmit(event);
+export function PanelTitle({ className, ...props }: ComponentProps<"h2">) {
+  return <Drawer.Title {...props} className={classNames("fl-dialog-title", className)} />;
+}
+
+export function PanelDescription({ className, ...props }: ComponentProps<"p">) {
+  return <Drawer.Description {...props} className={classNames("fl-dialog-description", className)} />;
 }

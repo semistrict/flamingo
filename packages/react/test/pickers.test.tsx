@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { Field } from "../src/index.ts";
+import { Field, FieldLabel } from "../src/index.ts";
 import { Calendar, DatePicker } from "../src/calendar/index.ts";
 import { Combobox, ComboboxChip, ComboboxChips, ComboboxChipsInput, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxValue, useComboboxAnchor } from "../src/combobox/index.tsx";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "../src/command/index.tsx";
@@ -61,7 +61,8 @@ describe("Combobox", () => {
   it("chooses what was typed for, and gives the item itself", async () => {
     const chosen = vi.fn();
     render(
-      <Field label="City">
+      <Field>
+        <FieldLabel>City</FieldLabel>
         <Combobox items={CITIES} onValueChange={chosen}>
           <ComboboxInput />
           <ComboboxContent>{options}</ComboboxContent>
@@ -117,7 +118,8 @@ describe("DatePicker", () => {
   const Due = ({ onChange }: { onChange(value: string | null): void }) => {
     const [day, setDay] = useState<string | null>("2026-03-05");
     return (
-      <Field label="Due">
+      <Field>
+        <FieldLabel>Due</FieldLabel>
         <DatePicker value={day} min="2026-03-02" name="due" onChange={(next) => (setDay(next), onChange(next))} />
       </Field>
     );

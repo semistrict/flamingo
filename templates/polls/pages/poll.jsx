@@ -1,4 +1,4 @@
-import { Button, Card, Row, Stack, useAction, useEnv } from "flamingo/react";
+import { Button, Card, CardContent, CardHeader, CardTitle, Row, Stack, useAction, useEnv } from "flamingo/react";
 import CircleCheck from "flamingo/icons/circle-check";
 import Clock from "flamingo/icons/clock";
 import Lock from "flamingo/icons/lock";
@@ -18,46 +18,51 @@ export function Poll({ poll }) {
 
   return (
     <article className={poll.open ? undefined : "closed"}>
-      <Card title={poll.question}>
-        <Stack gap="sm">
-          {poll.choices.map((choice, index) => (
-            <Choice
-              key={choice}
-              choice={choice}
-              votes={poll.counts[index] ?? 0}
-              total={poll.ballots}
-              chosen={poll.mine === choice}
-              disabled={!poll.open}
-              leads={!poll.open && poll.counts[index] === most && most > 0}
-              onVote={() => vote.run(choice)}
-            />
-          ))}
-          <Row between>
-            <Row className="muted">
-              <span>
-                <Vote /> {poll.ballots} {poll.ballots === 1 ? "vote" : "votes"}
-              </span>
-              <span>
-                <User /> opened by {poll.openedBy}
-              </span>
-              {!poll.open && (
+      <Card>
+        <CardHeader>
+          <CardTitle>{poll.question}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Stack gap="sm">
+            {poll.choices.map((choice, index) => (
+              <Choice
+                key={choice}
+                choice={choice}
+                votes={poll.counts[index] ?? 0}
+                total={poll.ballots}
+                chosen={poll.mine === choice}
+                disabled={!poll.open}
+                leads={!poll.open && poll.counts[index] === most && most > 0}
+                onVote={() => vote.run(choice)}
+              />
+            ))}
+            <Row between>
+              <Row className="muted">
                 <span>
-                  <Lock /> closed
+                  <Vote /> {poll.ballots} {poll.ballots === 1 ? "vote" : "votes"}
                 </span>
-              )}
-              {poll.open && poll.closesAt && (
                 <span>
-                  <Clock /> closes {day.format(new Date(poll.closesAt))}
+                  <User /> opened by {poll.openedBy}
                 </span>
+                {!poll.open && (
+                  <span>
+                    <Lock /> closed
+                  </span>
+                )}
+                {poll.open && poll.closesAt && (
+                  <span>
+                    <Clock /> closes {day.format(new Date(poll.closesAt))}
+                  </span>
+                )}
+              </Row>
+              {poll.open && poll.canClose && (
+                <Button variant="ghost" size="sm" disabled={close.pending} onClick={() => close.run()}>
+                  Close poll
+                </Button>
               )}
             </Row>
-            {poll.open && poll.canClose && (
-              <Button variant="ghost" size="sm" disabled={close.pending} onClick={() => close.run()}>
-                Close poll
-              </Button>
-            )}
-          </Row>
-        </Stack>
+          </Stack>
+        </CardContent>
       </Card>
     </article>
   );

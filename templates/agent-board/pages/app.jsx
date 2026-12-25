@@ -1,6 +1,6 @@
 // The live board. Agents claim, renew and finish the tasks; people watch, file tasks and answer.
 import { useState } from "react";
-import { Badge, Button, Card, Empty, Page, Row, Skeleton, Stack, Tabs, useLive, useLocation, useSite } from "flamingo/react";
+import { Badge, Button, Card, CardContent, Empty, Page, Row, Skeleton, Stack, Tabs, TabsList, TabsTrigger, useLive, useLocation, useSite } from "flamingo/react";
 import Plus from "flamingo/icons/plus";
 import { NewTask } from "./new-task.jsx";
 import { TaskCard } from "./task-card.jsx";
@@ -38,16 +38,21 @@ export default function App() {
             </Row>
             <p className="muted">Agents claim tasks for a while and finish them. Everyone sees it as it happens.</p>
           </header>
-          <Button variant="primary" icon={<Plus />} onClick={() => setFiling(true)}>
+          <Button onClick={() => setFiling(true)}>
+            <Plus />
             New task
           </Button>
         </Row>
-        <Tabs
-          aria-label="Channel"
-          tabs={[{ value: "", label: "All channels" }, ...channels.records.map(({ id, data }) => ({ value: id, label: data.title ?? id }))]}
-          value={channel}
-          onChange={(value) => show({ channel: value })}
-        />
+        <Tabs value={channel} onValueChange={(value) => show({ channel: value })}>
+          <TabsList aria-label="Channel">
+            <TabsTrigger value="">All channels</TabsTrigger>
+            {channels.records.map(({ id, data }) => (
+              <TabsTrigger key={id} value={id}>
+                {data.title ?? id}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
         {threads.error ? (
           <Empty role="alert">{threads.error.code === "RULE_DENIED" ? "Members of the organization see the board" : threads.error.message}</Empty>
         ) : (
@@ -67,19 +72,19 @@ export default function App() {
 function Status({ live: { status, error } }) {
   if (error) return <Badge variant="destructive">Not connected</Badge>;
   if (status === "live") return <Badge variant="success">Live</Badge>;
-  return <Badge>Connecting…</Badge>;
+  return <Badge variant="secondary">Connecting…</Badge>;
 }
 
 function Column({ column: { name, Icon, none }, tasks, loading, onOpen }) {
   return (
     <Card>
-      <section className="fl-card-body" aria-label={name}>
+      <CardContent role="region" aria-label={name}>
         <Stack gap="sm">
           <Row between nowrap>
             <h2>
               <Icon /> {name}
             </h2>
-            <Badge>{tasks.length}</Badge>
+            <Badge variant="secondary">{tasks.length}</Badge>
           </Row>
           {loading && <Skeleton height={96} />}
           {tasks.map((task) => (
@@ -87,7 +92,7 @@ function Column({ column: { name, Icon, none }, tasks, loading, onOpen }) {
           ))}
           {!loading && tasks.length === 0 && <p className="muted">{none}</p>}
         </Stack>
-      </section>
+      </CardContent>
     </Card>
   );
 }

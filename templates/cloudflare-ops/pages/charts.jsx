@@ -1,4 +1,4 @@
-import { Card } from "flamingo/react";
+import { Card, CardContent, CardHeader, CardTitle } from "flamingo/react";
 import { Chart } from "flamingo/charts";
 import { useInventory } from "./use-inventory.js";
 
@@ -18,8 +18,13 @@ function Bars({ title, workers, y, label }) {
   if (workers?.length === 0) return null;
   const most = workers?.toSorted((a, b) => b[y] - a[y]).slice(0, 8);
   return (
-    <Card title={title}>
-      <Chart horizontal data={most} x="service" y={y} labels={{ [y]: label }} aria-label={title} />
+    <Card>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Chart horizontal data={most} x="service" y={y} labels={{ [y]: label }} aria-label={title} />
+      </CardContent>
     </Card>
   );
 }

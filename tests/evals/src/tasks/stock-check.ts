@@ -9,7 +9,7 @@ const ITEMS = [
 ];
 
 const APP = `import { useState } from "react";
-import { Button, Card, Field, Input, Page, Sheet, Stack, useAction, useLive, useSite } from "flamingo/react";
+import { Button, Card, CardAction, CardDescription, CardHeader, CardTitle, Field, FieldLabel, Input, Page, Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle, Stack, useAction, useLive, useSite } from "flamingo/react";
 import Milk from "flamingo/icons/milk";
 import Package from "flamingo/icons/package";
 import Wrench from "flamingo/icons/wrench";
@@ -21,7 +21,8 @@ export default function App() {
   const { records } = useLive("items", { orderBy: [{ field: "name", dir: "asc" }], limit: 1000 });
   const [open, setOpen] = useState(null);
   const [count, setCount] = useState("");
-  const save = useAction(async () => {
+  const save = useAction(async (event) => {
+    event.preventDefault();
     await db.collection("items").update(open.id, { count: Number(count) });
     setOpen(null);
   });
@@ -34,15 +35,29 @@ export default function App() {
         {records.map((item) => {
           const Icon = ICONS[item.data.kind] ?? Package;
           return (
-            <Card key={item.id} title={<><Icon /> {item.data.name}</>} description={item.data.place} actions={
-              <Button aria-label={"Count " + item.data.name} onClick={() => { setOpen(item); setCount(String(item.data.count)); }}>{item.data.count}</Button>
-            } />
+            <Card key={item.id}>
+              <CardHeader>
+                <CardTitle><Icon /> {item.data.name}</CardTitle>
+                <CardDescription>{item.data.place}</CardDescription>
+                <CardAction>
+                  <Button variant="outline" aria-label={"Count " + item.data.name} onClick={() => { setOpen(item); setCount(String(item.data.count)); }}>{item.data.count}</Button>
+                </CardAction>
+              </CardHeader>
+            </Card>
           );
         })}
       </Stack>
-      <Sheet open={open !== null} onClose={() => setOpen(null)} title={open?.data.name} onSubmit={() => save.run()}
-        footer={<Button type="submit" variant="primary" disabled={save.pending}>Save</Button>}>
-        <Field label="Count"><Input type="number" inputMode="numeric" value={count} onChange={(event) => setCount(event.target.value)} /></Field>
+      <Sheet open={open !== null} onOpenChange={() => setOpen(null)}>
+        <SheetContent>
+          <form onSubmit={save.run}>
+            <SheetHeader><SheetTitle>{open?.data.name}</SheetTitle></SheetHeader>
+            <Field>
+              <FieldLabel>Count</FieldLabel>
+              <Input type="number" inputMode="numeric" value={count} onChange={(event) => setCount(event.target.value)} />
+            </Field>
+            <SheetFooter><Button disabled={save.pending}>Save</Button></SheetFooter>
+          </form>
+        </SheetContent>
       </Sheet>
     </Page>
   );

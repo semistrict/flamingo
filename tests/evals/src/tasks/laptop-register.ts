@@ -34,7 +34,7 @@ LT-9001;"ThinkPad 14""; black";2026-03-02;1299.5
 LT-9002;MacBook Air 15;2026-03-02;1510
 `;
 
-const APP = `import { Button, Field, Input, Page, Stack, toast, useAction, useLive, useSite } from "flamingo/react";
+const APP = `import { Field, FieldLabel, Input, Page, Stack, toast, useAction, useLive, useSite } from "flamingo/react";
 import { DataTable } from "flamingo/table";
 import { parseCsv } from "flamingo/csv";
 
@@ -54,7 +54,7 @@ export default function App() {
     const rows = parseCsv(await file.text());
     const collection = db.collection("laptops");
     await db.batch(rows.map(({ serial, model, boughtOn, price }) => collection.opCreate({ serial, model, person: null, status: "stock", boughtOn, price: Number(price) })));
-    toast({ title: rows.length + " laptops added" });
+    toast.success(rows.length + " laptops added");
   });
 
   return (
@@ -62,7 +62,7 @@ export default function App() {
       <title>Laptops</title>
       <Stack>
         <h1>Laptops</h1>
-        <Field label="Import"><Input type="file" accept=".csv" onChange={(event) => event.target.files[0] && add.run(event.target.files[0])} /></Field>
+        <Field><FieldLabel>Import</FieldLabel><Input type="file" accept=".csv" onChange={(event) => event.target.files[0] && add.run(event.target.files[0])} /></Field>
         <DataTable aria-label="Laptops" data={laptops.loading ? undefined : laptops.records} columns={COLUMNS} search exportAs="laptops.csv" />
       </Stack>
     </Page>

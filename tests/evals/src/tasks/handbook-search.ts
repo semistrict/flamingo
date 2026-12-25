@@ -18,7 +18,7 @@ const pages: SeedDocument[] = Object.entries(CHAPTERS).flatMap(([chapter, titles
 );
 
 const APP = `import { useState } from "react";
-import { Button, Card, Kbd, Markdown, Page, Row, Stack, useLive, useLocation, useShortcuts, useSite } from "flamingo/react";
+import { Button, Card, CardContent, CardHeader, CardTitle, Kbd, Markdown, Page, Row, Stack, useLive, useLocation, useShortcuts, useSite } from "flamingo/react";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "flamingo/command";
 
 export default function App() {
@@ -36,14 +36,20 @@ export default function App() {
       <Stack>
         <Row between>
           <a href="/">Handbook</a>
-          <Button onClick={() => setOpen(true)}>Search <Kbd>⌘K</Kbd></Button>
+          <Button variant="outline" onClick={() => setOpen(true)}>Search <Kbd>⌘K</Kbd></Button>
         </Row>
         {page ? (
-          <Card title={page.data.title}><Markdown>{page.data.body}</Markdown></Card>
+          <Card>
+            <CardHeader><CardTitle>{page.data.title}</CardTitle></CardHeader>
+            <CardContent><Markdown>{page.data.body}</Markdown></CardContent>
+          </Card>
         ) : (
           chapters.map(([chapter, pages]) => (
-            <Card key={chapter} title={chapter}>
-              <Stack gap="xs">{pages.map(({ id, data }) => <a key={id} href={"/pages/" + id}>{data.title}</a>)}</Stack>
+            <Card key={chapter}>
+              <CardHeader><CardTitle>{chapter}</CardTitle></CardHeader>
+              <CardContent>
+                <Stack gap="xs">{pages.map(({ id, data }) => <a key={id} href={"/pages/" + id}>{data.title}</a>)}</Stack>
+              </CardContent>
             </Card>
           ))
         )}

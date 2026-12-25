@@ -6,7 +6,7 @@ const FEED = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_week
 export const STRENGTHS = [
   { name: "5 and more", from: 5, badge: "destructive", color: "--chart-1" },
   { name: "4 to 5", from: 4, badge: "warning", color: "--chart-2" },
-  { name: "2.5 to 4", from: 2.5, badge: "neutral", color: "--chart-3" },
+  { name: "2.5 to 4", from: 2.5, badge: "secondary", color: "--chart-3" },
 ];
 
 export const strengthOf = ({ magnitude }) => STRENGTHS.find(({ from }) => magnitude >= from);

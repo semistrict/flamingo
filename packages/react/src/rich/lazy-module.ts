@@ -8,7 +8,7 @@ function tellToReload(error: unknown): void {
   console.error("[flamingo] Part of flamingo/react did not load:", error);
   if (told) return;
   told = true;
-  toast({ title: "Part of this page did not load", description: "Reload the page to see it in full.", variant: "warning", duration: 0 });
+  toast.warning("Part of this page did not load", { description: "Reload the page to see it in full.", duration: Infinity });
 }
 
 /**

@@ -1,5 +1,18 @@
 import { lazy, Suspense, useState } from "react";
-import { Badge, Button, Card, Empty, Row, Skeleton, Stack, Stat } from "flamingo/react";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Empty,
+  Row,
+  Skeleton,
+  Stack,
+  Stat,
+} from "flamingo/react";
 import { Chart } from "flamingo/charts";
 import { DataTable } from "flamingo/table";
 import RefreshCw from "flamingo/icons/refresh-cw";
@@ -32,7 +45,8 @@ export function Earthquakes() {
           <h1>Earthquakes this week</h1>
           <p className="muted">Magnitude 2.5 and more, from the U.S. Geological Survey</p>
         </div>
-        <Button icon={<RefreshCw />} disabled={loading} onClick={reload}>
+        <Button variant="outline" disabled={loading} onClick={reload}>
+          <RefreshCw />
           Refresh
         </Button>
       </Row>
@@ -41,14 +55,25 @@ export function Earthquakes() {
         <>
           <Numbers quakes={data?.quakes} />
           <div className="charts">
-            <Card title="Where" description="Each earthquake is a needle, longer for a higher magnitude. Turn the globe, or click one.">
-              <Suspense fallback={<Skeleton height={400} />}>
-                <Globe quakes={data?.quakes ?? []} chosen={chosen} onChoose={pick} />
-              </Suspense>
+            <Card>
+              <CardHeader>
+                <CardTitle>Where</CardTitle>
+                <CardDescription>Each earthquake is a needle, longer for a higher magnitude. Turn the globe, or click one.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Suspense fallback={<Skeleton height={400} />}>
+                  <Globe quakes={data?.quakes ?? []} chosen={chosen} onChoose={pick} />
+                </Suspense>
+              </CardContent>
             </Card>
-            <Card title="When">
-              <Chart data={data && byDay(data.quakes)} x="day" y={STRENGTHS.map(({ name }) => name)} stacked height={360} aria-label="Earthquakes by day and magnitude" />
-              {data && <p className="muted">Days by UTC, up to {data.until.toLocaleString()}. The first and the last are not whole.</p>}
+            <Card>
+              <CardHeader>
+                <CardTitle>When</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Chart data={data && byDay(data.quakes)} x="day" y={STRENGTHS.map(({ name }) => name)} stacked height={360} aria-label="Earthquakes by day and magnitude" />
+                {data && <p className="muted">Days by UTC, up to {data.until.toLocaleString()}. The first and the last are not whole.</p>}
+              </CardContent>
             </Card>
           </div>
           <DataTable aria-label="Earthquakes" data={data?.quakes} columns={COLUMNS} search="Search places" pageSize={10} exportAs="earthquakes.csv" onRowClick={pick} />

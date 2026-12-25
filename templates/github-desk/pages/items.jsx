@@ -12,7 +12,7 @@ export function ItemList({ Icon, title, items, total = items.length, repo }) {
   return (
     <section>
       <h2>
-        <Icon /> {title} <Badge variant="primary">{total > items.length ? `${items.length} of ${total}` : items.length}</Badge>
+        <Icon /> {title} <Badge>{total > items.length ? `${items.length} of ${total}` : items.length}</Badge>
       </h2>
       <Card className="rows">
         {items.map((item) => (
@@ -38,7 +38,7 @@ function Item({ item, repo }) {
         <a className="item-title" href={item.html_url}>
           <Icon className={item.draft ? "muted" : "open"} /> {item.title}
         </a>
-        <Button variant="ghost" size="sm" icon={<StickyNote />} label={note ? "Edit the note" : "Add a note"} onClick={() => setEditing(true)} />
+        <Button variant="ghost" size="icon-sm" aria-label={note ? "Edit the note" : "Add a note"} onClick={() => setEditing(true)}><StickyNote /></Button>
       </Row>
       <Row gap="xs">
         {!repo && (
@@ -46,15 +46,15 @@ function Item({ item, repo }) {
             {name}
           </a>
         )}
-        <Badge>#{item.number}</Badge>
+        <Badge variant="secondary">#{item.number}</Badge>
         {item.draft && <Badge variant="warning">draft</Badge>}
-        <Badge>
+        <Badge variant="secondary">
           updated <RelativeTime at={item.updated_at} />
         </Badge>
-        {item.comments > 0 && <Badge>
+        {item.comments > 0 && <Badge variant="secondary">
             <MessageSquare /> {item.comments}
           </Badge>}
-        {item.labels?.slice(0, 4).map((label) => <Badge key={label.name}>{label.name}</Badge>)}
+        {item.labels?.slice(0, 4).map((label) => <Badge variant="secondary" key={label.name}>{label.name}</Badge>)}
       </Row>
       {editing && <NoteEditor item={item} itemKey={key} note={note} onClose={() => setEditing(false)} />}
       {note && !editing && <p className="note">{note.data.text}</p>}

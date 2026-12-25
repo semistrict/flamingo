@@ -24,8 +24,12 @@ export function Pager({ page, pages, pageSize, found, all, onPage }: PagerProps)
       </span>
       {pages > 1 ? (
         <span className="fl-data-table-turn">
-          <Button size="sm" icon={<Icon name="previous" />} label="Previous page" disabled={page === 0} onClick={() => onPage(page - 1)} />
-          <Button size="sm" icon={<Icon name="next" />} label="Next page" disabled={page === pages - 1} onClick={() => onPage(page + 1)} />
+          <Button size="icon-sm" variant="outline" aria-label="Previous page" disabled={page === 0} onClick={() => onPage(page - 1)}>
+            <Icon name="previous" />
+          </Button>
+          <Button size="icon-sm" variant="outline" aria-label="Next page" disabled={page === pages - 1} onClick={() => onPage(page + 1)}>
+            <Icon name="next" />
+          </Button>
         </span>
       ) : null}
     </div>

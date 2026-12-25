@@ -46,7 +46,7 @@ export const SECTIONS = [
     empty: "No R2 buckets cached",
     columns: [
       { field: "name", header: "Bucket", cell: ({ name }) => <code>{name}</code> },
-      { field: "location", header: "Location", filter: true, cell: ({ location }) => <Badge>{location ?? "—"}</Badge> },
+      { field: "location", header: "Location", filter: true, cell: ({ location }) => <Badge variant="secondary">{location ?? "—"}</Badge> },
       { field: "storageClass", header: "Storage class", cell: ({ storageClass }) => storageClass ?? "Standard" },
       { field: "creationDate", header: "Created", cell: ({ creationDate }) => date(creationDate) },
     ],

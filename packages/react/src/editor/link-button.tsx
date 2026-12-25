@@ -3,7 +3,7 @@ import type { Editor } from "@tiptap/react";
 import { Link } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Button } from "../components/button.tsx";
-import { Field } from "../components/field.tsx";
+import { Field, FieldError, FieldLabel } from "../components/field.tsx";
 import { Input } from "../components/input.tsx";
 import { Row } from "../components/row.tsx";
 import { safeLink } from "../rich/safe-address.ts";
@@ -52,12 +52,14 @@ export function LinkButton({ editor, disabled }: { editor: Editor; disabled: boo
         <Popover.Positioner className="fl-positioner" align="start" sideOffset={6} collisionPadding={8}>
           <Popover.Popup className="fl-popup fl-popover" aria-label="Link" finalFocus={() => editor.view.dom}>
             <form onSubmit={save} className="fl-stack">
-              <Field label="Address" error={wrong && "Links go to web pages and mail addresses"}>
+              <Field>
+                <FieldLabel>Address</FieldLabel>
                 <Input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="https://" inputMode="url" autoComplete="off" />
+                <FieldError>{wrong && "Links go to web pages and mail addresses"}</FieldError>
               </Field>
               <Row between>
-                {on ? <Button onClick={remove}>Remove</Button> : <span />}
-                <Button type="submit" variant="primary" disabled={!address.trim()}>
+                {on ? <Button type="button" variant="outline" onClick={remove}>Remove</Button> : <span />}
+                <Button type="submit" disabled={!address.trim()}>
                   Save
                 </Button>
               </Row>

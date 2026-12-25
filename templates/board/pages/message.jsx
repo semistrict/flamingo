@@ -91,7 +91,7 @@ function Editor({ id, data, onClose }) {
     <form className="editor" onSubmit={save}>
       <Textarea autoFocus aria-label="Edit message" value={text} onChange={(event) => setText(event.target.value)} onKeyDown={onKeyDown} />
       <div className="row">
-        <Button size="sm" variant="primary">Save</Button>
+        <Button size="sm">Save</Button>
         <Button size="sm" variant="ghost" type="button" onClick={onClose}>Cancel</Button>
       </div>
     </form>

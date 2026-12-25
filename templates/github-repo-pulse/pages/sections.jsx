@@ -16,7 +16,7 @@ const link = (header, field) =>
     </a>
   ));
 
-const toneOf = (label) => (/bug|security/i.test(label) ? "destructive" : /perf|enhancement|rpc/i.test(label) ? "info" : "neutral");
+const toneOf = (label) => (/bug|security/i.test(label) ? "destructive" : /perf|enhancement|rpc/i.test(label) ? "info" : "secondary");
 
 const labels = {
   id: "labels",
@@ -47,7 +47,7 @@ export const SECTIONS = [
     label: "Pull requests",
     list: "pulls",
     empty: "No open pull requests",
-    columns: [number, link("Pull request", "title"), author, labels, either("State", (pull) => (pull.draft ? "Draft" : "Ready"), { Draft: "neutral", Ready: "success" }), updated],
+    columns: [number, link("Pull request", "title"), author, labels, either("State", (pull) => (pull.draft ? "Draft" : "Ready"), { Draft: "secondary", Ready: "success" }), updated],
   },
   {
     label: "Issues",

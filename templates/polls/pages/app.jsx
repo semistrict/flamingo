@@ -17,7 +17,7 @@ export default function App() {
         <header>
           <Row gap="sm">
             <h1>Polls</h1>
-            <Badge variant="primary">Live · POLLS binding</Badge>
+            <Badge>Live · POLLS binding</Badge>
           </Row>
           <p className="muted">
             One vote each, secret ballots. Everything here goes through the <code>POLLS</code> binding.

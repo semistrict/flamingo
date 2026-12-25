@@ -41,13 +41,37 @@
   transform: translateX(-100%);
 }
 
-.fl-sheet > .fl-dialog-form {
-  height: 100%;
+.fl-sheet .fl-dialog-content {
+  overscroll-behavior: contain;
 }
 
-.fl-sheet .fl-dialog-body {
-  flex: 1;
-  overscroll-behavior: contain;
+.fl-sheet-viewport-top {
+  align-items: flex-start;
+}
+
+.fl-sheet-viewport-bottom {
+  align-items: flex-end;
+}
+
+:is(.fl-sheet-viewport-top, .fl-sheet-viewport-bottom) .fl-sheet {
+  width: 100%;
+  max-width: none;
+  height: auto;
+  max-height: calc(100dvh - 40px);
+  border-width: 0 0 1px;
+  transform: translateY(var(--drawer-swipe-movement-y, 0px));
+}
+
+.fl-sheet-viewport-bottom .fl-sheet {
+  border-width: 1px 0 0;
+}
+
+.fl-sheet-viewport-top .fl-sheet:is([data-starting-style], [data-ending-style]) {
+  transform: translateY(-100%);
+}
+
+.fl-sheet-viewport-bottom .fl-sheet:is([data-starting-style], [data-ending-style]) {
+  transform: translateY(100%);
 }
 
 /* The page darkens as far as the panel is there. */
@@ -116,11 +140,11 @@
     flex: 1;
   }
 
-  .fl-dialog-body {
+  .fl-dialog-content {
     overscroll-behavior: contain;
   }
 
-  .fl-dialog-body:last-of-type {
+  .fl-dialog-content:not(:has(.fl-dialog-footer)) {
     padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   }
 }

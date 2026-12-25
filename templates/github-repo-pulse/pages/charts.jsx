@@ -1,4 +1,4 @@
-import { Card } from "flamingo/react";
+import { Card, CardContent, CardHeader, CardTitle } from "flamingo/react";
 import { Chart } from "flamingo/charts";
 
 /** How busy the repository was, and what its open issues are about. */
@@ -6,13 +6,23 @@ export function Charts({ weeks, issues }) {
   return (
     <div className="charts">
       {weeks !== null && (
-        <Card title="Commits by week">
-          <Chart type="area" data={weeks} x="week" y="commits" labels={{ commits: "Commits" }} height={220} aria-label="Commits by week" />
+        <Card>
+          <CardHeader>
+            <CardTitle>Commits by week</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Chart type="area" data={weeks} x="week" y="commits" labels={{ commits: "Commits" }} height={220} aria-label="Commits by week" />
+          </CardContent>
         </Card>
       )}
       {issues?.length !== 0 && (
-        <Card title="Open issues by label">
-          <Chart horizontal data={issues && byLabel(issues)} x="label" y="issues" labels={{ issues: "Issues" }} height={220} aria-label="Open issues by label" />
+        <Card>
+          <CardHeader>
+            <CardTitle>Open issues by label</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Chart horizontal data={issues && byLabel(issues)} x="label" y="issues" labels={{ issues: "Issues" }} height={220} aria-label="Open issues by label" />
+          </CardContent>
         </Card>
       )}
     </div>

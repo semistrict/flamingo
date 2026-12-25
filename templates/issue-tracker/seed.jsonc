@@ -165,7 +165,7 @@
         "number": 105,
         "teamId": "eng",
         "title": "Validate CSP headers on embedded pages",
-        "description": "Confirm jsDelivr ESM redirect targets preserve Access-Control-Allow-Origin: * and Cross-Origin-Resource-Policy: cross-origin for opaque-origin sandbox frames.",
+        "description": "Confirm that fonts and images from our CDN keep Access-Control-Allow-Origin: * and Cross-Origin-Resource-Policy: cross-origin after a redirect.",
         "status": "todo",
         "priority": 1,
         "assignee": "Devon Patel",

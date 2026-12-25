@@ -13,7 +13,7 @@ export function IssueBoard({ issues, selectedKey, onOpen, onCreate }) {
     id: status.id,
     title: status.label,
     icon: <Mark of={status} />,
-    actions: <Button size="sm" variant="ghost" icon={<Plus />} label={`Add to ${status.label}`} onClick={() => onCreate(status.id)} />,
+    actions: <Button variant="ghost" size="icon-sm" aria-label={`Add to ${status.label}`} onClick={() => onCreate(status.id)}><Plus /></Button>,
   }));
   return (
     <Board

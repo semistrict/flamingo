@@ -26,7 +26,7 @@ export default function App() {
         <h1>Hiring</h1>
         <Row>
           <Input aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} />
-          <Button variant="primary" disabled={!name || add.pending} onClick={() => add.run()}>Add</Button>
+          <Button disabled={!name || add.pending} onClick={() => add.run()}>Add</Button>
         </Row>
         <Board
           aria-label="Candidates"

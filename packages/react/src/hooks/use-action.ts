@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import type { FlamingoError } from "@flamingo/client";
 import { useConnection } from "../app/connection.ts";
-import { toast, type ToastOptions } from "../components/toast.tsx";
+import { toast } from "../components/toast.tsx";
 import { explainFailure } from "./explain-failure.ts";
 import { useLatest } from "./use-latest.ts";
 
@@ -16,7 +16,7 @@ export interface Action<Args extends unknown[]> {
 
 export interface ActionOptions<Result = unknown> {
   /** A toast for when it worked, or a function that makes it from what `run` gave: `(issue) => `Created #${issue.number}``. */
-  success?: string | ToastOptions | ((result: Result) => string | ToastOptions | null | undefined);
+  success?: string | ((result: Result) => string | null | undefined);
   /** `false` leaves out the toast for a failure, where the page shows `error` itself, such as in a form. */
   errorToast?: boolean;
 }
@@ -39,10 +39,10 @@ export function useAction<Args extends unknown[], Result>(run: (...args: Args) =
       const result = await latest.current.run(...args);
       const { success } = latest.current.options;
       const message = typeof success === "function" ? success(result) : success;
-      if (message) toast({ variant: "success", ...(typeof message === "string" ? { title: message } : message) });
+      if (message) toast.success(message);
     } catch (cause) {
       error = await explainFailure(cause, env);
-      if (latest.current.options.errorToast !== false) toast({ title: error.message, variant: "error" });
+      if (latest.current.options.errorToast !== false) toast.error(error.message);
     }
     setState((state) => ({ running: state.running - 1, error }));
     return !error;

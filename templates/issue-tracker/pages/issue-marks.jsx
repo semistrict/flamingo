@@ -42,7 +42,7 @@ export function LabelBadges({ issue }) {
   const { labels } = useWorkspace();
   const own = (issue.data.labels ?? []).map((id) => labels.byId.get(id)).filter(Boolean);
   return own.map(({ id, data }) => (
-    <Badge key={id}>
+    <Badge variant="secondary" key={id}>
       <Dot color={data.color} />
       {data.name}
     </Badge>

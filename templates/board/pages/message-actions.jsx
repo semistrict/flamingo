@@ -1,4 +1,5 @@
-import { confirm, Menu, Popover, toast } from "flamingo/react";
+import { useState } from "react";
+import { confirm, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger, toast } from "flamingo/react";
 import { useBoard } from "./board.jsx";
 import { IconButton } from "./parts.jsx";
 import { EMOJI } from "./words.js";
@@ -6,6 +7,7 @@ import { EMOJI } from "./words.js";
 /** What you may do with a message, while the pointer is on it. `onForm` opens its "label" or "edit" form. */
 export function MessageActions({ id, data, onOpen, onForm }) {
   const { act, board, me, go } = useBoard();
+  const [reacting, setReacting] = useState(false);
   const message = () => board.message(id);
   const mine = data.author.uid === me.uid;
 
@@ -19,35 +21,39 @@ export function MessageActions({ id, data, onOpen, onForm }) {
   };
   return (
     <div className="actions">
-      <Popover align="end" className="emoji" aria-label="Reactions" trigger={<IconButton icon="react" label="React" />}>
-        {(close) =>
-          Object.entries(EMOJI).map(([name, emoji]) => (
+      <Popover open={reacting} onOpenChange={setReacting}>
+        <PopoverTrigger render={<IconButton icon="react" label="React" />} />
+        <PopoverContent align="end" className="emoji" aria-label="Reactions">
+          {Object.entries(EMOJI).map(([name, emoji]) => (
             <button
               type="button"
               key={name}
               aria-label={name}
               onClick={() => {
-                close();
+                setReacting(false);
                 act(() => message().react(name));
               }}
             >
               {emoji}
             </button>
-          ))
-        }
+          ))}
+        </PopoverContent>
       </Popover>
-      <Menu
-        align="end"
-        trigger={<IconButton icon="more" label="More" />}
-        items={[
-          onOpen && { label: "Reply in thread", onSelect: onOpen },
-          { label: "Label…", onSelect: () => onForm("label") },
-          data.root === id && !data.task && { label: "Make it a task", onSelect: makeTask },
-          { label: "Copy ID", onSelect: () => copy(id) },
-          mine && { label: "Edit", onSelect: () => onForm("edit") },
-          (mine || me.owner) && { label: "Delete", destructive: true, onSelect: remove },
-        ]}
-      />
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<IconButton icon="more" label="More" />} />
+        <DropdownMenuContent align="end">
+          {onOpen && <DropdownMenuItem onClick={onOpen}>Reply in thread</DropdownMenuItem>}
+          <DropdownMenuItem onClick={() => onForm("label")}>Label…</DropdownMenuItem>
+          {data.root === id && !data.task && <DropdownMenuItem onClick={makeTask}>Make it a task</DropdownMenuItem>}
+          <DropdownMenuItem onClick={() => copy(id)}>Copy ID</DropdownMenuItem>
+          {mine && <DropdownMenuItem onClick={() => onForm("edit")}>Edit</DropdownMenuItem>}
+          {(mine || me.owner) && (
+            <DropdownMenuItem variant="destructive" onClick={remove}>
+              Delete
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }
@@ -57,6 +63,6 @@ async function copy(text) {
     await navigator.clipboard.writeText(text);
     toast("Copied");
   } catch {
-    toast({ title: text, description: "Copy it from here: this browser does not let the page." });
+    toast(text, { description: "Copy it from here: this browser does not let the page." });
   }
 }

@@ -11,7 +11,7 @@ import { deploySiteFiles, signInToSite, siteUrl } from "./support/site.ts";
  */
 
 const APP_JSX = `import { useState } from "react";
-import { Badge, Button, Card, Input, Page, useAction, useLive, useLocation, useSite } from "flamingo/react";
+import { Badge, Button, Card, CardAction, CardContent, CardHeader, CardTitle, Input, Page, useAction, useLive, useLocation, useSite } from "flamingo/react";
 
 export default function App() {
   const { db, site } = useSite();
@@ -25,12 +25,18 @@ export default function App() {
   return (
     <Page>
       <title>Our tasks</title>
-      <Card title="Tasks" actions={<Badge>{tasks.records.length} open</Badge>}>
+      <Card>
+        <CardHeader>
+          <CardTitle>Tasks</CardTitle>
+          <CardAction><Badge>{tasks.records.length} open</Badge></CardAction>
+        </CardHeader>
+        <CardContent>
         <p id="route">{path}</p>
         <Input aria-label="Title" value={title} onChange={(event) => setTitle(event.target.value)} />
         <Button onClick={add.run}>Add</Button>
         <a href="/tasks/42">Task 42</a>
         <ul>{tasks.records.map((task) => <li key={task.id}>{task.data.title}</li>)}</ul>
+        </CardContent>
       </Card>
     </Page>
   );

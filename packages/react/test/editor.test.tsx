@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { Suspense, use, useEffect, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import { Field } from "../src/index.ts";
+import { Field, FieldDescription, FieldLabel } from "../src/index.ts";
 import { Editor } from "../src/editor/index.ts";
 import { canEdit, fromMarkdown } from "../src/editor/from-markdown.ts";
 import { toMarkdown } from "../src/editor/to-markdown.ts";
@@ -60,7 +60,9 @@ describe("Editor", () => {
     const [text, setText] = useState(initial);
     return (
       <form>
-        <Field label="Notes" hint="For everyone">
+        <Field>
+          <FieldLabel>Notes</FieldLabel>
+          <FieldDescription>For everyone</FieldDescription>
           <Editor
             name="notes"
             value={text}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { EvalTask } from "../task.ts";
 
 const APP = `import { useState } from "react";
-import { Button, Card, Field, Input, Markdown, Page, Stack, useAction, useLive, useSite } from "flamingo/react";
+import { Button, Card, CardContent, CardHeader, CardTitle, Field, FieldLabel, Input, Markdown, Page, Stack, useAction, useLive, useSite } from "flamingo/react";
 import { Editor } from "flamingo/editor";
 
 const EMPTY = { id: null, title: "", notes: "" };
@@ -23,13 +23,16 @@ export default function App() {
       <title>Meeting notes</title>
       <Stack>
         <h1>Meeting notes</h1>
-        <Field label="Title"><Input value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></Field>
-        <Field label="Notes"><Editor value={draft.notes} onChange={(notes) => setDraft((draft) => ({ ...draft, notes }))} /></Field>
-        <Button variant="primary" disabled={!draft.title || save.pending} onClick={() => save.run(draft)}>Save</Button>
+        <Field><FieldLabel>Title</FieldLabel><Input value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></Field>
+        <Field><FieldLabel>Notes</FieldLabel><Editor value={draft.notes} onChange={(notes) => setDraft((draft) => ({ ...draft, notes }))} /></Field>
+        <Button disabled={!draft.title || save.pending} onClick={() => save.run(draft)}>Save</Button>
         {meetings.map(({ id, data }) => (
-          <Card key={id} title={data.title}>
-            <Markdown>{data.notes}</Markdown>
-            <Button onClick={() => setDraft({ id, title: data.title, notes: data.notes })}>Edit</Button>
+          <Card key={id}>
+            <CardHeader><CardTitle>{data.title}</CardTitle></CardHeader>
+            <CardContent>
+              <Markdown>{data.notes}</Markdown>
+              <Button variant="outline" onClick={() => setDraft({ id, title: data.title, notes: data.notes })}>Edit</Button>
+            </CardContent>
           </Card>
         ))}
       </Stack>

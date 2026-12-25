@@ -16,7 +16,7 @@ const COLLEAGUE = "Hana Okafor";
 const colleagueId = people.find(({ data }) => data.name === COLLEAGUE)!.id;
 
 const APP = `import { useState } from "react";
-import { Button, Card, Field, Page, Stack, useAction, useLive, useSite, useViewer } from "flamingo/react";
+import { Button, Card, CardDescription, CardHeader, CardTitle, Field, FieldLabel, Page, Stack, useAction, useLive, useSite, useViewer } from "flamingo/react";
 import { DatePicker } from "flamingo/calendar";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "flamingo/combobox";
 
@@ -38,7 +38,8 @@ export default function App() {
       <title>Shift handover</title>
       <Stack>
         <h1>Hand over your shift</h1>
-        <Field label="Colleague">
+        <Field>
+          <FieldLabel>Colleague</FieldLabel>
           <Combobox items={people} value={person} onValueChange={setPerson} itemToStringLabel={({ data }) => data.name} isItemEqualToValue={(a, b) => a.id === b.id}>
             <ComboboxInput placeholder="Type a name" />
             <ComboboxContent>
@@ -47,9 +48,16 @@ export default function App() {
             </ComboboxContent>
           </Combobox>
         </Field>
-        <Field label="Day"><DatePicker value={day} onChange={setDay} /></Field>
-        <Button variant="primary" disabled={!person || !day || save.pending} onClick={() => save.run()}>Hand over</Button>
-        {handovers.map(({ id, data }) => <Card key={id} title={people.find((one) => one.id === data.personId)?.data.name} description={data.day} />)}
+        <Field><FieldLabel>Day</FieldLabel><DatePicker value={day} onChange={setDay} /></Field>
+        <Button disabled={!person || !day || save.pending} onClick={() => save.run()}>Hand over</Button>
+        {handovers.map(({ id, data }) => (
+          <Card key={id}>
+            <CardHeader>
+              <CardTitle>{people.find((one) => one.id === data.personId)?.data.name}</CardTitle>
+              <CardDescription>{data.day}</CardDescription>
+            </CardHeader>
+          </Card>
+        ))}
       </Stack>
     </Page>
   );

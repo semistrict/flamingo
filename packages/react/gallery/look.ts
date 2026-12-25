@@ -146,7 +146,7 @@ async function keyboard(): Promise<void> {
   await expect("space ticks the checkbox", output("state", '"done":true'));
   await press("Space");
   await expect("space unticks the checkbox", output("state", '"done":false'));
-  await frame.locator(".fl-toggle", { hasText: "Done" }).locator(".fl-checkbox").click();
+  await frame.locator(".fl-label", { hasText: "Done" }).locator(".fl-checkbox").click();
   await expect("a click on the box ticks it once", output("state", '"done":true'));
   await frame.getByText("Loud", { exact: true }).click();
   await expect("a click on the text switches it once", output("state", '"loud":true'));

@@ -3,7 +3,7 @@ import { Command as Base } from "cmdk";
 import type { ComponentProps, ReactNode } from "react";
 import { classNames } from "../class-names.ts";
 import { Icon } from "../components/icon.tsx";
-import { Panel } from "../components/panel.tsx";
+import { Panel, PanelContent, type PanelProps } from "../components/panel.tsx";
 
 export interface CommandProps extends Omit<ComponentProps<"div">, "onSelect" | "defaultValue"> {
   /** What it is, read aloud. */
@@ -24,27 +24,26 @@ export function Command({ className, ...props }: CommandProps) {
   return <Base {...props} className={classNames("fl-command", className)} />;
 }
 
-export interface CommandDialogProps {
-  open: boolean;
-  onOpenChange(open: boolean): void;
+export interface CommandDialogProps extends PanelProps {
   /** What it is, read aloud. */
   title?: string;
   className?: string;
-  children?: ReactNode;
 }
 
 /** The command palette. Open it with `useShortcuts({ "mod+k": () => setOpen(true) })`, and with a button, as phones have no keys. */
-export function CommandDialog({ open, onOpenChange, title = "Command palette", className, children }: CommandDialogProps) {
+export function CommandDialog({ title = "Command palette", className, children, ...props }: CommandDialogProps) {
   return (
-    <Panel look={DIALOG} open={open} onClose={() => onOpenChange(false)} aria-label={title} className={classNames("fl-command-dialog", className)}>
-      <Command label={title} loop>
-        {children}
-      </Command>
+    <Panel {...props}>
+      <PanelContent look={DIALOG} aria-label={title} className={classNames("fl-command-dialog", className)}>
+        <Command label={title} loop>
+          {children}
+        </Command>
+      </PanelContent>
     </Panel>
   );
 }
 
-const DIALOG = { component: "CommandDialog", panel: "fl-dialog", viewport: "fl-dialog-viewport fl-command-viewport", away: "down" } as const;
+const DIALOG = { component: "Command", panel: "fl-dialog", viewport: "fl-dialog-viewport fl-command-viewport", away: "bottom" } as const;
 
 export interface CommandInputProps extends Omit<ComponentProps<"input">, "value" | "onChange" | "type"> {
   value?: string;

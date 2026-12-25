@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { Button, Menu } from "../src/index.ts";
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../src/index.ts";
 import { DataTable, type DataTableColumn } from "../src/table/index.ts";
 import { renderApp } from "./support/render-app.tsx";
 
@@ -107,7 +107,7 @@ describe("DataTable", () => {
   it("opens a row with a click and Enter, but not from a control in it", async () => {
     const open = vi.fn();
     const other = vi.fn();
-    const more = { id: "more", cell: () => <Menu trigger={<Button label="More" icon="…" />} items={[{ label: "Rename", onSelect: other }]} /> };
+    const more = { id: "more", cell: () => <DropdownMenu><DropdownMenuTrigger render={<Button size="icon" aria-label="More" />}>…</DropdownMenuTrigger><DropdownMenuContent><DropdownMenuItem onClick={other}>Rename</DropdownMenuItem></DropdownMenuContent></DropdownMenu> };
     render(<DataTable data={ORDERS} columns={[...COLUMNS, more]} onRowClick={({ id }) => open(id)} />);
     const user = userEvent.setup();
     await user.click(screen.getByText("Zoë"));

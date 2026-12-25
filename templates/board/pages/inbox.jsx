@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Menu, RelativeTime, useNow } from "flamingo/react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, RelativeTime, useNow } from "flamingo/react";
 import { useBoard } from "./board.jsx";
 import { Avatar, Bar, LinkButton } from "./parts.jsx";
 
@@ -46,16 +46,19 @@ function InboxItem({ item: { root, channel, lastBy, at, reasons, preview, unread
       </button>
       {unread > 0 && <span className="count" aria-label={`${unread} unread`}>{unread}</span>}
       {snoozed && <RelativeTime className="muted" at={snoozedUntil} />}
-      <Menu
-        align="end"
-        trigger={<LinkButton aria-label="What to do with it">···</LinkButton>}
-        items={[
-          unread ? { label: "Mark read", onSelect: write((mine) => mine.markRead(root)) } : { label: "Mark unread", onSelect: write((mine) => mine.markUnread(root)) },
-          { label: "Snooze for 3 hours", onSelect: write((mine) => mine.snooze(root, "3h")) },
-          { label: "Snooze for a day", onSelect: write((mine) => mine.snooze(root, "1d")) },
-          { label: "Remove", onSelect: write((mine) => mine.remove(root)) },
-        ]}
-      />
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<LinkButton aria-label="What to do with it" />}>···</DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {unread ? (
+            <DropdownMenuItem onClick={write((mine) => mine.markRead(root))}>Mark read</DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem onClick={write((mine) => mine.markUnread(root))}>Mark unread</DropdownMenuItem>
+          )}
+          <DropdownMenuItem onClick={write((mine) => mine.snooze(root, "3h"))}>Snooze for 3 hours</DropdownMenuItem>
+          <DropdownMenuItem onClick={write((mine) => mine.snooze(root, "1d"))}>Snooze for a day</DropdownMenuItem>
+          <DropdownMenuItem onClick={write((mine) => mine.remove(root))}>Remove</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 // The page shows the last snapshot, which the AWS_OPS binding took: it never talks to AWS itself, and
 // there is no key to find in it. Every open page changes when anyone syncs.
-import { Badge, Button, Page, Row, Select, Stack } from "flamingo/react";
+import { Badge, Button, Page, Row, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Stack } from "flamingo/react";
 import { Charts } from "./charts.jsx";
 import { Inventory } from "./inventory.jsx";
 import { Setup } from "./setup.jsx";
@@ -32,14 +32,19 @@ export default function App() {
             </p>
           </div>
           <Row gap="sm">
-            <Select
-              size="sm"
-              aria-label="AWS region"
-              value={region}
-              onChange={aws.setRegion}
-              options={regions.map((name) => ({ value: name, label: name }))}
-            />
-            <Button variant="primary" size="sm" disabled={!aws.canSync || aws.sync.pending} onClick={() => aws.sync.run()}>
+            <Select value={region} onValueChange={aws.setRegion}>
+              <SelectTrigger size="sm" aria-label="AWS region">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {regions.map((name) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button size="sm" disabled={!aws.canSync || aws.sync.pending} onClick={() => aws.sync.run()}>
               {aws.sync.pending ? "Syncing…" : "Sync from AWS"}
             </Button>
           </Row>

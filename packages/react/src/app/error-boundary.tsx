@@ -37,7 +37,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, { error: unknow
         <span>{message}</span>
         {/* An unknown error's hint is a default that says nothing about this one. */}
         {hint && code !== "INTERNAL_ERROR" ? <span>{hint}</span> : null}
-        <Button size="sm" onClick={this.#retry}>
+        <Button size="sm" variant="outline" onClick={this.#retry}>
           Try again
         </Button>
       </Empty>

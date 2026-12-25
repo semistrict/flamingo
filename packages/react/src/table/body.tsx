@@ -20,7 +20,7 @@ export function Body<Row>({ rows, columns, selected, onSelect, onRowClick }: Bod
         <tr key={row.id} data-selected={selected?.has(row.id) || undefined} {...(onRowClick ? opens(() => onRowClick(row.original)) : {})}>
           {selected ? (
             <td className="fl-table-check">
-              <Checkbox aria-label="Select" checked={selected.has(row.id)} onChange={(on) => onSelect(row.id, on)} />
+              <Checkbox aria-label="Select" checked={selected.has(row.id)} onCheckedChange={(on) => onSelect(row.id, on)} />
             </td>
           ) : null}
           {columns.map(({ id, cell, text, value, align }) => (

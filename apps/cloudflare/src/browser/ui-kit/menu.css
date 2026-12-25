@@ -19,7 +19,15 @@
   user-select: none;
 }
 
-.fl-menu-item[data-highlighted] {
+/* Something to do: an icon, the words, and at the right its keys. */
+.fl-menu-action,
+.fl-command-item {
+  justify-content: flex-start;
+  gap: 9px;
+}
+
+.fl-menu-item[data-highlighted],
+.fl-menu-item[data-popup-open] {
   background: var(--accent);
   color: var(--accent-foreground);
 }
@@ -58,6 +66,25 @@
   height: 1px;
   margin: 4px -4px;
   background: var(--border);
+}
+
+:is(.fl-menu-action, .fl-command-item) > :is(.fl-menu-shortcut, .fl-select-check, .fl-menu-more) {
+  margin-left: auto;
+}
+
+.fl-menu-more {
+  display: inline-flex;
+  color: var(--muted-foreground);
+}
+
+/* As far in as items with an icon. */
+.fl-menu-inset {
+  padding-left: 33px;
+}
+
+a.fl-menu-item {
+  color: inherit;
+  text-decoration: none;
 }
 
 .fl-menu-heading {
@@ -125,7 +152,8 @@
   white-space: nowrap;
 }
 
-.fl-select-trigger[data-placeholder] .fl-select-value {
+.fl-select-trigger[data-placeholder] .fl-select-value,
+.fl-select-placeholder {
   color: var(--muted-foreground);
 }
 

@@ -102,7 +102,7 @@ export function DataTable<Row extends object>({ data, columns: given, pageSize =
             <tr>
               {props.actions ? (
                 <th className="fl-table-check">
-                  <Checkbox aria-label="Select all" checked={found.length > 0 && found.every(({ id }) => selected.has(id))} onChange={(on) => select(found.map(({ id }) => id), on)} />
+                  <Checkbox aria-label="Select all" checked={found.length > 0 && found.every(({ id }) => selected.has(id))} onCheckedChange={(on) => select(found.map(({ id }) => id), on)} />
                 </th>
               ) : null}
               {columns.map((column) => (
@@ -121,7 +121,7 @@ export function DataTable<Row extends object>({ data, columns: given, pageSize =
       {data && rows.length > 0 && found.length === 0 ? (
         <Empty>
           Nothing fits.{" "}
-          <Button size="sm" onClick={() => change({ search: "", filters: {} })}>
+          <Button size="sm" variant="outline" onClick={() => change({ search: "", filters: {} })}>
             Show all
           </Button>
         </Empty>

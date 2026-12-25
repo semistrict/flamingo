@@ -33,7 +33,7 @@ export function Composer({ channel, thread }) {
     if (when !== null) {
       if (files.length || task !== null) throw new Error("A scheduled post has text and labels only");
       await target.schedule(text, parseWhen(when.trim()), options);
-      toast({ title: "Scheduled", description: "It is under tasks until it is sent." });
+      toast.success("Scheduled", { description: "It is under tasks until it is sent." });
       return;
     }
     options.attachments = await Promise.all(files.map((file) => db.uploadAsset(Asset.fromFile(file))));

@@ -26,7 +26,7 @@ export function Sidebar({ account, current }) {
           <b>{me?.login ?? (account.loading ? "Loading…" : "Not connected")}</b>
           {me && <div className="muted">{me.public_repos + (me.total_private_repos ?? 0)} repositories</div>}
         </div>
-        <Button className="menu-button" variant="ghost" icon={<Menu />} label="Inbox and repositories" aria-expanded={shown} onClick={() => setShown(!shown)} />
+        <Button variant="ghost" size="icon" className="menu-button" aria-label="Inbox and repositories" aria-expanded={shown} onClick={() => setShown(!shown)}><Menu /></Button>
       </div>
       <nav aria-label="Desk">
         <a className="nav-link" href="#/" aria-current={current ? undefined : "page"}>

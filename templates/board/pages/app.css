@@ -118,10 +118,9 @@ button.item, .open { cursor: pointer; }
 .task .row { margin-top: 10px; }
 
 .jump { align-self: start; margin-top: 10vh; }
-.jump .fl-dialog-close { display: none; }
-.jump .fl-dialog-body { padding: 10px; }
+.jump .fl-dialog-content { gap: 8px; padding: 10px; }
 .jump .fl-input { width: 100%; }
-.jump ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.jump ul { margin: 0; padding: 0; list-style: none; }
 .jump li { padding: 7px 10px; cursor: pointer; }
 .jump li[aria-selected="true"] { background: var(--muted); }
 

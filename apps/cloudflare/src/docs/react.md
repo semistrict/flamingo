@@ -32,10 +32,10 @@ export default function App() {
         <h1>Tasks</h1>
         <Row nowrap>
           <Input value={title} onChange={(event) => setTitle(event.target.value)} aria-label="New task" />
-          <Button variant="primary" onClick={() => add.run()} disabled={!title || add.pending}>Add</Button>
+          <Button onClick={() => add.run()} disabled={!title || add.pending}>Add</Button>
         </Row>
         {!tasks.loading && tasks.records.length === 0 && <Empty>Nothing to do</Empty>}
-        {tasks.records.map((task) => <Card key={task.id} title={task.data.title} />)}
+        {tasks.records.map((task) => <Card key={task.id}>{task.data.title}</Card>)}
       </Stack>
     </Page>
   );
@@ -119,17 +119,69 @@ Check `loading` before you say that there is nothing: until the first answer, `r
 
 They follow the organization's theme in light and dark, work with the keyboard and screen readers, and fit a phone.
 Use them before you write your own.
+Their parts and props are those of [shadcn/ui](https://ui.shadcn.com/docs/components)'s Base UI components, so what you know from there works here.
+All of them come from `flamingo/react`: there are no files to add, and no Tailwind.
 
 | | |
 | :--- | :--- |
-| Layout | `Page`, `Stack` and `Row` (`gap="xs"` to `"lg"`; `between`, `nowrap`), `Card` (`title`, `description`, `actions`, `footer`), `Table` (rows as in HTML), `Tabs` (`tabs={[{ value, label, content }]}`) |
-| Controls | `Button` (`variant="primary"`, `"secondary"`, `"ghost"` or `"destructive"`, `size`, `icon`, `label`), `Input`, `Textarea`, `Select` (`options={[{ value, label }]}`), `Switch`, `Checkbox`. Put `Field` (`label`, `hint`, `error`) around a control |
-| Popups | `Dialog` (`open`, `onClose`, `title`, `footer`, `onSubmit`), `Sheet` (the same, along the side of the page, with room for a record's details), `Menu` (`trigger`, `items={[{ label, onSelect }]}`), `Popover` (`trigger`), `Tooltip` (`content`), and the functions `toast({ title })` and `await confirm({ title, destructive: true })` |
-| Display | `Badge` (`variant`), `Stat` (`label`, `value`, `delta`), `Empty`, `Skeleton`, `Kbd`, `RelativeTime` (`at`) |
+| Layout | `Page`, `Stack` and `Row` (`gap="xs"` to `"lg"`; `between`, `nowrap`), `Card` (`CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter`), `Table` (`TableHeader`, `TableBody`, `TableRow`, `TableHead`, `TableCell`), `Tabs` (`TabsList`, `TabsTrigger`, `TabsContent`), `Separator` |
+| Controls | `Button` (`variant`: `"outline"`, `"secondary"`, `"ghost"`, `"destructive"`, `"link"`, or none for the main one; `size`: `"sm"`, `"lg"`, `"icon"`), `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Label`, and `Field` (`FieldLabel`, `FieldDescription`, `FieldError`) around a control |
+| Popups | `Dialog` and `Sheet` (`…Trigger`, `…Content`, `…Header`, `…Title`, `…Footer`, `…Close`), `DropdownMenu` (`…Trigger`, `…Content`, `…Item`, `…Separator`), `Popover`, `Tooltip`, and the functions `toast("Saved")`, `toast.error("Not sent", { description })` and `await confirm({ title, destructive: true })` |
+| Display | `Badge` (`variant`: also `"success"`, `"warning"`, `"info"`), `Stat` (`label`, `value`, `delta`), `Empty` (a text, or `EmptyHeader`, `EmptyTitle`, `EmptyContent`), `Skeleton`, `Kbd`, `RelativeTime` (`at`) |
 | Text | `Markdown`, `Code` (`lang`, `file`, `mark="2,4-6"`), `Diagram` |
 
-- `onChange` of `Input` and `Textarea` gets an event, as in React. `Select`, `Tabs`, `Switch` and `Checkbox` call it with the new value.
-- Every component takes `className` and `style`. For looks of your own, use the theme's variables, such as `var(--card)` and `var(--muted-foreground)`: see [Styling & Themes](hosted-sites.md#9-consistent-styling-organization-themes).
+```jsx
+const [open, setOpen] = useState(false);
+const add = useAction(async (event) => {
+  event.preventDefault();
+  await db.collection("tasks").create({ title, state });
+  setOpen(false);
+}, { success: "Added" });
+
+<Dialog open={open} onOpenChange={setOpen}>
+  <DialogTrigger render={<Button />}><Plus /> New task</DialogTrigger>
+  <DialogContent>
+    <form onSubmit={add.run}>
+      <DialogHeader><DialogTitle>New task</DialogTitle></DialogHeader>
+      <Field>
+        <FieldLabel>Title</FieldLabel>
+        <Input value={title} onChange={(event) => setTitle(event.target.value)} />
+        <FieldError>{title.length > 80 && "At most 80 characters"}</FieldError>
+      </Field>
+      <Field>
+        <FieldLabel>State</FieldLabel>
+        <Select value={state} onValueChange={setState}>
+          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {STATES.map(({ id, name }) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </Field>
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button disabled={add.pending}>Add</Button>
+      </DialogFooter>
+    </form>
+  </DialogContent>
+</Dialog>
+
+<DropdownMenu>
+  <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="More" />}><Ellipsis /></DropdownMenuTrigger>
+  <DropdownMenuContent align="end">
+    <DropdownMenuItem onClick={rename}>Rename</DropdownMenuItem>
+    <DropdownMenuItem variant="destructive" onClick={remove}>Delete</DropdownMenuItem>
+  </DropdownMenuContent>
+</DropdownMenu>
+
+<Label><Checkbox checked={task.data.done} onCheckedChange={(done) => save({ done })} /> Done</Label>
+```
+
+- **What changes a value:** `Input` and `Textarea` have React's `onChange`, with an event. `Select` and `Tabs` have `onValueChange`, `Switch` and `Checkbox` `onCheckedChange`, and what opens has `onOpenChange`, each with the new value.
+- **To be another element,** a trigger, a `Button` or a menu's item takes `render={<Button />}`, or `asChild` with that element in it: `<Button render={<a href="/tasks" />}>All tasks</Button>`.
+- **A `Field`** ties its label, description and error to the control in it: no `id` or `htmlFor`. A `FieldError` without anything in it is not there.
+- **A `Select`** shows the label of what is chosen by itself, and an item's value may also be a number or null. If your `SelectItem`s are in a component of your own, give the select `items={[{ value, label }]}` too.
+- **`Button`** in a form sends it, as in HTML: add `type="button"` to one that does not. `DialogClose` needs none.
+- Every component takes `className` and `style`. For looks of your own, use the theme's variables, such as `var(--card)` and `var(--muted-foreground)`: see [Styling & Themes](hosted-sites.md#9-consistent-styling-organization-themes). Classes of Tailwind do nothing here.
 - `<Markdown>{comment.body}</Markdown>` is safe for what others wrote.
 
 Do not build a phone version of your own: on a phone, dialogs and sheets come up from the bottom and can be swiped away, and controls are of a size for fingers.
@@ -177,7 +229,7 @@ import Rocket from "flamingo/icons/rocket";
 <Chart type="line" data={visits} x="day" y={["web", "app"]} labels={{ web: "Website", app: "App" }} aria-label="Visits by day" />
 <Chart data={costs} x="month" y="total" series="team" stacked format={{ style: "currency", currency: "EUR" }} aria-label="Costs by team" />
 <Stat label="Signups" value={<>1,204 <Sparkline values={lastWeek} /></>} />
-<Button icon={<Rocket />}>Launch</Button>
+<Button><Rocket /> Launch</Button>
 ```
 
 - **`Chart`** draws `type="bar"` (the default), `"line"`, `"area"` and `"donut"` in the theme's colors, with a legend, tooltips, keyboard control and a table for screen readers. `aria-label` is required.
@@ -185,7 +237,7 @@ import Rocket from "flamingo/icons/rocket";
 - **Several series:** give `y` several fields, or name the field that tells rows apart with `series`. `stacked` (or `"percent"`) puts them on top of each other, and `horizontal` suits long names.
 - **While the data loads,** pass `undefined`: `data={tasks.loading ? undefined : rows}`. The chart shows that it is loading.
 - **Any other chart** (scatter plot, histogram, heatmap, tree, flow): `<Plot definition={defineChart({ marks, scales })} />`, with the marks and scales of [TanStack Charts](https://tanstack.com/charts), which `flamingo/charts` exports.
-- **An icon** has the size and the color of the text around it. One without words needs a name: `<Button icon={<Trash2 />} label="Delete" />`.
+- **An icon** has the size and the color of the text around it. One without words needs a name: `<Button size="icon" aria-label="Delete"><Trash2 /></Button>`.
 
 ## Tables of Records
 
@@ -222,15 +274,13 @@ const orders = useLive("orders", { orderBy: [{ field: "createdAt", dir: "desc" }
 import { parseCsv, toCsv } from "flamingo/csv";
 
 <Input type="file" accept=".csv" onChange={async (event) => setRows(parseCsv(await event.target.files[0].text()))} />
-<Button onClick={() => site.download(toCsv(rows), "orders.csv")}>Export</Button>
+<Button variant="outline" onClick={() => site.download(toCsv(rows), "orders.csv")}>Export</Button>
 ```
 
 - **`parseCsv(text)`** gives an object for each line, named by the first one: `{ Customer: "Ada", Total: "12.50" }`. It knows commas, semicolons, tabs and quotes. Every value is a text: turn numbers into numbers yourself, and show people what is wrong before you write anything.
 - **`toCsv(rows, columns)`** opens in Excel as it is. `columns` is `[{ header, value: (row) => … }]`; without it, every field is one.
 
 ## Finding by Typing
-
-The parts of these are named as in shadcn/ui.
 
 ```jsx
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "flamingo/command";
@@ -248,7 +298,8 @@ useShortcuts({ "mod+k": () => setOpen(true) });
   </CommandList>
 </CommandDialog>
 
-<Field label="City">
+<Field>
+  <FieldLabel>City</FieldLabel>
   <Combobox items={cities} value={city} onValueChange={setCity}>
     <ComboboxInput placeholder="Search cities" />
     <ComboboxContent>
@@ -267,7 +318,7 @@ useShortcuts({ "mod+k": () => setOpen(true) });
 ```jsx
 import { Calendar, DatePicker } from "flamingo/calendar";
 
-<Field label="Due"><DatePicker value={task.data.due} onChange={(due) => save({ due })} /></Field>
+<Field><FieldLabel>Due</FieldLabel><DatePicker value={task.data.due} onChange={(due) => save({ due })} /></Field>
 <Calendar mode="range" selected={range} onSelect={setRange} disabled={{ before: new Date() }} />
 ```
 
@@ -279,7 +330,7 @@ import { Calendar, DatePicker } from "flamingo/calendar";
 ```jsx
 import { Editor } from "flamingo/editor";
 
-<Field label="Notes"><Editor value={notes} onChange={setNotes} placeholder="What was decided?" /></Field>
+<Field><FieldLabel>Notes</FieldLabel><Editor value={notes} onChange={setNotes} placeholder="What was decided?" /></Field>
 <Markdown>{meeting.data.notes}</Markdown>
 ```
 

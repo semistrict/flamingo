@@ -1,7 +1,7 @@
 /** `flamingo/3d`: a scene of its own shapes, and a model from a file. */
 import { useEffect, useRef, useState } from "react";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
-import { Badge, Button, Card, Page, Stack } from "../src/index.ts";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Page, Stack } from "../src/index.ts";
 import { Edges, Html, Model, Scene, THREE, useFrame, useThemeColor } from "../src/3d/index.ts";
 
 const FLOORS = [
@@ -16,11 +16,21 @@ export function ThreeD() {
     <Page>
       <title>flamingo/3d</title>
       <div className="fl-grid">
-        <Card title="Shapes">
-          <Building />
+        <Card>
+          <CardHeader>
+            <CardTitle>Shapes</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Building />
+          </CardContent>
         </Card>
-        <Card title="A model">
-          <Turning />
+        <Card>
+          <CardHeader>
+            <CardTitle>A model</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Turning />
+          </CardContent>
         </Card>
       </div>
       {/* To scroll past them. */}
@@ -40,7 +50,7 @@ function Building() {
             <boxGeometry />
             <meshStandardMaterial color={name === chosen ? marked : plain} roughness={0.5} />
             <Edges color="black" />
-            {name === chosen ? <Html center position={[0, 0, 0.6]}><Badge>{name}: {people}</Badge></Html> : null}
+            {name === chosen ? <Html center position={[0, 0, 0.6]}><Badge variant="secondary">{name}: {people}</Badge></Html> : null}
           </mesh>
         ))}
       </Scene>
@@ -60,7 +70,7 @@ function Turning() {
         {turns ? <Turn target={group} /> : null}
         <group ref={group}>{file ? <Model src={file} /> : null}</group>
       </Scene>
-      <Button onClick={() => setTurns(!turns)}>{turns ? "Stop" : "Turn"}</Button>
+      <Button variant="outline" onClick={() => setTurns(!turns)}>{turns ? "Stop" : "Turn"}</Button>
     </Stack>
   );
 }

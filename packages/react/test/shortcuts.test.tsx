@@ -1,7 +1,7 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { Dialog, Menu, Select, useShortcuts, type Shortcuts } from "../src/index.ts";
+import { Dialog, DialogContent, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, SelectTrigger, SelectValue, useShortcuts, type Shortcuts } from "../src/index.ts";
 import { renderApp } from "./support/render-app.tsx";
 
 const press = (target: Element, key: string, held: { metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean } = {}) => fireEvent.keyDown(target, { key, ...held });
@@ -49,7 +49,7 @@ describe("useShortcuts", () => {
       { c: run, Escape: run, "mod+k": run },
       <>
         <input aria-label="Title" />
-        <Select aria-label="Status" value="a" onChange={() => {}} options={[{ value: "a", label: "A" }]} />
+        <Select value="a"><SelectTrigger aria-label="Status"><SelectValue /></SelectTrigger></Select>
         <input type="checkbox" aria-label="Done" />
       </>,
     );
@@ -86,8 +86,8 @@ describe("useShortcuts", () => {
       useShortcuts({ Escape: run, j: run });
       return (
         <>
-          <Dialog open={open} onClose={() => setOpen(false)} title="New issue" />
-          <Menu trigger={<button>More</button>} items={[{ label: "Edit", onSelect() {} }]} />
+          <Dialog open={open} onOpenChange={setOpen}><DialogContent aria-label="New issue">It is yours.</DialogContent></Dialog>
+          <DropdownMenu><DropdownMenuTrigger>More</DropdownMenuTrigger><DropdownMenuContent><DropdownMenuItem>Edit</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
         </>
       );
     });

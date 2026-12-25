@@ -152,3 +152,22 @@
     transform: translateY(0) scale(1);
   }
 }
+
+.fl-toast > .fl-btn {
+  align-self: center;
+}
+
+.fl-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in oklab, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: fl-spin 700ms linear infinite;
+}
+
+@keyframes fl-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}

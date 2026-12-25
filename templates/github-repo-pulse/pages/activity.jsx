@@ -1,13 +1,25 @@
-import { Card, Empty, Tabs } from "flamingo/react";
+import { Card, Empty, Tabs, TabsContent, TabsList, TabsTrigger } from "flamingo/react";
 import { DataTable } from "flamingo/table";
 import { SECTIONS } from "./sections.jsx";
 
 /** The lists of what is open. There is no `activity` while it loads, or when it could not be loaded. */
 export function Activity({ activity, failed }) {
-  const tabs = SECTIONS.map((section) => ({ value: section.list, label: section.label, content: <Section {...section} items={activity?.[section.list]} failed={failed} /> }));
   return (
     <Card>
-      <Tabs tabs={tabs} aria-label="Repository activity" />
+      <Tabs defaultValue={SECTIONS[0].list}>
+        <TabsList aria-label="Repository activity">
+          {SECTIONS.map((section) => (
+            <TabsTrigger key={section.list} value={section.list}>
+              {section.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {SECTIONS.map((section) => (
+          <TabsContent key={section.list} value={section.list}>
+            <Section {...section} items={activity?.[section.list]} failed={failed} />
+          </TabsContent>
+        ))}
+      </Tabs>
     </Card>
   );
 }

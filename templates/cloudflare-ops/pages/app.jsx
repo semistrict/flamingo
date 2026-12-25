@@ -1,6 +1,6 @@
 // The page shows the last snapshot, which the CLOUDFLARE binding took: it never talks to Cloudflare
 // itself, and there is no token to find in it. Every open page changes when anyone syncs.
-import { Badge, Button, Page, Row, Select, Stack } from "flamingo/react";
+import { Badge, Button, Page, Row, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Stack } from "flamingo/react";
 import { Charts } from "./charts.jsx";
 import { Inventory } from "./inventory.jsx";
 import { Setup } from "./setup.jsx";
@@ -29,16 +29,19 @@ export default function App() {
             </p>
           </div>
           <Row gap="sm">
-            <Select
-              size="sm"
-              aria-label="Cloudflare account"
-              placeholder="Select account"
-              disabled={!accounts.length}
-              value={accountId ?? null}
-              onChange={cloudflare.setAccountId}
-              options={accounts.map(({ data }) => ({ value: data.accountId, label: data.name }))}
-            />
-            <Button variant="primary" size="sm" disabled={!cloudflare.canSync || sync.pending} onClick={() => sync.run()}>
+            <Select disabled={!accounts.length} value={accountId ?? null} onValueChange={cloudflare.setAccountId}>
+              <SelectTrigger size="sm" aria-label="Cloudflare account">
+                <SelectValue placeholder="Select account" />
+              </SelectTrigger>
+              <SelectContent>
+                {accounts.map(({ data }) => (
+                  <SelectItem key={data.accountId} value={data.accountId}>
+                    {data.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button size="sm" disabled={!cloudflare.canSync || sync.pending} onClick={() => sync.run()}>
               {sync.pending ? "Syncing…" : "Sync from Cloudflare"}
             </Button>
           </Row>

@@ -44,7 +44,7 @@ export function Comments({ issue }) {
             if ((event.metaKey || event.ctrlKey) && event.key === "Enter") event.currentTarget.form.requestSubmit();
           }}
         />
-        <Button size="sm" variant="primary" disabled={post.pending || !text.trim()}>
+        <Button size="sm" disabled={post.pending || !text.trim()}>
           {post.pending ? "Posting…" : "Comment"}
         </Button>
       </form>

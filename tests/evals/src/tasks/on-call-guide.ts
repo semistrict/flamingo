@@ -34,11 +34,15 @@ shopctl rollback --to previous
 
 const APP = GUIDE.replace("# On-call guide\n", 'import { OnCall } from "./on-call";\n\n# On-call guide\n').replace("## Who is on call\n", "## Who is on call\n\n<OnCall />\n");
 
-const ON_CALL = `import { Card, useLive } from "flamingo/react";
+const ON_CALL = `import { Card, CardDescription, CardHeader, CardTitle, useLive } from "flamingo/react";
 
 export function OnCall() {
   const { records } = useLive("rota", { where: { current: { $eq: true } } });
-  return records.map(({ id, data }) => <Card key={id} title={data.name} description={data.phone} />);
+  return records.map(({ id, data }) => (
+    <Card key={id}>
+      <CardHeader><CardTitle>{data.name}</CardTitle><CardDescription>{data.phone}</CardDescription></CardHeader>
+    </Card>
+  ));
 }
 `;
 

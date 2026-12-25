@@ -1,22 +1,17 @@
 import { Switch as Base } from "@base-ui/react/switch";
-import { ToggleLabel, useToggleControl, type ToggleProps } from "./toggle.tsx";
+import { classNames } from "../class-names.ts";
+import { useFieldControl } from "./field.tsx";
+import { reportMisnamed } from "./misnamed.ts";
+import type { ToggleProps } from "./toggle.ts";
 
 export type SwitchProps = ToggleProps;
 
-/** Something that is on or off, and changes at once. */
-export function Switch({ checked, onChange, children, className, ...props }: SwitchProps) {
-  const control = useToggleControl({ ...props, children });
+/** Something that is on or off, and changes at once. Its words go beside it: `<Label><Switch checked={on} onCheckedChange={setOn} /> Loud</Label>`. */
+export function Switch({ onCheckedChange, className, ...props }: SwitchProps) {
+  reportMisnamed("Switch", props, { onChange: "onCheckedChange={(checked) => …}", children: "<Label><Switch /> Loud</Label>" });
   return (
-    <ToggleLabel
-      className={className}
-      disabled={props.disabled}
-      control={
-        <Base.Root {...props} {...control} checked={checked} onCheckedChange={(next) => onChange(next)} className="fl-switch">
-          <Base.Thumb className="fl-switch-thumb" />
-        </Base.Root>
-      }
-    >
-      {children}
-    </ToggleLabel>
+    <Base.Root {...props} {...useFieldControl(props)} onCheckedChange={(checked) => onCheckedChange?.(checked)} className={classNames("fl-switch", className)}>
+      <Base.Thumb className="fl-switch-thumb" />
+    </Base.Root>
   );
 }

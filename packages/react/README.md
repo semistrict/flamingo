@@ -6,7 +6,7 @@ a page loads only when its code imports them: [charts](#charts), [icons](#icons)
 A site can also be [a document](#documents-in-mdx).
 
 ```tsx
-import { Button, Card, Empty, Page, Skeleton, Stack, useAction, useLive, useSite } from "flamingo/react";
+import { Button, Card, CardAction, CardHeader, CardTitle, Empty, Page, Skeleton, Stack, useAction, useLive, useSite } from "flamingo/react";
 
 interface Task {
   title: string;
@@ -26,7 +26,14 @@ export default function App() {
         {loading && <Skeleton height={120} />}
         {!loading && records.length === 0 && <Empty>Nothing to do</Empty>}
         {records.map((task) => (
-          <Card key={task.id} title={task.data.title} actions={<Button size="sm" onClick={() => finish.run(task.id)}>Finish</Button>} />
+          <Card key={task.id}>
+            <CardHeader>
+              <CardTitle>{task.data.title}</CardTitle>
+              <CardAction>
+                <Button size="sm" onClick={() => finish.run(task.id)}>Finish</Button>
+              </CardAction>
+            </CardHeader>
+          </Card>
         ))}
       </Stack>
     </Page>
@@ -57,9 +64,13 @@ A site served by Flamingo needs no build and no installation: `flamingo/react` a
 
 ## Components
 
-- **Layout:** `Page`, `Stack`, `Row`, `Card`, `Table`, `Tabs`
-- **Controls:** `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`. `onChange` of `Input` and `Textarea` is React's; the others are called with the value.
-- **Popups:** `Dialog`, `Sheet` (a panel at the side), `Menu`, `Popover`, `Tooltip`, and the functions `toast()` and `confirm()`
+Their parts, names and props are those of [shadcn/ui](https://ui.shadcn.com/docs/components)'s Base UI components:
+`<Card><CardHeader><CardTitle>…`, `<DialogTrigger render={<Button />}>`, `onValueChange`. A prop that is another
+library's, or one of an earlier version, is reported in the console with what to write.
+
+- **Layout:** `Page`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Separator`
+- **Controls:** `Button`, `Field`, `Label`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`
+- **Popups:** `Dialog`, `Sheet` (a panel at the side), `DropdownMenu`, `Popover`, `Tooltip`, and the functions `toast()`, with [Sonner](https://sonner.emilkowal.ski)'s options, and `confirm()`
 - **Display:** `Badge`, `Stat`, `Empty`, `Skeleton`, `Kbd`, `RelativeTime`
 - **Text:** `Markdown` (with the HTML that READMEs use, and safe for what others wrote), `Code`, `Diagram` (Mermaid). Each loads what it needs when it is first shown.
 
@@ -89,7 +100,7 @@ scatter plot, a histogram or a heatmap, give `Plot` a `definition` made of the m
 ```tsx
 import Rocket from "flamingo/icons/rocket";
 
-<Button icon={<Rocket />}>Launch</Button>
+<Button><Rocket /> Launch</Button>
 ```
 
 There is one for each name on [lucide.dev/icons](https://lucide.dev/icons). `size` is by default a little more than the
@@ -125,8 +136,6 @@ and `toCsv(rows, columns)` a text for `site.download()`.
 
 ## Command palette, combobox and calendar
 
-Their parts are named as in [shadcn/ui](https://ui.shadcn.com), and look like the rest of the kit.
-
 ```tsx
 import { Calendar, DatePicker } from "flamingo/calendar";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "flamingo/combobox";
@@ -150,7 +159,7 @@ import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, C
   </ComboboxContent>
 </Combobox>
 
-<Field label="Due"><DatePicker value={task.due} onChange={(due) => save(due)} /></Field>
+<Field><FieldLabel>Due</FieldLabel><DatePicker value={task.due} onChange={(due) => save(due)} /></Field>
 <Calendar mode="range" selected={range} onSelect={setRange} />
 ```
 
@@ -162,7 +171,8 @@ import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, C
 ```tsx
 import { Editor } from "flamingo/editor";
 
-<Field label="Notes">
+<Field>
+  <FieldLabel>Notes</FieldLabel>
   <Editor value={notes} onChange={setNotes} placeholder="What happened?" />
 </Field>
 ```
@@ -295,6 +305,10 @@ page without it, which the tests check.
 - `pnpm run gallery` serves a page with every component, in the frame and under the security policy of a real site.
 - `node gallery/look.ts <directory>` uses that page by keyboard in Chrome, and saves pictures of it in four themes
   at 390 and 1200 pixels.
+
+A component that shadcn/ui has too gets its names, parts and props, so that what people and agents know from there
+works here. Its source is at `https://ui.shadcn.com/r/styles/base-nova/<name>.json`. What it does with Tailwind,
+we do with the `fl-` classes.
 
 The styles are in `apps/cloudflare/src/browser/ui-kit/`, one file for each group of components. How to mix
 colors in them is at the top of `ui-kit.css`.

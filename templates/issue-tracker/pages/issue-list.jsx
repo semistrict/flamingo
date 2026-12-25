@@ -23,9 +23,9 @@ export function IssueList({ issues, selectedKey, onOpen, onCreate, searching }) 
             {isOpen ? <ChevronDown /> : <ChevronRight />}
             <Mark of={status} />
             {status.label}
-            <Badge>{rows.length}</Badge>
+            <Badge variant="secondary">{rows.length}</Badge>
           </button>
-          <Button size="sm" variant="ghost" icon={<Plus />} label={`Add to ${status.label}`} onClick={() => onCreate(status.id)} />
+          <Button variant="ghost" size="icon-sm" aria-label={`Add to ${status.label}`} onClick={() => onCreate(status.id)}><Plus /></Button>
         </header>
         {isOpen && rows.map((issue) => <IssueRow key={issue.id} issue={issue} selected={issue.data.identifier === selectedKey} onOpen={onOpen} />)}
       </section>
@@ -46,12 +46,12 @@ function IssueRow({ issue, selected, onOpen }) {
       <div className="issue-meta">
         <LabelBadges issue={issue} />
         {project && (
-          <Badge>
+          <Badge variant="secondary">
             <Dot color={project.data.color} />
             {project.data.name}
           </Badge>
         )}
-        {estimate ? <Badge>{estimate}</Badge> : null}
+        {estimate ? <Badge variant="secondary">{estimate}</Badge> : null}
         <Assignee issue={issue} />
       </div>
     </div>

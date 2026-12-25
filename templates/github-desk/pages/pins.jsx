@@ -15,7 +15,8 @@ export function PinButton({ repo }) {
   const unpin = useAction(() => pins.delete(id), { success: `Unpinned ${repo}` });
 
   return (
-    <Button icon={pinned ? <PinOff /> : <Pin />} onClick={() => (pinned ? unpin : pin).run()}>
+    <Button variant="outline" onClick={() => (pinned ? unpin : pin).run()}>
+      {pinned ? <PinOff /> : <Pin />}
       {pinned ? "Unpin" : "Pin"}
     </Button>
   );

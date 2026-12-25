@@ -13,9 +13,9 @@ export function TaskCard({ task, onOpen }) {
       <h3>{title ?? task.id}</h3>
       <p className="muted clamp">{withoutMarks(proof || body)}</p>
       <Row gap="xs">
-        <Badge>#{channelOf(task)}</Badge>
+        <Badge variant="secondary">#{channelOf(task)}</Badge>
         {labels.map((label) => (
-          <Badge key={label}>{label}</Badge>
+          <Badge variant="secondary" key={label}>{label}</Badge>
         ))}
         {reviewApproved && <Badge variant="success">Approved</Badge>}
       </Row>

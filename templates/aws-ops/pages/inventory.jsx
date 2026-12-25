@@ -1,15 +1,26 @@
-import { Card, Empty, Tabs, useViewer } from "flamingo/react";
+import { Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Tabs, TabsContent, TabsList, TabsTrigger, useViewer } from "flamingo/react";
 import { DataTable } from "flamingo/table";
 import { SECTIONS } from "./sections.jsx";
 import { useInventory } from "./use-aws.js";
 
 export function Inventory() {
   const viewer = useViewer();
-  const tabs = SECTIONS.map((section) => ({ value: section.collection, label: section.label, content: <Section {...section} /> }));
-
   return (
     <Card>
-      <Tabs tabs={tabs} aria-label="AWS inventory" />
+      <Tabs defaultValue={SECTIONS[0].collection}>
+        <TabsList aria-label="AWS inventory">
+          {SECTIONS.map((section) => (
+            <TabsTrigger key={section.collection} value={section.collection}>
+              {section.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {SECTIONS.map((section) => (
+          <TabsContent key={section.collection} value={section.collection}>
+            <Section {...section} />
+          </TabsContent>
+        ))}
+      </Tabs>
       <p className="muted">Signed in as {viewer?.name ?? "a visitor"}</p>
     </Card>
   );
@@ -26,8 +37,10 @@ function Section({ label, collection, orderBy, columns, empty }) {
       exportAs={`${collection}.csv`}
       empty={
         <Empty>
-          <strong>{empty}</strong>
-          Sync from AWS to fill this in.
+          <EmptyHeader>
+            <EmptyTitle>{empty}</EmptyTitle>
+            <EmptyDescription>Sync from AWS to fill this in.</EmptyDescription>
+          </EmptyHeader>
         </Empty>
       }
     />

@@ -1,9 +1,6 @@
-import type { ComponentProps } from "react";
-import { classNames } from "../class-names.ts";
-
-export type KbdProps = ComponentProps<"kbd">;
+import { part } from "./part.tsx";
 
 /** A key to press. */
-export function Kbd({ className, ...props }: KbdProps) {
-  return <kbd {...props} className={classNames("fl-kbd", className)} />;
-}
+export const Kbd = part("Kbd", "kbd", "fl-kbd");
+/** Keys to press together. */
+export const KbdGroup = part("KbdGroup", "kbd", "fl-kbd-group");
