@@ -107,29 +107,26 @@ describe("Console UX fixes — pure helpers", () => {
     expect(afterTabSwitch.map((e) => e.seq)).toEqual([11]);
   });
 
-  it("preserves CLI/MCP stylesheets when saving org theme from the settings form", () => {
-    const payload = buildOrgThemePayload(
-      {
-        appearance: "system",
-        darkColors: { primary: "#ff5588" },
-        lightColors: { primary: "#cc2255" },
-        fontSans: "",
-        fontMono: "",
-        googleFonts: "",
-        radius: "0.5rem",
-        guidelines: "Keep it crisp.",
-        customCss: "",
-      },
-      {
-        appearance: "dark",
-        stylesheets: ["@acme/tokens/dist/tokens.css", "@acme/theme/base.css"],
-      },
-    );
+  it("makes an org theme from the settings form", () => {
+    const payload = buildOrgThemePayload({
+      appearance: "system",
+      darkColors: { primary: "#ff5588" },
+      lightColors: { primary: "#cc2255" },
+      fontSans: "",
+      fontMono: "",
+      googleFonts: "",
+      radius: "0.5rem",
+      guidelines: "Keep it crisp.",
+      customCss: "",
+    });
 
-    expect(payload.appearance).toBe("system");
-    expect(payload.darkColors).toEqual({ primary: "#ff5588" });
-    expect(payload.lightColors).toEqual({ primary: "#cc2255" });
-    expect(payload.stylesheets).toEqual(["@acme/tokens/dist/tokens.css", "@acme/theme/base.css"]);
+    expect(payload).toEqual({
+      appearance: "system",
+      darkColors: { primary: "#ff5588" },
+      lightColors: { primary: "#cc2255" },
+      radius: "0.5rem",
+      guidelines: "Keep it crisp.",
+    });
   });
 
   it("preserves full deep-link query params in login redirect URLs", () => {

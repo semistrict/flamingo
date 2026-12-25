@@ -25,7 +25,7 @@ export const ORG_INBOX_COMMANDS = [
       "`members` — the people in the organization, with their count, names, emails and roles; `source` says whether that is everyone (`directory`) or only those who have signed in to Flamingo so far (`sign_ins`);",
       "`teams` — list organization teams or supply `teamId` to see a team’s members and site roles;",
       "`workspace` — the signed-in user's starred sites, recently opened sites, recently edited sites, and unread inbox count;",
-      "`theme` — resolved `:root` CSS variables, appearance, fonts, stylesheets, org design guidelines, and hosted-site layout rules (call before authoring hosted sites);",
+      "`theme` — resolved `:root` CSS variables, appearance, fonts, org design guidelines, and hosted-site layout rules (call before authoring hosted sites);",
       "`audit_log` — immutable organization audit log (newest first, supports `action`, `resourceType`, `resourceId`, `actorId`, `since`, `until`, `limit`, `cursor`);",
       "`usage` — operation accounting (`op.read`/`write`/`delete`, `rt.event`, `asset`, `mcp`) and remaining org quotas (optional `siteId`; requires `billing:read`).",
     ].join(" "),
@@ -92,7 +92,7 @@ export const ORG_INBOX_COMMANDS = [
     title: "Manage Organization Settings",
     description: [
       "Update organization-level settings (requires organization `admin` role and `org:manage` scope):",
-      "`action: 'set_theme'` — set hosted-page styling (`theme`: appearance, `:root` overrides, fonts, stylesheets, customCss, guidelines) or pass `theme: null` to reset to Flamingo defaults.",
+      "`action: 'set_theme'` — set hosted-page styling (`theme`: appearance, `:root` overrides, fonts, customCss, guidelines) or pass `theme: null` to reset to Flamingo defaults.",
     ].join(" "),
     requiredScopes: ["org:manage"],
     authorize: async (backend, auth) => {
