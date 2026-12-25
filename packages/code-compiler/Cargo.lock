@@ -134,12 +134,15 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
  "oxc_codegen",
  "oxc_diagnostics",
  "oxc_isolated_declarations",
  "oxc_parser",
  "oxc_semantic",
  "oxc_span",
+ "oxc_str",
  "oxc_transformer",
  "wasm-bindgen",
 ]

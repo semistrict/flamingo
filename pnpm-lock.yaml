@@ -184,7 +184,14 @@ importers:
         version: 0.28.2
 
   packages/code-compiler:
+    dependencies:
+      '@flamingo/protocol':
+        specifier: workspace:*
+        version: link:../protocol
     devDependencies:
+      '@flamingo/core':
+        specifier: workspace:*
+        version: link:../core
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7

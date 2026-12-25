@@ -14,12 +14,15 @@ path = "src/lib.rs"
 # oxc-browserslist (through oxc_transformer) links js-sys on wasm32, so the module is a wasm-bindgen one.
 js-sys = "0.3.107"
 oxc_allocator = "0.162.0"
+oxc_ast = "0.162.0"
+oxc_ast_visit = "0.162.0"
 oxc_codegen = { version = "0.162.0", default-features = false }
 oxc_diagnostics = "0.162.0"
 oxc_isolated_declarations = "0.162.0"
 oxc_parser = "0.162.0"
 oxc_semantic = "0.162.0"
 oxc_span = "0.162.0"
+oxc_str = "0.162.0"
 oxc_transformer = "0.162.0"
 wasm-bindgen = "0.2.130"
 

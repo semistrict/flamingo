@@ -1,16 +1,16 @@
-//! Flamingo's code compiler: TypeScript to JavaScript (types erased, never checked) and a module's
-//! declarations (as with `isolatedDeclarations`), with oxc, for wasm.
+//! Flamingo's code compiler, with oxc, for wasm: TypeScript and JSX to JavaScript (types erased,
+//! never checked). This file is what JavaScript calls. `module` compiles a module on its own
+//! (`code_execute` code, stored bindings), and `site` the modules of a site's app.
 
-use js_sys::{Array, Object, Reflect};
-use oxc_allocator::Allocator;
-use oxc_codegen::{Codegen, CodegenOptions, CommentOptions};
-use oxc_diagnostics::OxcDiagnostic;
-use oxc_isolated_declarations::{IsolatedDeclarations, IsolatedDeclarationsOptions};
-use oxc_parser::Parser;
-use oxc_semantic::SemanticBuilder;
-use oxc_span::SourceType;
-use oxc_transformer::{TransformOptions, Transformer};
+mod js;
+mod module;
+mod position;
+mod site;
+
+use js_sys::Array;
 use wasm_bindgen::prelude::*;
+
+use crate::js::{array, object, set, string_property, strings};
 
 /// `source` (TypeScript; JavaScript is TypeScript too) as JavaScript, or why it does not compile:
 /// `{ ok: true, js, declarations?, warnings? }` or `{ ok: false, errors }`. With `declarations`,
@@ -18,7 +18,7 @@ use wasm_bindgen::prelude::*;
 /// message is `line:column: message`.
 #[wasm_bindgen]
 pub fn compile(source: &str, declarations: bool) -> JsValue {
-    match compile_module(source, declarations) {
+    match module::compile(source, declarations) {
         Ok(compiled) => {
             let out = object(&[("ok", JsValue::TRUE), ("js", compiled.js.into())]);
             if let Some((dts, warnings)) = compiled.declarations {
@@ -31,67 +31,44 @@ pub fn compile(source: &str, declarations: bool) -> JsValue {
     }
 }
 
-struct Compiled {
-    js: String,
-    declarations: Option<(String, Vec<String>)>,
-}
-
-fn compile_module(source: &str, with_declarations: bool) -> Result<Compiled, Vec<String>> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
-    check(source, &parsed.diagnostics)?;
-    let mut program = parsed.program;
-
-    // Declarations come from the module as written, before its types are erased.
-    let declarations = with_declarations.then(|| {
-        let ret = IsolatedDeclarations::new(&allocator, IsolatedDeclarationsOptions { strip_internal: false }).build(&program);
-        let dts = Codegen::new()
-            .with_options(CodegenOptions {
-                comments: CommentOptions { jsdoc: true, ..CommentOptions::disabled() },
-                ..CodegenOptions::default()
-            })
-            .build(&ret.program)
-            .code;
-        (dts, ret.diagnostics.iter().map(|d| describe(source, d)).collect())
-    });
-
-    let semantic = SemanticBuilder::new().with_check_syntax_error(true).build(&program);
-    check(source, &semantic.diagnostics)?;
-    // No target: types are erased, and the JavaScript is left as written.
-    let transformed = Transformer::new(&allocator, std::path::Path::new("module.ts"), &TransformOptions::default())
-        .build_with_scoping(semantic.semantic.into_scoping(), &mut program);
-    check(source, &transformed.diagnostics)?;
-    Ok(Compiled { js: Codegen::new().build(&program).code, declarations })
-}
-
-fn check<'d>(source: &str, diagnostics: impl IntoIterator<Item = &'d OxcDiagnostic>) -> Result<(), Vec<String>> {
-    let errors: Vec<String> = diagnostics.into_iter().map(|d| describe(source, d)).collect();
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
-}
-
-/// `line:column: message` (1-based; the column counts characters).
-fn describe(source: &str, diagnostic: &OxcDiagnostic) -> String {
-    let Some(label) = diagnostic.labels.first() else {
-        return diagnostic.message.to_string();
-    };
-    let before = &source[..(label.offset() as usize).min(source.len())];
-    let line = before.matches('\n').count() + 1;
-    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-    format!("{line}:{column}: {}", diagnostic.message)
-}
-
-fn object(entries: &[(&str, JsValue)]) -> Object {
-    let out = Object::new();
-    for (key, value) in entries {
-        set(&out, key, value.clone());
+/// `files` (`{ path, source }[]`), modules of the site whose files are `all_paths`, each as the
+/// JavaScript to serve at its path: `{ modules, errors }`, the `CompiledSite` of
+/// `@flamingo/protocol`. A file with an error has no module; the others compile all the same.
+/// (Taken by value: for two references, wasm-bindgen emits `table.fill`, which older wasm-opts,
+/// such as 116, cannot read.)
+#[wasm_bindgen(js_name = compileSite)]
+pub fn compile_site(files: Array, all_paths: Array) -> JsValue {
+    let site = site::SiteFiles::new(all_paths.iter().filter_map(|path| path.as_string()));
+    let (modules, errors) = (Array::new(), Array::new());
+    for file in files.iter() {
+        let path = string_property(&file, "path");
+        match site::compile(&path, &string_property(&file, "source"), &site) {
+            Ok(module) => modules.push(&object(&[
+                ("path", path.into()),
+                ("js", module.js.into()),
+                ("imports", array(module.imports.iter().map(import))),
+                ("hasDefaultExport", module.has_default_export.into()),
+            ])),
+            Err(found) => found.into_iter().fold(0, |_, error| {
+                errors.push(&object(&[
+                    ("path", path.as_str().into()),
+                    ("line", error.position.line.into()),
+                    ("column", error.position.column.into()),
+                    ("message", error.message.into()),
+                ]))
+            }),
+        };
     }
-    out
+    object(&[("modules", modules.into()), ("errors", errors.into())]).into()
 }
 
-fn set(target: &Object, key: &str, value: JsValue) {
-    Reflect::set(target, &key.into(), &value).expect("setting a property of a plain object");
-}
-
-fn strings(items: &[String]) -> JsValue {
-    items.iter().map(|s| JsValue::from_str(s)).collect::<Array>().into()
+fn import(import: &site::Import) -> JsValue {
+    object(&[
+        ("specifier", import.specifier.as_str().into()),
+        ("kind", import.kind.name().into()),
+        ("resolved", import.resolved.as_deref().map_or(JsValue::NULL, JsValue::from_str)),
+        ("line", import.position.line.into()),
+        ("column", import.position.column.into()),
+    ])
+    .into()
 }

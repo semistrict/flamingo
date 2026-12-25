@@ -19,6 +19,7 @@ export * from "./apis.ts";
 export * from "./provider-catalog.ts";
 export * from "./code.ts";
 export * from "./site.ts";
+export * from "./site-app.ts";
 export * from "./embed.ts";
 export * from "./browser.ts";
 export * from "./theme.ts";
