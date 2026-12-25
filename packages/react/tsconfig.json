@@ -8,5 +8,5 @@
     "types": ["node"],
     "rootDir": "../.."
   },
-  "include": ["src", "scripts", "test", "gallery"]
+  "include": ["versions.ts", "src", "scripts", "test", "gallery"]
 }

@@ -4,7 +4,7 @@ import { printJson, requireSiteId, type CliArgs, type CliCommand } from "../../c
 import {
   initProject,
   listTemplates,
-  loadProject,
+  findSeedFile,
   loadSeedDocuments,
   NO_SITE_TEMPLATE,
   seedProject,
@@ -93,18 +93,17 @@ const seedCommand: CliCommand = {
         ? resolve(ctx.cwd, options.file.trim())
         : undefined;
     if (options["dry-run"] === true) {
-      const project = await loadProject(targetDir);
-      const seedPath = seedPathOverride ?? project.seedPath;
+      const seedPath = seedPathOverride ?? (await findSeedFile(targetDir));
       if (!seedPath) {
         throw new FlamingoError(
           "NOT_FOUND",
-          `No seed file (seed.jsonc / seed.json) was found in '${project.dir}'.`,
+          `No seed file (seed.jsonc / seed.json) was found in '${targetDir}'.`,
           { hint: "Create seed.jsonc (or set \"seed\" in flamingo.jsonc) before running `flamingo seed`." },
         );
       }
       const docs = await loadSeedDocuments(seedPath);
       printJson(ctx.io, {
-        projectDir: project.dir,
+        projectDir: targetDir,
         ...(ctx.defaultSiteId ? { siteId: ctx.defaultSiteId } : {}),
         seedPath,
         dryRun: true,

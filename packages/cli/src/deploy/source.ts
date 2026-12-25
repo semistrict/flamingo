@@ -45,15 +45,20 @@ export async function requirePushableFiles(git: GitAt): Promise<void> {
   }
 }
 
-/** Refuse uncommitted changes, but for the file that links the project to its site. */
-export async function requireCleanTree(git: GitAt): Promise<void> {
+/** What the repository lists as changed or new, but for the file that links the project to its site. */
+export async function uncommittedFiles(git: GitAt): Promise<string[]> {
   const status = await runGit(["status", "--porcelain"], git);
   const isProjectConfigLine = (line: string) =>
     PROJECT_CONFIG_FILENAMES.some((filename) => line.endsWith(` ${filename}`) || line.endsWith(`/${filename}`));
-  const dirtyFiles = status.stdout
+  return status.stdout
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
     .filter((line) => line.length > 0 && !isProjectConfigLine(line));
+}
+
+/** Refuse uncommitted changes. */
+export async function requireCleanTree(git: GitAt): Promise<void> {
+  const dirtyFiles = await uncommittedFiles(git);
   if (dirtyFiles.length === 0) return;
   throw new FlamingoError("INVALID_QUERY", "Working tree has uncommitted changes.", {
     details: { dir: git.cwd, dirtyFiles },

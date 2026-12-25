@@ -10,7 +10,8 @@ import {
 } from "@flamingo/protocol";
 import type { CliIo } from "../cli-command.ts";
 import { readProjectManifestOnly, runProjectSiteBuild } from "./build.ts";
-import { loadProject, loadSeedDocuments } from "./load.ts";
+import { startDevServer } from "./dev-server.ts";
+import { findSeedFile, loadSeedDocuments } from "./load.ts";
 import { listSiteErrors } from "./site-app.ts";
 import { deriveProjectSiteName } from "./site-name.ts";
 
@@ -69,11 +70,39 @@ export interface ProjectEmulatorOptions
 
 export interface ProjectEmulator {
   emulator: EmulatorHandle;
+  /** Rejects when the server that `dev.command` started ends by itself. */
+  failed: Promise<never>;
+  /** Stop it, and the server that `dev.command` started. */
+  close(): Promise<void>;
   /** The directory whose files are the site, unless a frontend dev server serves it. */
   siteDir?: string;
 }
 
+/** Serve the project, from the server that `dev.command` starts if it has one and `upstream` names no other. */
 export async function startProjectEmulator(options: ProjectEmulatorOptions): Promise<ProjectEmulator> {
+  const { io, projectDir } = options;
+  const dev = (await readProjectManifestOnly(projectDir))?.manifest.dev;
+  const server =
+    dev?.command && dev.upstream && !options.upstream
+      ? await startDevServer({ io, projectDir, command: dev.command, upstream: dev.upstream })
+      : null;
+  try {
+    const { emulator, siteDir } = await startEmulatorOf(options);
+    return {
+      emulator,
+      ...(siteDir ? { siteDir } : {}),
+      failed: server?.ended ?? new Promise<never>(() => {}),
+      async close() {
+        await Promise.all([emulator.close(), server?.stop()]);
+      },
+    };
+  } catch (err) {
+    await server?.stop();
+    throw err;
+  }
+}
+
+async function startEmulatorOf(options: ProjectEmulatorOptions): Promise<Pick<ProjectEmulator, "emulator" | "siteDir">> {
   const { io, projectDir } = options;
   const project = await readProjectManifestOnly(projectDir);
   const manifest = project?.manifest;
@@ -116,7 +145,7 @@ export async function startProjectEmulator(options: ProjectEmulatorOptions): Pro
   // Even when the data is kept elsewhere: `deploy --create` takes the directory as the sign that the
   // project has been served here.
   await mkdir(await projectDataDir(projectDir, io.env), { recursive: true });
-  return { emulator, ...(siteDir ? { siteDir } : {}) };
+  return { emulator, siteDir };
 }
 
 /** Create the records of the project's seed file that are not there yet. */
@@ -124,14 +153,14 @@ export async function seedEmulatorProject(
   emulator: EmulatorHandle,
   projectDir: string,
 ): Promise<{ created: number; skipped: number; total: number }> {
-  const loaded = await loadProject(projectDir);
-  if (!loaded.seedPath) {
+  const seedPath = await findSeedFile(projectDir);
+  if (!seedPath) {
     throw new FlamingoError(
       "NOT_FOUND",
-      `--seed was passed but no seed file (seed.jsonc / seed.json) was found in '${loaded.dir}'.`,
+      `--seed was passed but no seed file (seed.jsonc / seed.json) was found in '${projectDir}'.`,
     );
   }
-  const docs = await loadSeedDocuments(loaded.seedPath);
+  const docs = await loadSeedDocuments(seedPath);
   const owner = emulator.asUser("owner");
   const existingByPath = new Set<string>();
   const collectionsWithIds = [...new Set(docs.filter((d) => d.id).map((d) => d.collection))];

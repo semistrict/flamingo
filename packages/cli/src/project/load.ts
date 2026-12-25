@@ -175,9 +175,7 @@ async function loadProjectSeedPath(root: string, manifest: SiteProjectManifest):
   return undefined;
 }
 
-/** Load and validate an on-disk Flamingo site project directory. */
-export async function loadProject(dir: string): Promise<LoadedProject> {
-  const root = resolve(dir);
+async function loadManifest(root: string): Promise<Pick<LoadedProject, "manifest" | "manifestPath">> {
   const manifestPath = await findManifestPath(root);
   if (!manifestPath) {
     throw new FlamingoError(
@@ -199,7 +197,19 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
     throw new FlamingoError("INVALID_QUERY", `Invalid ${basename(manifestPath)}: ${issues}`);
   }
-  const manifest = parsed.data;
+  return { manifestPath, manifest: parsed.data };
+}
+
+/** The project's seed file, if it has one: also before `site.build` has made what the site serves. */
+export async function findSeedFile(dir: string): Promise<string | undefined> {
+  const root = resolve(dir);
+  return loadProjectSeedPath(root, (await loadManifest(root)).manifest);
+}
+
+/** Load and validate an on-disk Flamingo site project directory. */
+export async function loadProject(dir: string): Promise<LoadedProject> {
+  const root = resolve(dir);
+  const { manifestPath, manifest } = await loadManifest(root);
 
   const { rulesPath, rulesSource } = await loadProjectRules(root, manifest);
   const siteDir = await loadProjectSiteDir(root, manifest);
