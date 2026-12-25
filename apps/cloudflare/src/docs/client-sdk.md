@@ -47,6 +47,7 @@ await site.apis.disconnect("github");
 
 // Pages cannot start downloads or open popups themselves
 await site.download(csvText, "tasks.csv", "text/csv");
+await site.readFile("./rooms.json"); // the bytes of the site's own files, and of assets by their URL
 await site.open("https://github.com/org/repo/pull/42"); // shows Flamingo confirm dialog for off-site URLs
 
 // The app this page is a side panel of, if any (see Live Sites: Side Panels)

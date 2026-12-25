@@ -53,7 +53,7 @@ Save a file, and the page reloads.
 - **TypeScript** works in `.ts` and `.tsx` files. Types are removed, not checked. The CLI sets up your editor to know the types of `flamingo/react`.
 - **Stylesheets:** `import "./app.css"` adds one to the page. Flamingo's own comes first, so yours can change it.
 - **Text** of more than a few paragraphs belongs in a document, `./rules.mdx`: see [Documents](#documents).
-- **Images and other files:** `import logo from "./logo.svg"` gives a URL for `<img src={logo} />`.
+- **Images and other files:** `import logo from "./logo.svg"` gives a URL for `<img src={logo} />`. `await site.readFile(url)` gives the bytes of such a file, or of an asset: a page cannot `fetch()` them.
 - **Title and meta tags:** write `<title>` and `<meta>` in the JSX, anywhere.
 - **Types of a binding:** `import type { Polls } from "../bindings/polls"` is fine. The binding itself runs on the server; call it with `useEnv()`.
 - **Other HTML files** in the directory stay pages of their own. Link to `site/report.html` as `/report.html`.
@@ -109,6 +109,9 @@ Everything runs as the person looking at the page, under the site's [Security Ru
 | `useShortcuts({ c: create })` | Keys that work anywhere on the page |
 | `useNow()` | The time, again every half minute |
 
+A file that someone chose is saved with its record: `create({ name, photo: Asset.fromFile(event.target.files[0]) })`, with `Asset` from `flamingo/react`.
+Read back, the field has a URL that works for an hour: `<img src={record.data.photo.url} />`. See [Files](assets.md).
+
 Changes to records show in `useLive()` at once, before the server has answered, and go away again if it refuses them.
 Check `loading` before you say that there is nothing: until the first answer, `records` is empty.
 
@@ -161,6 +164,7 @@ A page loads one of these only when the app imports it, so import what suits the
 | `flamingo/command` | [A command palette](#finding-by-typing) (⌘K) |
 | `flamingo/combobox` | [A choice among many](#finding-by-typing), found by typing; one or several. For a few, use `Select` |
 | `flamingo/calendar` | [A day or a range of days](#days): `DatePicker` and `Calendar` |
+| `flamingo/3d` | [Things in 3D](#3d) that can be turned: a model from a file, or shapes of your own |
 
 ## Charts and Icons
 
@@ -267,6 +271,36 @@ import { Calendar, DatePicker } from "flamingo/calendar";
 
 - **`DatePicker`** takes and gives a text such as `2026-03-05`, or null: store that, and it sorts and means the same day everywhere. `min` and `max` are such texts too. On a phone it is the phone's own.
 - **`Calendar`** shows the month in the page, with `Date` objects: one, several (`mode="multiple"`) or a range (`{ from, to }`).
+
+## 3D
+
+```jsx
+import { Html, Model, Scene, useThemeColor } from "flamingo/3d";
+import chair from "./chair.glb";
+
+<Scene aria-label="Our chair, which can be turned">
+  <Model src={chair} />
+</Scene>
+
+const [plain, marked] = [useThemeColor("--chart-2"), useThemeColor("--chart-1")];
+
+<Scene aria-label="The building, floor by floor" shadows>
+  {floors.map(({ id, data }, level) => (
+    <mesh key={id} position={[0, level * 0.7, 0]} onClick={() => setChosen(id)}>
+      <boxGeometry args={[2, 0.6, 1.6]} />
+      <meshStandardMaterial color={id === chosen ? marked : plain} />
+      {id === chosen && <Html center><Badge>{data.name}</Badge></Html>}
+    </mesh>
+  ))}
+</Scene>
+```
+
+- **`Scene`** brings its own light and camera, shows all that is in it, and can be turned with a finger or the mouse. `lights={false}`, `fit={false}` with `camera={[x, y, z]}`, and `orbit={false}` switch these off. It is 380 pixels high unless `style` says otherwise. `aria-label` is required.
+- **`Model`** shows a `.glb` file: one beside your code, up to the 2 MiB Git takes; a larger one, or one that people upload, as an [asset](assets.md): `<Model src={product.data.model} />`; or what someone chose in a file field. Convert other formats to `.glb` first, in Blender for example.
+- **Inside a scene** are the elements of React Three Fiber (`<mesh>`, `<group>`, `<sphereGeometry>`, …), `useThree`, `extend` and `THREE` itself, and `Center`, `ContactShadows`, `Edges`, `Grid`, `Line` and `RoundedBox`.
+- **What moves** uses `useFrame((state, seconds) => { ref.current.rotation.y += seconds; })` in a component inside the scene. Without one, a scene is drawn only when something changes, which saves the phone's battery.
+- **`Html`** is a piece of the page at a place in the scene. **`useThemeColor`** gives a color of the theme, which a material cannot read from CSS.
+- Say what matters in text beside it too: not everyone can see or turn a scene. For numbers, a chart is easier to read than anything in 3D.
 
 ## Documents
 

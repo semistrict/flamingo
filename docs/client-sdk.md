@@ -30,6 +30,7 @@ site.host.embedded;                                // shown inside another app? 
 await site.fetch('https://api.github.com/user');   // outside API declared in apis/*.jsonc
 await site.apis.connect('github');                 // Flamingo-run OAuth: the shell opens the popup
 await site.download(csv, 'tasks.csv', 'text/csv');  // pages cannot start downloads themselves
+await site.readFile('./rooms.json');               // bytes of the site's own files and of assets, read by the shell without the viewer's session
 ```
 
 ## Optional Client-Side Type Safety (Standard Schema)

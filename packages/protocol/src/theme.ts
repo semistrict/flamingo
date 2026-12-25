@@ -188,6 +188,7 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
     "flamingo/command": "A command palette (mod+k): CommandDialog, CommandInput, CommandList, CommandItem, … as in shadcn/ui.",
     "flamingo/combobox": "A choice among many, found by typing, one or several: Combobox, ComboboxInput, ComboboxItem, … as in shadcn/ui.",
     "flamingo/calendar": "DatePicker for a day in a form (a text such as 2026-03-05), and Calendar for a month in the page, or a range.",
+    "flamingo/3d": "Scene and Model: a .glb file, or shapes of your own (React Three Fiber's elements), to turn and click on. three.js itself is in it as THREE.",
     "flamingo/mdx": "How documents look: write a guide, report or article as site/app.mdx (Markdown with components in it), or import ./rules.mdx in an app. You do not import this yourself.",
     "flamingo/icons/<name>": "One icon, by its name on lucide.dev/icons: import Rocket from 'flamingo/icons/rocket'.",
   },
@@ -236,7 +237,7 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
 
 /** What agents would otherwise draw by hand, or look for in npm. */
 const SITE_PACKAGES_HINT =
-  "Charts come from `flamingo/charts` (`<Chart type=\"line\" data={rows} x=\"month\" y=\"total\" aria-label=\"…\" />`), and icons from `flamingo/icons/<name>`, named as on lucide.dev/icons: do not draw them yourself. `flamingo/table` has a `DataTable` for records to sort, search, filter and export; `flamingo/csv` reads and writes CSV; `flamingo/command` is a command palette, `flamingo/combobox` a choice found by typing, and `flamingo/calendar` a `DatePicker` and a `Calendar`. A guide, a report or another long text is a document in MDX, `site/app.mdx` in place of `app.jsx`: Markdown with your components in it. A page loads only the packages it imports.";
+  "Charts come from `flamingo/charts` (`<Chart type=\"line\" data={rows} x=\"month\" y=\"total\" aria-label=\"…\" />`), and icons from `flamingo/icons/<name>`, named as on lucide.dev/icons: do not draw them yourself. `flamingo/table` has a `DataTable` for records to sort, search, filter and export; `flamingo/csv` reads and writes CSV; `flamingo/command` is a command palette, `flamingo/combobox` a choice found by typing, and `flamingo/calendar` a `DatePicker` and a `Calendar`. `flamingo/3d` shows 3D models and scenes (`<Scene aria-label=\"…\"><Model src={chair} /></Scene>`). A guide, a report or another long text is a document in MDX, `site/app.mdx` in place of `app.jsx`: Markdown with your components in it. A page loads only the packages it imports.";
 
 export const SITE_AUTHORING_HINT =
   "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Write a page in React as `site/app.jsx`: there is no package.json and no build, and `flamingo/react` has hooks for live data (`useLive`, `useAction`) and components in the org's theme (`Page`, `Card`, `Button`, `Input`, `Select`, `Dialog`, `Menu`, `Tabs`, `Table`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`), which you should prefer over raw `<select>`, `window.confirm()`, or hand-rolled CSS; `docs_get` or `flamingo docs` with `react` describes them. " +

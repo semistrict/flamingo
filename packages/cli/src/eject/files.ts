@@ -43,8 +43,10 @@ export default defineConfig({
   root: site,
   // The site does not know its own address, so its files find each other by relative ones.
   base: "./",
+  // flamingo/3d reads these by their address, so they stay files however small they are.
+  assetsInclude: ["**/*.glb"],
   // flamingo/react and React are most of the first file, which is a little over Vite's limit of 500 kB.
-  build: { outDir: resolve(out), emptyOutDir: true, chunkSizeWarningLimit: 1000 },
+  build: { outDir: resolve(out), emptyOutDir: true, chunkSizeWarningLimit: 1000, assetsInlineLimit: (file) => (file.endsWith(".glb") ? false : undefined) },
   plugins: [${hasDocuments ? "documents(), " : ""}react(), otherFiles()],
 });
 
