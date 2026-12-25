@@ -185,4 +185,19 @@ describe("a deploy by CLI 0.7.0", () => {
     expect(await site.page("a.txt")).toEqual([200, "first"]);
     expect((await site.builds()).builds.map(({ sourceCommit }) => sourceCommit)).toEqual([first, second]);
   });
+
+  it("leaves an app as its push compiled it, and says when only a newer CLI can deploy one", async () => {
+    const site = await openSite("old-cli-app");
+    const app = { "app.jsx": "export default () => <p>Hi</p>;" };
+    const source = await site.push({ "site/app.jsx": app["app.jsx"] });
+    const live = await site.builds();
+
+    await site.push({ ...app, ...settingsFile({ sourceCommit: source }) }, DEPLOY_REF);
+    expect(await site.builds()).toEqual(live);
+    expect((await site.page("app.jsx"))[1]).not.toContain("<p>");
+
+    const other = await site.push({ "site/app.jsx": "export default () => <p>Draft</p>;" }, "refs/heads/draft");
+    await expect(site.push({ ...app, ...settingsFile({ sourceCommit: other }) }, DEPLOY_REF)).rejects.toThrow(/too old .*@latest/);
+    expect(await site.builds()).toEqual(live);
+  });
 });
