@@ -164,7 +164,7 @@
         "identifier": "ENG-105",
         "number": 105,
         "teamId": "eng",
-        "title": "Validate CSP headers on /npm/* module redirects",
+        "title": "Validate CSP headers on embedded pages",
         "description": "Confirm jsDelivr ESM redirect targets preserve Access-Control-Allow-Origin: * and Cross-Origin-Resource-Policy: cross-origin for opaque-origin sandbox frames.",
         "status": "todo",
         "priority": 1,
