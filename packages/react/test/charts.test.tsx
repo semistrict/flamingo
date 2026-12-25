@@ -41,6 +41,15 @@ it("a time axis with few days on it names each one once", () => {
   expect(labels).toEqual(["Mar 1", "Mar 2", "Mar 3"]);
 });
 
+it("a time axis without room for every time on it names every second or third one, up to the last", () => {
+  const weeks = Array.from({ length: 8 }, (_, n) => ({ week: new Date(Date.UTC(2027, 1, 1 + 7 * n)).toISOString().slice(0, 10), n }));
+  const { container } = render(<Chart type="line" data={weeks} x="week" y="n" aria-label="Weeks" style={{ width: 400 }} />);
+  const labels = [...container.querySelectorAll("svg text")].map((label) => label.textContent).filter((label) => /^(Feb|Mar) /.test(label ?? ""));
+  const mondays = weeks.map(({ week }) => new Date(week).toLocaleDateString("en", { month: "short", day: "numeric", timeZone: "UTC" }));
+  expect(labels.at(-1)).toBe("Mar 22");
+  expect(labels.filter((label) => !mondays.includes(label!))).toEqual([]);
+});
+
 describe("times", () => {
   it("are what the viewer's clock shows", () => {
     const noon = new Date(2026, 0, 5, 12, 30);
