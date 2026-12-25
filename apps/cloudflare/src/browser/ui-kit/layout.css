@@ -1,0 +1,36 @@
+.fl-page {
+  width: 100%;
+  max-width: var(--fl-page-max, 72rem);
+  margin-inline: auto;
+  padding: clamp(16px, 3vw, 32px) clamp(14px, 3vw, 24px);
+  background: transparent;
+}
+
+.fl-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-gap, 16px);
+}
+
+.fl-stack-xs { gap: 6px; }
+.fl-stack-sm { gap: 10px; }
+.fl-stack-lg { gap: 24px; }
+
+.fl-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--fl-gap, 12px);
+}
+
+.fl-row-xs { gap: 4px; }
+.fl-row-sm { gap: 8px; }
+.fl-row-lg { gap: 20px; }
+.fl-row-between { justify-content: space-between; }
+.fl-row-nowrap { flex-wrap: nowrap; }
+
+.fl-grid {
+  display: grid;
+  gap: var(--fl-gap, 16px);
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+}

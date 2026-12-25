@@ -1,0 +1,25 @@
+/* What a page shows in place of its app: while it connects, and after an error. */
+
+.fl-app-message {
+  max-width: 480px;
+  margin: 15vh auto 0;
+  overflow-wrap: anywhere;
+}
+
+.fl-app-message strong {
+  color: var(--foreground);
+  font-size: 15px;
+}
+
+/* Most pages connect before anyone would read it. */
+.fl-app-waiting {
+  border-color: transparent;
+  background: transparent;
+  animation: fl-app-waiting-in 200ms 400ms both;
+}
+
+@keyframes fl-app-waiting-in {
+  from {
+    opacity: 0;
+  }
+}

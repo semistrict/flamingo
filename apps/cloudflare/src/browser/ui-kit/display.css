@@ -1,0 +1,137 @@
+.fl-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.fl-badge-primary {
+  background: color-mix(in oklch, var(--primary) 14%, var(--background));
+  color: color-mix(in oklab, var(--primary) 78%, var(--foreground));
+  border-color: color-mix(in oklab, var(--primary) 34%, transparent);
+}
+
+.fl-badge-success {
+  background: var(--success-surface);
+  color: var(--success);
+  border-color: color-mix(in oklab, var(--success) 34%, transparent);
+}
+
+.fl-badge-warning {
+  background: var(--warning-surface);
+  color: var(--warning);
+  border-color: color-mix(in oklab, var(--warning) 34%, transparent);
+}
+
+.fl-badge-info {
+  background: var(--info-surface);
+  color: var(--info);
+  border-color: color-mix(in oklab, var(--info) 34%, transparent);
+}
+
+.fl-badge-destructive {
+  background: var(--destructive-surface);
+  color: var(--destructive);
+  border-color: color-mix(in oklab, var(--destructive) 34%, transparent);
+}
+
+.fl-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.fl-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+  color: var(--card-foreground);
+}
+
+.fl-table th {
+  padding: 10px 14px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted-foreground);
+  background: color-mix(in oklab, var(--muted) 55%, var(--card));
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.fl-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  vertical-align: middle;
+}
+
+.fl-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.fl-table tbody tr:hover {
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
+}
+
+.fl-divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+  width: 100%;
+}
+
+.fl-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.fl-skeleton {
+  display: block;
+  min-height: 14px;
+  border-radius: calc(var(--radius) - 2px);
+  background: linear-gradient(
+    90deg,
+    var(--muted) 20%,
+    color-mix(in oklab, var(--muted) 90%, var(--foreground)) 50%,
+    var(--muted) 80%
+  );
+  background-size: 200% 100%;
+  animation: fl-shimmer 1.5s ease-in-out infinite;
+}
+
+@keyframes fl-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* An icon beside words. */
+.fl-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}

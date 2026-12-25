@@ -1,0 +1,27 @@
+fl-select {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+fl-select:not(:defined),
+fl-tabs:not(:defined),
+fl-switch:not(:defined),
+fl-checkbox:not(:defined),
+fl-menu:not(:defined),
+fl-popover:not(:defined),
+fl-tooltip:not(:defined) {
+  display: inline-block;
+}
+
+fl-option,
+fl-dialog:not([open]) {
+  display: none;
+}
+
+fl-tabs {
+  display: block;
+}
+
+fl-tab-panel[hidden] {
+  display: none;
+}

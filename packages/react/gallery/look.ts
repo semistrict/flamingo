@@ -1,0 +1,191 @@
+/**
+ * Opens the gallery in Chrome, uses it by keyboard, and saves a picture of it in every theme at two
+ * widths: `node gallery/look.ts <directory>`.
+ */
+import { chromium, type Frame, type Page } from "playwright-core";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { startGallery } from "./server.ts";
+import { THEMES, type ThemeName } from "./themes.ts";
+
+const outdir = process.argv[2];
+if (!outdir) throw new Error("Name the directory for the pictures: node gallery/look.ts <directory>");
+mkdirSync(outdir, { recursive: true });
+
+const gallery = await startGallery();
+const browser = await chromium.launch({ channel: "chrome" });
+const problems: string[] = [];
+
+async function open(theme: ThemeName, width: number, height: number): Promise<{ page: Page; frame: Frame }> {
+  const page = await browser.newPage({ viewport: { width, height } });
+  page.setDefaultTimeout(10_000);
+  page.on("pageerror", (error) => problems.push(`${theme} ${width}: ${error.message}`));
+  page.on("console", (message) => {
+    // The "Broken action" button fails on purpose.
+    if (message.type() === "error" && !/printer|favicon|404/.test(message.text())) problems.push(`${theme} ${width}: ${message.text()}`);
+  });
+  await page.goto(gallery.url(theme));
+  const frame = page.frames()[1]!;
+  await frame.getByText("Paint the fence", { exact: true }).waitFor();
+  return { page, frame };
+}
+
+async function everything(theme: ThemeName, width: number): Promise<void> {
+  const { page, frame } = await open(theme, width, 900);
+  await frame.locator(".fl-diagram-drawing svg").nth(4).waitFor();
+  await frame.locator(".hljs-keyword").first().waitFor();
+  const overflow = await frame.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  if (overflow > 0) problems.push(`${theme} ${width}: the page is ${overflow} pixels wider than the window`);
+  const height = await frame.evaluate(() => document.documentElement.scrollHeight);
+  await page.setViewportSize({ width, height });
+  // Painted at its new height, which Chrome does a few frames later.
+  await frame.waitForFunction((height) => innerHeight === height, height);
+  await frame.evaluate(() => new Promise((painted) => requestAnimationFrame(() => setTimeout(painted, 200))));
+  await page.screenshot({ path: join(outdir!, `${theme}-${width}.png`) });
+  await page.close();
+}
+
+/** Each popup, opened, in one theme and width. */
+async function popups(theme: ThemeName, width: number): Promise<void> {
+  const { page, frame } = await open(theme, width, 700);
+  const shot = async (name: string) => {
+    const outside = await frame.evaluate(() => [...document.querySelectorAll(".fl-popup, .fl-dialog, .fl-toast")].some((popup) => {
+      const { left, right } = popup.getBoundingClientRect();
+      return left < 0 || right > document.documentElement.clientWidth;
+    }));
+    if (outside) problems.push(`${theme} ${width}: the ${name} is wider than the window`);
+    await page.screenshot({ path: join(outdir!, `${theme}-${width}-${name}.png`) });
+  };
+  const settled = () => frame.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity));
+  const button = (name: string) => frame.getByRole("button", { name, exact: true });
+  for (const name of ["Menu", "Popover", "Dialog", "Confirm"]) {
+    await button(name).click();
+    await settled();
+    await shot(name.toLowerCase());
+    await page.keyboard.press("Escape");
+  }
+  await frame.getByRole("combobox", { name: "Assignee" }).click();
+  await settled();
+  await shot("select");
+  await page.keyboard.press("Escape");
+  await button("With a tooltip").hover();
+  await frame.getByRole("tooltip").waitFor();
+  await button("Toast").click();
+  await button("Broken action").click();
+  await button("Slow action").click();
+  await frame.locator(".fl-toast-success").waitFor();
+  await settled();
+  await shot("toasts");
+  await page.close();
+}
+
+async function keyboard(): Promise<void> {
+  const { page, frame } = await open("light", 1200, 900);
+  const press = async (...keys: string[]) => {
+    for (const key of keys) await page.keyboard.press(key);
+  };
+  const expect = async (what: string, condition: () => Promise<boolean>) => {
+    for (let tries = 0; tries < 50; tries++) {
+      if (await condition()) return;
+      await page.waitForTimeout(20);
+    }
+    problems.push(`keyboard: ${what}`);
+  };
+  const focused = (text: string) => async () => (await frame.evaluate(() => document.activeElement?.textContent || document.activeElement?.getAttribute("aria-label"))) === text;
+  /** By its role too: what opened the popup may have the same text. */
+  const focusedItem = (role: "option" | "menuitem", text: string) => () =>
+    frame.evaluate(([role, text]) => document.activeElement?.getAttribute("role") === role && document.activeElement.textContent!.includes(text), [role, text] as const);
+  const output = (id: string, text: string) => async () => (await frame.getByTestId(id).textContent())!.includes(text);
+  const gone = (role: "dialog" | "alertdialog" | "menu") => async () => (await frame.getByRole(role).count()) === 0;
+
+  await frame.getByRole("combobox", { name: "Assignee" }).focus();
+  await press("Enter");
+  await expect("the select opens at the chosen option", focusedItem("option", "Anyone"));
+  await press("ArrowDown");
+  await expect("the arrow keys move through the options", focusedItem("option", "Ada Lovelace"));
+  await press("Enter");
+  await expect("select chooses with the arrow keys", output("state", '"who":"ada"'));
+  await frame.getByRole("combobox", { name: "Assignee" }).focus();
+  await press("Enter");
+  await expect("the select opens there again", focusedItem("option", "Ada Lovelace"));
+  await page.keyboard.type("bo");
+  await expect("typing finds an option", focusedItem("option", "Bob"));
+  await press("Enter");
+  await expect("select chooses by typing", output("state", '"who":"bob"'));
+
+  await frame.getByRole("switch", { name: "Loud" }).focus();
+  await press("Space");
+  await expect("space switches the switch", output("state", '"loud":false'));
+  await press("Tab", "Space");
+  await expect("space ticks the checkbox", output("state", '"done":true'));
+  await press("Space");
+  await expect("space unticks the checkbox", output("state", '"done":false'));
+  await frame.locator(".fl-checkbox").first().click();
+  await expect("a click on the box ticks it once", output("state", '"done":true'));
+  await frame.getByText("Loud", { exact: true }).click();
+  await expect("a click on the text switches it once", output("state", '"loud":true'));
+
+  const button = (name: string) => frame.getByRole("button", { name, exact: true });
+  await button("Menu").focus();
+  await press("Enter");
+  await expect("the menu opens at its first item", focusedItem("menuitem", "Rename"));
+  await press("ArrowDown", "ArrowDown");
+  await expect("the arrow keys move through the menu", focusedItem("menuitem", "Delete"));
+  await press("Enter");
+  await expect("the menu's third item, past the disabled one", output("last", "delete"));
+  await expect("the menu closes", gone("menu"));
+  await expect("the focus is back on the menu's button", focused("Menu"));
+
+  await button("Popover").focus();
+  await press("Enter");
+  await frame.getByRole("dialog", { name: "Filter" }).waitFor();
+  await press("Escape");
+  await expect("Escape closes the popover", gone("dialog"));
+  await expect("the focus is back on the popover's button", focused("Popover"));
+
+  await button("Dialog").focus();
+  await press("Enter");
+  await frame.getByRole("dialog", { name: "New task" }).waitFor();
+  const inField = () => frame.evaluate(() => document.activeElement?.tagName === "INPUT");
+  await expect("the dialog starts at its first field", inField);
+  await page.keyboard.type("Paint");
+  await press("Enter");
+  await expect("Enter submits the dialog", output("last", "submitted Paint"));
+  await expect("the dialog closes", gone("dialog"));
+  await expect("the focus is back on the dialog's button", focused("Dialog"));
+  await press("Enter");
+  await frame.getByRole("dialog", { name: "New task" }).waitFor();
+  await expect("the dialog starts there again", inField);
+  await press("Tab", "Enter");
+  await expect("the dialog's select opens", focusedItem("option", "Ada Lovelace"));
+  await press("Escape");
+  await expect("Escape in a select leaves the dialog open", async () => (await frame.getByRole("listbox").count()) === 0 && (await frame.getByRole("dialog").count()) === 1);
+  await press("Escape");
+  await expect("a second Escape closes it", gone("dialog"));
+
+  await button("Confirm").focus();
+  await press("Enter");
+  await frame.getByRole("alertdialog").waitFor();
+  await expect("a destructive question starts at Cancel", focused("Cancel"));
+  await press("Tab", "Enter");
+  await expect("Tab and Enter confirm", output("last", "confirmed: true"));
+
+  await frame.getByRole("tab", { name: "List" }).focus();
+  await press("ArrowRight");
+  await expect("the arrow keys change the tab", async () => (await frame.getByRole("tabpanel").textContent()) === "The board");
+  await button("With a tooltip").focus();
+  await press("Shift+Tab", "Tab");
+  await expect("focus shows the tooltip", async () => (await frame.getByRole("tooltip").count()) === 1);
+  await press("Escape");
+  await expect("Escape hides the tooltip", async () => (await frame.getByRole("tooltip").count()) === 0);
+  await page.close();
+}
+
+const themes = Object.keys(THEMES) as ThemeName[];
+await Promise.all([keyboard(), popups("light", 390), popups("dark", 1200), popups("custom-light", 1200), popups("custom-dark", 390)]);
+await Promise.all(themes.map((theme) => everything(theme, 390)));
+await Promise.all(themes.map((theme) => everything(theme, 1200)));
+await browser.close();
+gallery.close();
+console.log(problems.length ? `${problems.length} problems:\n${[...new Set(problems)].join("\n")}` : `No problems. The pictures are in ${outdir}`);
+process.exitCode = problems.length ? 1 : 0;

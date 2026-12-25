@@ -1,0 +1,153 @@
+.fl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: 0 1px 1px color-mix(in oklch, black 6%, transparent);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease,
+    transform 100ms ease,
+    opacity 140ms ease;
+}
+
+.fl-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  border-color: color-mix(in oklab, var(--border) 70%, var(--foreground));
+}
+
+.fl-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.fl-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
+}
+
+.fl-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.fl-btn-primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+  box-shadow:
+    0 1px 2px color-mix(in oklab, var(--primary) 28%, transparent),
+    inset 0 1px 0 color-mix(in oklch, white 18%, transparent);
+}
+
+.fl-btn-primary:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--primary) 90%, var(--foreground));
+  color: var(--primary-foreground);
+  border-color: transparent;
+}
+
+.fl-btn-secondary {
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.fl-btn-secondary:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--secondary) 84%, var(--foreground));
+  color: var(--secondary-foreground);
+  border-color: transparent;
+}
+
+.fl-btn-ghost {
+  background: transparent;
+  color: var(--muted-foreground);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.fl-btn-ghost:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  border-color: transparent;
+}
+
+.fl-btn-destructive {
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+  border-color: transparent;
+  box-shadow:
+    0 1px 2px color-mix(in oklab, var(--destructive) 25%, transparent),
+    inset 0 1px 0 color-mix(in oklch, white 15%, transparent);
+}
+
+.fl-btn-destructive:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--destructive) 88%, black);
+  color: var(--destructive-foreground);
+  border-color: transparent;
+}
+
+.fl-btn-ghost.fl-btn-destructive {
+  background: transparent;
+  color: var(--muted-foreground);
+  box-shadow: none;
+}
+
+.fl-btn-ghost.fl-btn-destructive:hover:not(:disabled) {
+  background: var(--destructive-surface);
+  color: var(--destructive);
+}
+
+.fl-btn-sm {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+  gap: 5px;
+}
+
+.fl-btn-lg {
+  height: 40px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+
+.fl-btn-icon {
+  width: 34px;
+  padding: 0;
+}
+
+.fl-btn-icon.fl-btn-sm {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.fl-btn-icon.fl-btn-lg {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+
+/* A button that stays on: a filter, a view. */
+.fl-btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  border-color: color-mix(in oklab, var(--border) 60%, var(--foreground));
+}

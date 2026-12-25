@@ -1,0 +1,126 @@
+/* Source code. Each color leans on the text color, so that it reads on the code background of any theme. */
+
+.fl-code {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-background);
+  color: var(--code-foreground);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.fl-code-file {
+  min-height: 36px;
+  padding: 8px 44px 7px 14px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fl-code-scroll {
+  min-height: 0;
+  padding: 12px 0;
+  overflow: auto;
+  outline: none;
+}
+
+.fl-code-scroll:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+
+.fl-code-sheet {
+  position: relative;
+  width: max-content;
+  min-width: 100%;
+}
+
+.fl-code-mark {
+  position: absolute;
+  inset-inline: 0;
+  height: 1lh;
+  border-left: 2px solid var(--primary);
+  background: color-mix(in oklab, var(--primary) 14%, transparent);
+}
+
+.fl-code pre {
+  position: relative;
+  margin: 0;
+  padding: 0 14px;
+  font: inherit;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.fl-code code {
+  font: inherit;
+}
+
+.fl-code-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius) - 3px);
+  background: var(--code-background);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.fl-code-copy:hover {
+  background: color-mix(in oklab, var(--code-foreground) 10%, var(--code-background));
+  color: var(--code-foreground);
+}
+
+.fl-code-copy:focus-visible {
+  outline: 2px solid var(--ring);
+}
+
+.fl-code-copy[data-state="copied"] { color: var(--success); }
+.fl-code-copy[data-state="failed"] { color: var(--destructive); }
+
+@media (hover: hover) {
+  .fl-code:not(:hover, :focus-within, :has(.fl-code-file)) .fl-code-copy { opacity: 0; }
+}
+
+.fl-code :is(.hljs-comment, .hljs-quote, .hljs-meta) { color: var(--muted-foreground); }
+.fl-code :is(.hljs-comment, .hljs-quote, .hljs-emphasis) { font-style: italic; }
+.fl-code :is(.hljs-strong, .hljs-section) { font-weight: 600; }
+
+.fl-code :is(.hljs-keyword, .hljs-selector-tag, .hljs-name, .hljs-section, .hljs-doctag) {
+  color: color-mix(in oklab, var(--primary) 78%, var(--code-foreground));
+}
+
+.fl-code :is(.hljs-string, .hljs-regexp, .hljs-addition, .hljs-code) {
+  color: color-mix(in oklab, var(--success) 78%, var(--code-foreground));
+}
+
+.fl-code :is(.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-link) {
+  color: color-mix(in oklab, var(--warning) 78%, var(--code-foreground));
+}
+
+.fl-code :is(.hljs-title, .hljs-attr, .hljs-attribute, .hljs-built_in, .hljs-type, .hljs-selector-class, .hljs-selector-id, .hljs-template-variable, .hljs-variable.language_) {
+  color: color-mix(in oklab, var(--info) 78%, var(--code-foreground));
+}
+
+.fl-code .hljs-deletion {
+  color: color-mix(in oklab, var(--destructive) 78%, var(--code-foreground));
+}
+
+.fl-code .hljs-subst {
+  color: var(--code-foreground);
+}

@@ -1,0 +1,46 @@
+{
+  "name": "@flamingo/react",
+  "version": "0.7.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "description": "flamingo/react: the hooks and components of Flamingo's built-in React, and the files a site gets them from.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.ts",
+    "test": "pnpm run build && vitest run",
+    "gallery": "pnpm run build && node gallery/serve.ts"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@flamingo/client": "workspace:*",
+    "highlight.js": "^11.13.0",
+    "marked": "^18.4.4",
+    "mermaid": "13.0.0"
+  },
+  "peerDependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@flamingo/protocol": "workspace:*",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "es-module-lexer": "^2.3.2",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "playwright-core": "1.65.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "rolldown": "^1.4.0",
+    "rolldown-plugin-dts": "~0.30.5",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,75 @@
+/* Diagrams. Mermaid draws with these variables, so a drawing follows the theme by itself. */
+
+.fl-diagram {
+  min-width: 0;
+  margin: 0;
+  overflow-x: auto;
+
+  --mermaid-background: var(--background);
+  --mermaid-canvasBkg: transparent;
+  --mermaid-canvasTextColor: var(--foreground);
+  --mermaid-primaryColor: var(--card);
+  --mermaid-primaryTextColor: var(--foreground);
+  --mermaid-primaryBorderColor: var(--border);
+  --mermaid-secondaryColor: var(--secondary);
+  --mermaid-secondaryTextColor: var(--secondary-foreground);
+  --mermaid-secondaryBorderColor: var(--border);
+  --mermaid-tertiaryColor: var(--muted);
+  --mermaid-tertiaryTextColor: var(--foreground);
+  --mermaid-tertiaryBorderColor: var(--border);
+  --mermaid-mainBkg: var(--card);
+  --mermaid-nodeBorder: var(--muted-foreground);
+  --mermaid-nodeTextColor: var(--foreground);
+  --mermaid-textColor: var(--foreground);
+  --mermaid-titleColor: var(--foreground);
+  --mermaid-lineColor: var(--muted-foreground);
+  --mermaid-clusterBkg: var(--muted);
+  --mermaid-clusterBorder: var(--border);
+  --mermaid-edgeLabelBackground: var(--background);
+  --mermaid-flowchartEdgeLabelColor: var(--foreground);
+  --mermaid-erEdgeLabelColor: var(--foreground);
+  --mermaid-noteBkgColor: color-mix(in oklab, var(--warning) 14%, var(--card));
+  --mermaid-noteBorderColor: var(--border);
+  --mermaid-noteTextColor: var(--foreground);
+  --mermaid-pie1: var(--chart-1);
+  --mermaid-pie2: var(--chart-2);
+  --mermaid-pie3: var(--chart-3);
+  --mermaid-pie4: var(--chart-4);
+  --mermaid-pie5: var(--chart-5);
+  --mermaid-pie6: var(--chart-6);
+  --mermaid-pieStrokeColor: var(--background);
+  --mermaid-pieOuterStrokeColor: transparent;
+}
+
+/* A timeline's axis has the color of the text on its parts, which is not to be seen beside them. */
+.fl-diagram .mermaid-timeline .lineWrapper line {
+  stroke: var(--muted-foreground);
+}
+
+.fl-diagram .mermaid-timeline .arrowhead {
+  fill: var(--muted-foreground);
+}
+
+/* As wide as its text needs, never shrunk with it: a diagram wider than its place scrolls. */
+.fl-diagram-drawing {
+  margin-inline: auto;
+}
+
+.fl-diagram-drawing svg {
+  display: block;
+}
+
+.fl-diagram-source {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.fl-diagram-error {
+  margin-top: 8px;
+  color: var(--destructive);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}

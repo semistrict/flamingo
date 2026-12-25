@@ -1,0 +1,12 @@
+{
+  // For scripts/build/types.ts, which bundles the declarations this writes.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    // Reached through node_modules, the workspace's packages would count as others' and be left out.
+    "paths": { "@flamingo/*": ["../*/src/index.ts"] }
+  },
+  "include": ["src"]
+}

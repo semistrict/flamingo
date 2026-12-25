@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2024", "ESNext.Disposable", "DOM", "DOM.Iterable"],
+    // The client is compiled along with this package, and uses parameter properties.
+    "erasableSyntaxOnly": false,
+    "types": ["node"],
+    "rootDir": "../.."
+  },
+  "include": ["src", "scripts", "test", "gallery"]
+}

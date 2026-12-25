@@ -1,0 +1,70 @@
+.fl-tab-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 1px);
+  background: var(--muted);
+}
+
+.fl-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--radius) - 4px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.fl-tab:hover:not([data-disabled]) {
+  color: var(--foreground);
+}
+
+.fl-tab[data-active] {
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: 0 1px 2px color-mix(in oklch, black 14%, transparent);
+}
+
+.fl-tab[data-disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Inside the tab: the list scrolls, and would cut off a ring around it. */
+.fl-tab:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.fl-tab-panel {
+  margin-top: 12px;
+  outline: none;
+}
+
+/* The panel being left goes at once, or both are on the page for a moment and it jumps. */
+.fl-tab-panel[data-ending-style] {
+  display: none;
+}
+
+.fl-tab-panel:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+  border-radius: 2px;
+}

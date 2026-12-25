@@ -1,0 +1,168 @@
+import { FlamingoError, type FlamingoClient, type FlamingoSite, type LiveQueryState, type PresenceRoomState } from "@flamingo/client";
+
+type Listener<T> = (state: T) => void;
+
+const EMPTY: LiveQueryState = {
+  status: "connecting",
+  records: [],
+  byId: new Map(),
+  byPath: new Map(),
+  seq: 0,
+  truncated: false,
+  fromCache: false,
+  hasPending: false,
+  error: null,
+};
+
+/** A live query the test answers for the server. */
+export class FakeQuery {
+  readonly listeners = new Set<Listener<LiveQueryState>>();
+  state = EMPTY;
+  handles = 0;
+  resyncs = 0;
+  readonly path: string;
+  readonly options: unknown;
+
+  constructor(path: string, options: unknown) {
+    this.path = path;
+    this.options = options;
+  }
+
+  answer(...ids: string[]): void {
+    const records = ids.map((id) => ({ id, path: `${this.path}/${id}`, data: { title: id } }) as unknown as LiveQueryState["records"][number]);
+    this.set({
+      status: "live",
+      seq: this.state.seq + 1,
+      records,
+      byId: new Map(records.map((record) => [record.id, record])),
+      byPath: new Map(records.map((record) => [record.path, record])),
+    });
+  }
+
+  fail(message: string): void {
+    this.set({ status: "error", error: new FlamingoError("RULE_DENIED", message) });
+  }
+
+  set(change: Partial<LiveQueryState>): void {
+    this.state = { ...this.state, ...change };
+    for (const listener of [...this.listeners]) listener(this.state);
+  }
+}
+
+/** Shares queries that are the same while one is open, as the client does. */
+class FakeQueries {
+  /** Every subscription ever made, in order. */
+  readonly opened: FakeQuery[] = [];
+  /** For a site that answers by itself. */
+  onOpen: (query: FakeQuery) => void = () => {};
+  readonly #open = new Map<string, FakeQuery>();
+
+  live(path: string, options: unknown = {}) {
+    if ((options as { limit?: number }).limit === -1) throw new FlamingoError("INVALID_QUERY", "The limit must be positive.");
+    const key = JSON.stringify([path, options]);
+    let query = this.#open.get(key);
+    if (!query) {
+      query = new FakeQuery(path, options);
+      this.#open.set(key, query);
+      this.opened.push(query);
+      this.onOpen(query);
+    }
+    const shared = query;
+    shared.handles++;
+    return {
+      getSnapshot: () => shared.state,
+      subscribe(listener: Listener<LiveQueryState>) {
+        shared.listeners.add(listener);
+        return () => void shared.listeners.delete(listener);
+      },
+      resync: () => void shared.resyncs++,
+      close: () => {
+        if (--shared.handles === 0) this.#open.delete(key);
+      },
+    };
+  }
+
+  get open(): string[] {
+    return [...this.#open.values()].map((query) => query.path);
+  }
+}
+
+export class FakeRoom {
+  state: PresenceRoomState = { status: "connecting", selfPeerId: null, self: null, others: [], peers: [], error: null };
+  readonly listeners = new Set<Listener<PresenceRoomState>>();
+  readonly sent: unknown[] = [];
+  closed = false;
+  readonly name: string;
+  readonly options: unknown;
+
+  constructor(name: string, options: unknown) {
+    this.name = name;
+    this.options = options;
+  }
+
+  subscribe(listener: Listener<PresenceRoomState>, options?: { immediate?: boolean }) {
+    this.listeners.add(listener);
+    if (options?.immediate) listener(this.state);
+    return () => void this.listeners.delete(listener);
+  }
+  update(patch: unknown) {
+    this.sent.push(patch);
+  }
+  close() {
+    this.closed = true;
+  }
+  set(change: Partial<PresenceRoomState>) {
+    this.state = { ...this.state, ...change };
+    for (const listener of [...this.listeners]) listener(this.state);
+  }
+}
+
+export function fakeSite() {
+  const queries = new FakeQueries();
+  const rooms: FakeRoom[] = [];
+  const navigations: { to: string; options: unknown }[] = [];
+  const onNavigate = new Set<(location: unknown) => void>();
+  const locationOf = (to: string) => {
+    const url = new URL(to, "https://site.test/");
+    return { path: url.pathname, search: url.search, hash: url.hash, params: url.searchParams, href: url.pathname + url.search + url.hash, state: null };
+  };
+  let location = locationOf("/");
+  let env: () => Promise<unknown> = async () => ({ CALLER: { uid: "usr_1" } });
+  const site = {
+    viewer: { uid: "usr_1", name: "Ada", principalType: "user" },
+    get location() {
+      return { ...location };
+    },
+    navigate(to: string, options?: unknown) {
+      navigations.push({ to, options });
+      location = locationOf(to);
+      for (const listener of onNavigate) listener({ ...location });
+    },
+    onNavigate(listener: (location: unknown) => void) {
+      onNavigate.add(listener);
+      return () => onNavigate.delete(listener);
+    },
+  };
+  const db = {
+    collection: (path: string) => ({ live: (options: unknown) => queries.live(path, options) }),
+    collectionGroup: (name: string) => ({ live: (options: unknown) => queries.live(`group:${name}`, options) }),
+    liveTree: (prefix: string, options: unknown) => queries.live(`tree:${prefix}`, options),
+    env: () => env(),
+    presence(name: string, options: unknown) {
+      const room = new FakeRoom(name, options);
+      rooms.push(room);
+      return room;
+    },
+  };
+  return {
+    client: { db: db as unknown as FlamingoClient, site: site as unknown as FlamingoSite },
+    queries,
+    rooms,
+    navigations,
+    setEnv(next: () => Promise<unknown>) {
+      env = next;
+    },
+  };
+}
+
+export type FakeSite = ReturnType<typeof fakeSite>;

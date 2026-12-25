@@ -1,0 +1,18 @@
+/* Last, as it has to win over the classes above. */
+
+/* Honor the standard HTML `hidden` attribute even on `.fl-btn`/`.fl-row`/`.fl-stack` display classes. */
+[hidden]:not([hidden="until-found"]) {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [class^="fl-"],
+  [class*=" fl-"] {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .fl-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
