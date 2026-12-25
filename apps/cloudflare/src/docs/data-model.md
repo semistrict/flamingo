@@ -74,7 +74,7 @@ Every stored document is returned wrapped in a standard envelope:
 Apply conflict-free updates without reading the document first:
 
 ```ts
-import { op } from "@flamingo/client";
+import { op } from "/__flamingo/client.js";
 
 await db.collection("tasks").update("tsk_1", {
   votes: op.increment(1),

@@ -11,7 +11,7 @@ Flamingo models binary and text files as first-class document fields (`{ "$asset
 Pass `Asset.fromFile()` or `Asset.fromBytes()` directly inside any `create()` or `update()` payload — the SDK handles upload and commits the `{ "$asset": "ast_..." }` pointer automatically:
 
 ```ts
-import { Asset } from "@flamingo/client";
+import { Asset } from "/__flamingo/client.js";
 
 await db.collection("posts").create({
   title: "Product Screenshot",

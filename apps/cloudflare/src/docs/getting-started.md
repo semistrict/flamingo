@@ -78,25 +78,11 @@ If you're running a headless or scheduled agent outside an interactive coding ha
 
 1. Open **Settings → Agents** in the Flamingo Console (`/console/settings/agents`) and register an agent with least-privilege scopes (`data:read`, `data:write`, `sessions:write`, etc.).
 2. Exchange its client credentials at `POST /oauth/token` for an OAuth 2.1 bearer token.
-3. Connect over `/mcp` or install `@flamingo/client`:
+3. Connect over `/mcp`, or send the token to the [HTTP API](http-api.md) (the [TypeScript client](client-sdk.md#installation) is not published to npm yet):
 
 ```bash
-pnpm add @flamingo/client
-```
-
-```ts
-import { createClient, op } from "@flamingo/client";
-
-const db = createClient({
-  url: "https://flamingo.semistrict.com",
-  orgId: "org_your_org",
-  siteId: "site_your_site",
-  getToken: () => process.env.FLAMINGO_AGENT_TOKEN!,
-});
-
-await db.collection("events").create({
-  kind: "agent_started",
-  actor: op.identity(),
-  at: op.serverTimestamp(),
-});
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
+  -H "Authorization: Bearer $FLAMINGO_AGENT_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"siteId":"site_your_site","operations":[{"op":"create","collection":"events","data":{"kind":"agent_started","at":{"$serverTimestamp":true}}}]}'
 ```

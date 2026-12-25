@@ -4,17 +4,17 @@
 
 ## Installation
 
-```bash
-pnpm add @flamingo/client
-```
+The client is not published to npm yet. Do not install `@flamingo/client` from npm: Flamingo does not own that name there, so a package under it would be someone else's code.
+
+- **Pages of a hosted site** need no package: they import the SDK from `/__flamingo/client.js`, as in the examples below.
+- **Everything else** can use the [HTTP API](http-api.md), [`/mcp`](mcp.md) or the [CLI](cli.md) until the package is published.
 
 ## Creating a Client
 
 ### Standard Client (Server, CLI, or External App)
 
 ```ts
-import { createClient } from "@flamingo/client";
-
+// createClient() comes with the client package, which is not published yet (see Installation).
 const db = createClient({
   url: "https://flamingo.semistrict.com",
   orgId: "org_your_org",
@@ -96,7 +96,7 @@ const allNotes = db.collectionGroup("notes");
 ## Queries, Batches & Operators
 
 ```ts
-import { op, ref, siteRef } from "@flamingo/client";
+import { op, ref, siteRef } from "/__flamingo/client.js";
 
 // Query with filters, ordering, and cursor pagination (default limit 25, max 100)
 const res = await tasks.query({
@@ -184,7 +184,7 @@ room.close();
 ## Assets & Partial Text Editing
 
 ```ts
-import { Asset } from "@flamingo/client";
+import { Asset } from "/__flamingo/client.js";
 
 // Upload & attach in one call
 await db.collection("docs").create({
