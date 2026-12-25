@@ -1,9 +1,10 @@
 /**
  * Installs minimal Cloudflare Workers global primitives (`URLPattern`, `WebSocketPair`,
- * `WebSocketRequestResponsePair`, `FixedLengthStream`) on `globalThis` when running
+ * `WebSocketRequestResponsePair`, `FixedLengthStream`, `crypto.DigestStream`) on `globalThis` when running
  * Flamingo's Worker & Durable Object code directly in Node.js (including Node 22, where
  * `URLPattern` is not yet a built-in global).
  */
+import { createHash } from "node:crypto";
 import { LocalWebSocketPair, LocalWebSocketRequestResponsePair } from "./websockets.ts";
 
 class LocalFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
@@ -31,6 +32,22 @@ class LocalFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
         }
       },
     });
+  }
+}
+
+/** `new crypto.DigestStream("SHA-256")`: `digest` resolves with the hash of what was written, once it is closed. */
+class LocalDigestStream extends WritableStream<Uint8Array> {
+  readonly digest: Promise<ArrayBuffer>;
+
+  constructor(algorithm: string) {
+    const hash = createHash(algorithm.replace("-", ""));
+    const { promise, resolve, reject } = Promise.withResolvers<ArrayBuffer>();
+    super({
+      write: (chunk) => void hash.update(chunk),
+      close: () => resolve(new Uint8Array(hash.digest()).buffer),
+      abort: reject,
+    });
+    this.digest = promise;
   }
 }
 
@@ -140,6 +157,9 @@ export function installEmulatorGlobals(): void {
   }
   if (typeof g.FixedLengthStream === "undefined") {
     g.FixedLengthStream = LocalFixedLengthStream;
+  }
+  if (!("DigestStream" in crypto)) {
+    Object.assign(crypto, { DigestStream: LocalDigestStream });
   }
 }
 

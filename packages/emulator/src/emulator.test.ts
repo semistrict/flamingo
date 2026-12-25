@@ -30,6 +30,8 @@ afterEach(async () => {
   }
 });
 
+const sha256Of = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
 /** Deploy files as a build of the emulator's site, as `flamingo deploy` does. */
 async function deployBuild(
   emu: EmulatorHandle,
@@ -39,7 +41,7 @@ async function deployBuild(
 ): Promise<SiteBuildInfo> {
   const files = Object.entries(siteFiles).map(([path, text]) => {
     const content = new TextEncoder().encode(text);
-    return { path, content, hash: createHash("sha256").update(content).digest("hex"), size: content.byteLength };
+    return { path, content, hash: sha256Of(content), size: content.byteLength };
   });
   const post = async <T>(path: string, body?: BodyInit): Promise<T> => {
     const res = await fetch(`${emu.url}/v1/orgs/${emu.orgId}/sites/${emu.siteId}/builds${path}`, {
@@ -113,6 +115,23 @@ describe("@flamingo/emulator", () => {
     handles.push(emu3);
     expect(emu3.orgId).not.toBe(orgId1);
     expect(emu3.siteId).not.toBe(siteId1);
+  });
+
+  it.each([
+    ["at once", 1024],
+    ["by an upload URL", 2 * 1024 * 1024],
+    ["in parts", 33 * 1024 * 1024],
+  ])("takes a file that is sent %s", async (_how, size) => {
+    const emulator = await startEmulator({ dataDir: makeTempDir(), port: 0 });
+    handles.push(emulator);
+    const bytes = new Uint8Array(size).map((_, index) => index % 251);
+    const files = emulator.asUser("owner").client().collection("files");
+    const { id } = await files.create({ file: Asset.fromBlob(new Blob([bytes]), "a.bin") });
+    const { url, sizeBytes, sha256 } = (await files.get(id))!.data.file as { url: string; sizeBytes: number; sha256: string | null };
+    expect(sizeBytes).toBe(size);
+    // Known where the file passed through Flamingo as one.
+    if (sha256 !== null) expect(sha256).toBe(sha256Of(bytes));
+    expect(sha256Of(new Uint8Array(await (await fetch(url)).arrayBuffer()))).toBe(sha256Of(bytes));
   });
 
   it("enforces real Security Rules across emulated users, live role updates, and cross-org isolation", async () => {
