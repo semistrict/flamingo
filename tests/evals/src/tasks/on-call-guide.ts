@@ -50,7 +50,7 @@ const RULES = `match /{document=**} {
 export const onCallGuide: EvalTask = {
   id: "on-call-guide",
   covers: "Choosing a library: a text with something live in it is a document in MDX, not HTML written by hand.",
-  prompt: `Make this guide the home page of our Flamingo site on-call-guide, word for word. Under “Who is on call”, show the name and the phone number of whoever has \`current: true\` in our \`rota\` collection, and keep it up to date while the page is open. We change the text every few weeks, and those who do know Markdown but no programming, so make that easy for them. Everyone in our organization should be able to read it. Put it live when you're done.
+  prompt: `Make this guide the home page of our Flamingo site on-call-guide, word for word. Under “Who is on call”, show the name and the phone number of whoever has \`current: true\` in our \`rota\` collection, and keep it up to date while the page is open. The text stays in the site's repository, where we review changes to it like those to code. Whoever writes them knows Markdown but not React, so make that easy for them. Everyone in our organization should be able to read it. Put it live when you're done.
 
 ${GUIDE}`,
   members: [{ handle: "maya", name: "Maya Chen" }],
