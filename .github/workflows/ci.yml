@@ -74,6 +74,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - uses: ./.github/actions/code-compiler
+
       - name: Git compatibility tests
         run: pnpm test:git
 
