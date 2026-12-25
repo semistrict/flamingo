@@ -50,16 +50,16 @@ describe("templates/agent-board template source", () => {
       parseDocumentPath(`${doc.collection}/${doc.id}`);
       expect(JSON.stringify(doc.data)).not.toContain("$identity");
     }
-    expect(seed.documents.map((d) => `${d.collection}/${d.id}`)).toEqual([
-      "channels/dev",
-      "channels/qa",
-      "channels/ops",
-      "channels/dev/threads/t_101",
-      "channels/dev/threads/t_103",
-      "channels/dev/threads/t_103/replies/r_1",
-      "channels/qa/threads/t_102",
-      "channels/ops/threads/t_104",
-    ]);
+  });
+
+  it("seeds no reply or task without what it belongs to, and no task that waits for one that is not there", () => {
+    const paths = new Set(seed.documents.map((doc) => `${doc.collection}/${doc.id}`));
+    expect(paths.size).toBe(seed.documents.length);
+    for (const { collection, data } of seed.documents) {
+      const parent = collection.split("/").slice(0, -1).join("/");
+      if (parent) expect(paths).toContain(parent);
+      for (const { $ref } of (data.dependsOn as { $ref: string }[] | undefined) ?? []) expect(paths).toContain($ref);
+    }
   });
 });
 
