@@ -5,6 +5,7 @@
  */
 export const KIT_ENTRIES = {
   "flamingo/react": "src/index.ts",
+  "flamingo/router": "src/router/index.ts",
   "flamingo/charts": "src/charts/index.ts",
   "flamingo/mdx": "src/mdx/index.ts",
   "flamingo/table": "src/table/index.ts",

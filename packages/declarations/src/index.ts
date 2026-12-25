@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { rolldown, type Plugin } from "rolldown";
 import { dts } from "rolldown-plugin-dts";
+import { mergeAugmentations } from "./augmentations.ts";
 
 const PACKAGES = resolve(import.meta.dirname, "../..");
 const fromClient = createRequire(join(PACKAGES, "client/package.json"));
@@ -36,7 +37,7 @@ export async function bundleTypes({ packageDir, entries, outside, expectedLogs }
     await Promise.all(
       entries.map(async ({ name, source }) => {
         const bundled = await bundle(join(packages, basename(packageDir), declarationOf(source)), join(work, name), "bundled");
-        const types = readFileSync(bundled, "utf8").replace(LEFT_OUT, "");
+        const types = mergeAugmentations(readFileSync(bundled, "utf8").replace(LEFT_OUT, ""), isOutside);
         // Again after the schemas are written out, as nothing uses them any more.
         writeFileSync(bundled, types.match(INFERRED) ? withoutSchemas(types, dirname(bundled), packageDir) : types);
         await bundle(bundled, outdir, name);

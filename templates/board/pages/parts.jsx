@@ -1,5 +1,6 @@
 // The small things several parts of the page are made of.
 import { Button, Input } from "flamingo/react";
+import { Link } from "flamingo/router";
 import Clock from "flamingo/icons/clock";
 import Ellipsis from "flamingo/icons/ellipsis";
 import ListChecks from "flamingo/icons/list-checks";
@@ -39,6 +40,9 @@ export function IconButton({ icon, label, ...props }) {
 }
 
 export const LinkButton = (props) => <button type="button" className="link" {...props} />;
+
+/** Opens the thread of message `id` beside what is shown. */
+export const ThreadLink = ({ id, ...props }) => <Link to="." search={(now) => ({ ...now, thread: id })} {...props} />;
 
 export function Avatar({ name }) {
   return (

@@ -1,6 +1,6 @@
-/** Checked by `pnpm typecheck`: what must compile, and what must not. */
+/** What must compile, and what must not: as the sources by `pnpm typecheck`, and as the published types by `build.test.ts`. */
 import { useState } from "react";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsList, TabsTrigger, toast, useEnv, useLive, usePresence, useSite } from "../src/index.ts";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsList, TabsTrigger, toast, useEnv, useLive, usePresence, useSite } from "flamingo/react";
 
 interface Task {
   title: string;

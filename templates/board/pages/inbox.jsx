@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, RelativeTime, useNow } from "flamingo/react";
 import { useBoard } from "./board.jsx";
-import { Avatar, Bar, LinkButton } from "./parts.jsx";
+import { Avatar, Bar, LinkButton, ThreadLink } from "./parts.jsx";
 
 const WHY = { mention: "mentioned you", task: "a task for you", thread: "a thread you follow", channel: "a channel you follow", added: "added for you" };
 
@@ -30,12 +30,12 @@ export function Inbox() {
 }
 
 function InboxItem({ item: { root, channel, lastBy, at, reasons, preview, unread, snoozedUntil }, snoozed }) {
-  const { act, board, nameOf, go } = useBoard();
+  const { act, board, nameOf } = useBoard();
   const write = (change) => () => act(() => change(board.inbox()));
   return (
     <div className={unread ? "item mail unread" : "item mail"}>
       <Avatar name={lastBy} />
-      <button type="button" className="open" onClick={() => go({ thread: root })}>
+      <ThreadLink className="open" id={root}>
         <span>
           <strong>{lastBy}</strong>{" "}
           <span className="muted">
@@ -43,7 +43,7 @@ function InboxItem({ item: { root, channel, lastBy, at, reasons, preview, unread
           </span>
         </span>
         <span className="title">{preview}</span>
-      </button>
+      </ThreadLink>
       {unread > 0 && <span className="count" aria-label={`${unread} unread`}>{unread}</span>}
       {snoozed && <RelativeTime className="muted" at={snoozedUntil} />}
       <DropdownMenu>

@@ -50,7 +50,7 @@ A site served by Flamingo needs no build and no installation: `flamingo/react` a
 | --- | --- |
 | `useSite()` | `db`, the site's database, and `site`: `site.navigate("/tasks/42")`, `site.download(text, "tasks.csv")`, `site.viewer` |
 | `useViewer()` | who is looking at the page |
-| `useLocation()` | the address within the site, rendering again when it changes. Plain `<a href="/tasks/42">` links move within the app |
+| `useLocation()` | the address within the site, rendering again when it changes. Plain `<a href="/tasks/42">` links move within the app. For several pages, use `flamingo/router` |
 | `useLive(collection, options)` | the records of a collection, kept up to date. `null` waits until there is a collection. Options may be written inline: only a change in what they say asks again |
 | `useLiveAll(queries)` | several live queries as one; the list may change |
 | `usePresence(room, options)` | who else is here now, and what they share |
@@ -183,6 +183,14 @@ Markdown. With `name` it is part of a form.
 
 Text with something that it cannot edit without losing it, such as HTML, opens as Markdown source instead, and
 the Markdown button changes between the two. It is built on [Tiptap](https://tiptap.dev), which is only in pages that import this. A plain `Textarea` is enough for text without formatting.
+
+## Router
+
+`flamingo/router` is [TanStack Router](https://tanstack.com/router), for apps with several pages. `createRouter({ routeTree })`
+follows the site's address, which belongs to the shell around the site's frame (`src/router/site-history.ts`), so
+leave out `history`. Routes are written in code: `createRootRoute`, `createRoute`. What it exports is chosen in
+`src/router/index.ts`: nothing of servers and of routes from file names. How to use it in a site is in
+[react.md](../../apps/cloudflare/src/docs/react.md#routes).
 
 ## Board and sortable list
 

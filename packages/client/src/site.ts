@@ -19,6 +19,7 @@ import {
 } from "@flamingo/protocol";
 import { FlamingoClient } from "./client.ts";
 import type { FlamingoCacheStorage } from "./cache.ts";
+import { siteAddress } from "./site-address.ts";
 import { validateSubscription } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 import {
@@ -30,31 +31,6 @@ import {
 } from "./transport.ts";
 
 export type { ApiAccessRequestOptions, SiteApiGrantState, SiteApiStatus, SiteHost, SiteLocation, SiteNavigateOptions };
-
-const SITE_HISTORY_BRIDGE_KEY = Symbol.for("flamingo.siteHistory");
-
-interface SiteHistoryBridge {
-  getLocation(): SiteLocation;
-  navigate(to: string, options?: SiteNavigateOptions): void;
-  back(): void;
-  forward(): void;
-  go(delta: number): void;
-  subscribe(listener: (location: SiteLocation) => void): () => void;
-}
-
-function getSiteHistoryBridge(): SiteHistoryBridge | null {
-  const candidate = (globalThis as Record<symbol, unknown>)[SITE_HISTORY_BRIDGE_KEY];
-  if (!candidate || typeof candidate !== "object") return null;
-  const bridge = candidate as Partial<SiteHistoryBridge>;
-  return typeof bridge.getLocation === "function" &&
-    typeof bridge.navigate === "function" &&
-    typeof bridge.back === "function" &&
-    typeof bridge.forward === "function" &&
-    typeof bridge.go === "function" &&
-    typeof bridge.subscribe === "function"
-    ? (bridge as SiteHistoryBridge)
-    : null;
-}
 
 /** Outside a Flamingo shell, nothing embeds the page. */
 const NO_HOST: SiteHost = Object.freeze({
@@ -68,24 +44,6 @@ const NO_HOST: SiteHost = Object.freeze({
 /** The page's head bootstrap (`apps/cloudflare/src/browser/page-host.ts`) puts it there. */
 function getSiteHost(): SiteHost {
   return ((globalThis as Record<symbol, unknown>)[Symbol.for("flamingo.siteHost")] as SiteHost | undefined) ?? NO_HOST;
-}
-
-function fallbackSiteLocation(): SiteLocation {
-  const loc = (globalThis as { location?: Pick<Location, "pathname" | "search" | "hash"> }).location;
-  const rawPathname = typeof loc?.pathname === "string" ? loc.pathname : "/";
-  const base = sandboxBaseOf(rawPathname);
-  const path = (base ? rawPathname.slice(base.length) : rawPathname) || "/";
-  const search = typeof loc?.search === "string" ? loc.search : "";
-  const hash = typeof loc?.hash === "string" ? loc.hash : "";
-  const hist = (globalThis as { history?: { state?: unknown } }).history;
-  return {
-    path,
-    search,
-    hash,
-    params: new URLSearchParams(search),
-    href: `${path}${search}${hash}`,
-    state: hist?.state ?? null,
-  };
 }
 
 /** Cap'n Web bridge interface exposed by the trusted Flamingo shell to sandboxed sites. */
@@ -354,7 +312,6 @@ class SiteHandle implements FlamingoSite {
   readonly info: SiteInfo;
   private readonly bridge: RpcStub<SiteBridgeRpc>;
   #discovery?: Promise<SiteApiStatus[]>;
-  #fallbackListeners = new Set<(location: SiteLocation) => void>();
 
   constructor(bridge: RpcStub<SiteBridgeRpc>, info: SiteInfo, db: FlamingoClient) {
     this.db = db;
@@ -417,90 +374,32 @@ class SiteHandle implements FlamingoSite {
     }
   }
 
-  #notifyFallbackListeners(): void {
-    if (!this.#fallbackListeners.size) return;
-    const loc = fallbackSiteLocation();
-    for (const fn of [...this.#fallbackListeners]) {
-      try {
-        fn(loc);
-      } catch (err) {
-        setTimeout(() => {
-          throw err;
-        }, 0);
-      }
-    }
-  }
-
   get host(): SiteHost {
     return getSiteHost();
   }
 
   get location(): SiteLocation {
-    return getSiteHistoryBridge()?.getLocation() ?? fallbackSiteLocation();
+    return siteAddress().getLocation();
   }
 
   navigate(to: string, options?: SiteNavigateOptions): void {
-    const bridge = getSiteHistoryBridge();
-    if (bridge) {
-      bridge.navigate(to, options);
-      return;
-    }
-    if (options?.reload) {
-      const loc = (globalThis as { location?: Pick<Location, "assign" | "replace"> }).location;
-      if (options.replace) loc?.replace?.(to);
-      else loc?.assign?.(to);
-      return;
-    }
-    const hist = (globalThis as { history?: Pick<History, "pushState" | "replaceState"> }).history;
-    if (options?.replace) hist?.replaceState?.(options.state ?? null, "", to);
-    else hist?.pushState?.(options?.state ?? null, "", to);
-    this.#notifyFallbackListeners();
+    siteAddress().navigate(to, options);
   }
 
   back(): void {
-    const bridge = getSiteHistoryBridge();
-    if (bridge) {
-      bridge.back();
-      return;
-    }
-    (globalThis as { history?: Pick<History, "back"> }).history?.back?.();
+    siteAddress().back();
   }
 
   forward(): void {
-    const bridge = getSiteHistoryBridge();
-    if (bridge) {
-      bridge.forward();
-      return;
-    }
-    (globalThis as { history?: Pick<History, "forward"> }).history?.forward?.();
+    siteAddress().forward();
   }
 
   go(delta: number): void {
-    const bridge = getSiteHistoryBridge();
-    if (bridge) {
-      bridge.go(delta);
-      return;
-    }
-    (globalThis as { history?: Pick<History, "go"> }).history?.go?.(delta);
+    siteAddress().go(delta);
   }
 
   onNavigate(listener: (location: SiteLocation) => void): () => void {
-    const bridge = getSiteHistoryBridge();
-    if (bridge) return bridge.subscribe(listener);
-    this.#fallbackListeners.add(listener);
-    const hasEvents = typeof globalThis.addEventListener === "function";
-    const onChange = () => listener(fallbackSiteLocation());
-    if (hasEvents) {
-      globalThis.addEventListener("popstate", onChange);
-      globalThis.addEventListener("hashchange", onChange);
-    }
-    return () => {
-      this.#fallbackListeners.delete(listener);
-      if (hasEvents) {
-        globalThis.removeEventListener("popstate", onChange);
-        globalThis.removeEventListener("hashchange", onChange);
-      }
-    };
+    return siteAddress().subscribe(listener);
   }
 
   async download(data: Blob | Uint8Array | string, filename: string, mimeType?: string): Promise<void> {

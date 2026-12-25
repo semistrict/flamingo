@@ -111,17 +111,17 @@ test("templates/github-repo-pulse: shows a repository of the viewer, once connec
 });
 
 test("templates/github-desk: shows a repository of the viewer, with its commits as a chart", async ({ page, flamingo }) => {
-  const repo = { full_name: "acme/fence", html_url: "https://github.com/acme/fence", description: "Paint", stargazers_count: 1, forks_count: 0, pushed_at: "2026-12-18T08:00:00Z" };
+  const repo = { full_name: "acme/fence.js", html_url: "https://github.com/acme/fence.js", description: "Paint", stargazers_count: 1, forks_count: 0, pushed_at: "2026-12-18T08:00:00Z" };
   const answers: Record<string, unknown> = {
     "/user": { login: "acme", public_repos: 1 },
     "/user/repos": [repo],
     "/search/issues": { items: [], total_count: 0 },
-    "/repos/acme/fence": repo,
-    "/repos/acme/fence/readme": "",
-    "/repos/acme/fence/commits": [],
-    "/repos/acme/fence/pulls": [],
-    "/repos/acme/fence/issues": [],
-    "/repos/acme/fence/stats/commit_activity": [3, 5, 4].map((total, week) => ({ week: 1_796_000_000 + week * 604_800, total })),
+    "/repos/acme/fence.js": repo,
+    "/repos/acme/fence.js/readme": "",
+    "/repos/acme/fence.js/commits": [],
+    "/repos/acme/fence.js/pulls": [],
+    "/repos/acme/fence.js/issues": [],
+    "/repos/acme/fence.js/stats/commit_activity": [3, 5, 4].map((total, week) => ({ week: 1_796_000_000 + week * 604_800, total })),
   };
   await page.route("**/apis/proxy/api.github.com/**", (route) => {
     const path = new URL(route.request().url()).pathname.split("/api.github.com")[1]!;
@@ -130,8 +130,13 @@ test("templates/github-desk: shows a repository of the viewer, with its commits 
   const org = await bootstrapOrg(flamingo.url, "GitHub Desk template");
   const { site, errors } = await openSite(page, org, await installTemplate(org, "github-desk", false), "owner");
   await expect(site.getByRole("heading", { name: "Inbox" })).toBeVisible();
-  await site.getByRole("navigation", { name: "Repositories" }).getByRole("link", { name: "fence" }).click();
+  await site.getByRole("navigation", { name: "Repositories" }).getByRole("link", { name: "fence.js" }).click();
   await expect(site.getByText("12 commits in the last year")).toBeVisible();
   await expect(site.getByLabel("Commits by week").first()).toBeVisible();
+  // Its address leads to it, though its name ends like a file's.
+  await page.reload();
+  await expect(site.getByText("12 commits in the last year")).toBeVisible();
+  await expect(site.getByRole("navigation", { name: "Repositories" }).getByRole("link", { name: "fence.js" })).toHaveAttribute("aria-current", "page");
+  await expect(site.getByRole("navigation", { name: "Desk" }).getByRole("link", { name: "Inbox" })).not.toHaveAttribute("aria-current");
   expect(errors).toEqual([]);
 });

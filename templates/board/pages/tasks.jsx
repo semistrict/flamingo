@@ -1,12 +1,12 @@
 import { RelativeTime, useLiveAll } from "flamingo/react";
 import { useBoard } from "./board.jsx";
-import { Bar, LinkButton, Live } from "./parts.jsx";
+import { Bar, LinkButton, Live, ThreadLink } from "./parts.jsx";
 import { FINISHED } from "./task-card.jsx";
 
 const GROUPS = [["blocked"], ["claimed"], ["ready"], ["waiting"], FINISHED];
 
 export function Tasks() {
-  const { nameOf, go, scheduled } = useBoard();
+  const { nameOf, scheduled } = useBoard();
   const tasks = useLiveAll(
     GROUPS.flat().map((state) => ({ collection: "tasks", where: { state: { $eq: state } }, limit: FINISHED.includes(state) ? 50 : 500 })),
   );
@@ -23,13 +23,13 @@ export function Tasks() {
               <section key={states[0]}>
                 <h3 className="line">{states === FINISHED ? "finished" : states[0]}</h3>
                 {group.map(({ id, data }) => (
-                  <button type="button" className="item" key={id} data-task={id} onClick={() => go({ thread: id })}>
+                  <ThreadLink className="item" key={id} id={id} data-task={id}>
                     <span className={`chip state-${data.state}`}>{data.state}</span>
                     <span className="title">{data.title}</span>
                     <span className="muted">
                       #{nameOf(data.channel)} · {whose(data)}
                     </span>
-                  </button>
+                  </ThreadLink>
                 ))}
               </section>
             )

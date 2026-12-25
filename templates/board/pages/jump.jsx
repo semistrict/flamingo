@@ -1,24 +1,31 @@
 import { useState } from "react";
 import { Dialog, DialogContent, Input } from "flamingo/react";
+import { useNavigate } from "flamingo/router";
 import { useBoard } from "./board.jsx";
 
 /** ⌘K: go to a view or a channel, or look for words everywhere. */
 export function Jump() {
-  const { channels, go, setPanel } = useBoard();
+  const { channels, setPanel } = useBoard();
+  const navigate = useNavigate();
   const [text, setText] = useState("");
   const [at, setAt] = useState(0);
 
   const words = text.trim();
   const places = [
-    { label: "inbox", to: { view: "inbox" } },
-    { label: "activity", to: {} },
-    { label: "tasks", to: { view: "tasks" } },
-    ...channels.map(({ data }) => ({ label: `#${data.name}`, to: { channel: data.name } })),
+    { label: "inbox", to: "/inbox" },
+    { label: "activity", to: "/" },
+    { label: "tasks", to: "/tasks" },
+    ...channels.map(({ data }) => ({ label: `#${data.name}`, to: "/channels/$channel", params: { channel: data.name } })),
   ].filter(({ label }) => label.includes(words.toLowerCase()));
-  if (words) places.push({ label: `find “${words}”`, to: { find: words } });
+  if (words) places.push({ label: `find “${words}”`, to: "/", search: { find: words } });
   const shown = places.slice(0, 12);
 
-  const choose = (place) => place && go({ view: null, channel: null, find: null, ...place.to });
+  const choose = (place) => {
+    if (!place) return;
+    const { label, ...link } = place;
+    navigate(link);
+    setPanel(null);
+  };
   const onKeyDown = (event) => {
     if (event.nativeEvent.isComposing) return;
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];

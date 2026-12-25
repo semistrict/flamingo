@@ -1,8 +1,8 @@
 import { createContext, use, useEffect, useState } from "react";
 import { Empty, useAction, useEnv, useLive, useSite } from "flamingo/react";
+import { useAddress } from "./address.js";
 import { useClaims } from "./claims.js";
 import { withoutCode } from "./refusals.js";
-import { useRoute } from "./route.js";
 
 const BoardContext = createContext(null);
 
@@ -10,7 +10,7 @@ const BoardContext = createContext(null);
  * What every part of the page works with:
  * `db` (reads, live), `board` (env.BOARD as whoever you act as: every write), `act(write)`, `me`,
  * `person`, `people`, `channels`, `nameOf(channelId)`, `inbox`, `scheduled`, `claims` (tasks held here),
- * `route`, `go(changes)` and `hrefTo(changes)`, and which `panel` is open ("menu" or "jump").
+ * and which `panel` is open ("menu" or "jump").
  */
 export const useBoard = () => use(BoardContext);
 
@@ -22,14 +22,14 @@ export function BoardProvider({ children }) {
 
 function Opened({ env, children }) {
   const { db } = useSite();
-  const { route, hrefTo, go } = useRoute();
+  const [{ as }] = useAddress();
   const [panel, setPanel] = useState(null);
   const { uid } = env.CALLER;
 
   // Run a write, and give whether it worked. What it changes comes back through the live queries.
   const { run: act } = useAction((write) => withoutCode(write));
-  const acting = useActing(env, route.as, act);
-  const claims = useClaims(acting?.board, route.as);
+  const acting = useActing(env, as, act);
+  const claims = useClaims(acting?.board, as);
 
   const channels = useLive("channels", { limit: 1000 });
   const people = useLive("people", { limit: 1000 });
@@ -40,11 +40,7 @@ function Opened({ env, children }) {
   if (!acting) return <Empty className="notice" role="status">Opening the board…</Empty>;
   const { me } = acting;
   const value = {
-    ...acting, db, act, claims, route, hrefTo, panel, setPanel,
-    go(changes, options) {
-      setPanel(null);
-      go(changes, options);
-    },
+    ...acting, db, act, claims, panel, setPanel,
     people: people.records,
     person: people.records.find(({ data }) => data.uid === uid),
     channels: [...channels.records].sort((a, b) => a.data.name.localeCompare(b.data.name)),

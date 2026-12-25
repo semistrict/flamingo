@@ -5,7 +5,8 @@
   "license": "BSD-3-Clause",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./site-address": "./src/site-address.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p scripts",

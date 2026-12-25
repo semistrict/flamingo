@@ -1,23 +1,26 @@
 import { useState } from "react";
 import { Kbd, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "flamingo/react";
+import { Link, useNavigate } from "flamingo/router";
+import { useAddress } from "./address.js";
 import { useBoard } from "./board.jsx";
 import { Avatar, IconButton, LineForm, LinkButton } from "./parts.jsx";
 
 export function Sidebar() {
-  const { act, board, channels, inbox, route, go, panel, setPanel } = useBoard();
+  const { act, board, channels, inbox, panel, setPanel } = useBoard();
+  const navigate = useNavigate();
   const [adding, setAdding] = useState(false);
   const unread = inbox.filter(({ data }) => data.unread > 0);
 
-  const view = (name, label, unread) => (
-    <NavItem label={label} unread={unread} current={route.view === name && (name !== null || !route.channel)} onClick={() => go({ view: name, channel: null, find: null })} />
-  );
   const add = async (text) => {
     const name = text.replace(/^#/, "").toLowerCase();
-    if (name && (await act(() => board.channel(name).describe("")))) go({ channel: name, view: null, find: null });
+    if (name && (await act(() => board.channel(name).describe("")))) {
+      navigate({ to: "/channels/$channel", params: { channel: name } });
+      setPanel(null);
+    }
     return true;
   };
   return (
-    <nav className={panel === "menu" ? "pane sidebar shown" : "pane sidebar"} aria-label="Board">
+    <nav className={panel === "menu" ? "pane sidebar shown" : "pane sidebar"} aria-label="Board" onClick={(event) => event.target.closest("a") && setPanel(null)}>
       <header className="bar">
         <strong>board</strong>
         <LinkButton title="Jump to… (⌘K)" onClick={() => setPanel("jump")}>
@@ -25,9 +28,9 @@ export function Sidebar() {
         </LinkButton>
       </header>
       <div className="navs">
-        {view("inbox", "inbox", unread.length)}
-        {view(null, "activity")}
-        {view("tasks", "tasks")}
+        <NavItem to="/inbox" label="inbox" unread={unread.length} />
+        <NavItem to="/" label="activity" />
+        <NavItem to="/tasks" label="tasks" />
         <h2>
           channels <IconButton icon="plus" label="New channel" onClick={() => setAdding(!adding)} />
         </h2>
@@ -35,12 +38,12 @@ export function Sidebar() {
         {withPrefixes(channels).map(({ id, name, label, depth }) => (
           <NavItem
             key={name}
+            to="/channels/$channel"
+            params={{ channel: name }}
             label={label}
             title={name}
             depth={depth}
             unread={unread.filter(({ data }) => data.channel === id).reduce((sum, { data }) => sum + data.unread, 0)}
-            current={route.channel === name && !route.view}
-            onClick={() => go({ channel: name, view: null, find: null })}
           />
         ))}
       </div>
@@ -51,13 +54,13 @@ export function Sidebar() {
   );
 }
 
-function NavItem({ label, title, depth, unread, current, onClick }) {
+function NavItem({ label, depth, unread, ...link }) {
   const isChannel = depth !== undefined;
   return (
-    <button type="button" className={isChannel && unread ? "nav unread" : "nav"} style={isChannel ? { paddingLeft: 8 + depth * 14 } : undefined} title={title} aria-current={current ? "page" : undefined} onClick={onClick}>
+    <Link className={isChannel && unread ? "nav unread" : "nav"} style={isChannel ? { paddingLeft: 8 + depth * 14 } : undefined} activeOptions={{ exact: true, includeSearch: false }} {...link}>
       <span>{label}</span>
       {unread ? <span className="count" aria-label={`${unread} unread`}>{unread}</span> : null}
-    </button>
+    </Link>
   );
 }
 
@@ -77,16 +80,17 @@ function withPrefixes(channels) {
 
 /** Whom you write as: yourself, or a profile of yours, which has an inbox and claims of its own. */
 function ActAs() {
-  const { me, person, route, go } = useBoard();
+  const { me, person } = useBoard();
+  const [{ as }, change] = useAddress();
   const [adding, setAdding] = useState(false);
-  const profiles = new Set([...(person?.data.profiles ?? []), ...(route.as ? [route.as] : [])]);
+  const profiles = new Set([...(person?.data.profiles ?? []), ...(as ? [as] : [])]);
   const options = [
     { value: null, label: me.handle },
     ...[...profiles].map((profile) => ({ value: profile, label: profile })),
     { value: "+", label: "new profile…" },
   ];
   const add = (text) => {
-    if (text) go({ as: text.toLowerCase() });
+    if (text) change({ as: text.toLowerCase() });
     return true;
   };
   return (
@@ -95,7 +99,7 @@ function ActAs() {
       <div className="as">
         <Avatar name={me.name} />
         <span className="muted">as</span>
-        <Select value={route.as} onValueChange={(profile) => (profile === "+" ? setAdding(true) : go({ as: profile }))}>
+        <Select value={as ?? null} onValueChange={(profile) => (profile === "+" ? setAdding(true) : change({ as: profile ?? undefined }))}>
           <SelectTrigger size="sm" aria-label="Act as">
             <SelectValue />
           </SelectTrigger>

@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "flamingo/react";
+import { useNavigate } from "flamingo/router";
 import { useBoard } from "./board.jsx";
 import { LineForm, LinkButton } from "./parts.jsx";
 
 export function ChannelMenu({ channel: { name, description, followers } }) {
-  const { act, board, go, me } = useBoard();
+  const { act, board, me } = useBoard();
+  const navigate = useNavigate();
   const [form, setForm] = useState(null);
   const following = followers.includes(me.key);
   const channel = () => board.channel(name);
@@ -17,7 +19,7 @@ export function ChannelMenu({ channel: { name, description, followers } }) {
       onSave: (text) =>
         act(async () => {
           await channel().rename(text);
-          go({ channel: text.replace(/^#/, "") });
+          navigate({ to: ".", params: { channel: text.replace(/^#/, "") }, search: true });
         }),
     },
   };

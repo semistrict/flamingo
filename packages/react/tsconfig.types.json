@@ -6,7 +6,7 @@
     "declaration": true,
     "emitDeclarationOnly": true,
     // Reached through node_modules, the workspace's packages would count as others' and be left out.
-    "paths": { "@flamingo/*": ["../*/src/index.ts"] }
+    "paths": { "@flamingo/client/site-address": ["../client/src/site-address.ts"], "@flamingo/*": ["../*/src/index.ts"] }
   },
   "include": ["src"]
 }

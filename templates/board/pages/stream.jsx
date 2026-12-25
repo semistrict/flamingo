@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLiveAll } from "flamingo/react";
+import { useParams } from "flamingo/router";
+import { useAddress } from "./address.js";
 import { useBoard } from "./board.jsx";
 import { ChannelMenu } from "./channel-menu.jsx";
 import { Composer } from "./composer.jsx";
@@ -12,8 +14,9 @@ const inOrder = (records) => [...records].sort((a, b) => (a.data.sort < b.data.s
 
 /** A channel's messages, those of every channel under a prefix ("www/"), or everyone's latest. */
 export function Stream() {
-  const { channels, route, go } = useBoard();
-  const { channel, find } = route;
+  const { channels } = useBoard();
+  const { channel } = useParams({ strict: false });
+  const [{ find }, change] = useAddress();
   const [pages, setPages] = useState(1);
   const [filtering, setFiltering] = useState(false);
   useEffect(() => setPages(1), [channel]);
@@ -43,20 +46,13 @@ export function Stream() {
           aria-pressed={filtering || Boolean(find)}
           onClick={() => {
             setFiltering(!filtering && !find);
-            if (find) go({ find: null });
+            if (find) change({ find: undefined });
           }}
         />
         <Live status={status} />
       </Bar>
       {(filtering || find) && (
-        <input
-          className="find"
-          type="search"
-          aria-label="Find messages"
-          placeholder="status=open  @ana  words"
-          value={find ?? ""}
-          onChange={(event) => go({ find: event.target.value || null }, { replace: true })}
-        />
+        <Find find={find} onFind={(words) => change({ find: words || undefined }, { replace: true })} />
       )}
       {shown.length > 0 ? (
         <Messages key={channel} records={shown}>
@@ -71,5 +67,24 @@ export function Stream() {
       )}
       <Composer key={`to ${channel}`} channel={channel?.endsWith("/") ? null : channel} />
     </section>
+  );
+}
+
+/** The words to find. The address follows what is typed, and is a moment behind it, so the field keeps the text itself while you type. */
+function Find({ find = "", onFind }) {
+  const [typed, setTyped] = useState(null);
+  return (
+    <input
+      className="find"
+      type="search"
+      aria-label="Find messages"
+      placeholder="status=open  @ana  words"
+      value={typed ?? find}
+      onChange={(event) => {
+        setTyped(event.target.value);
+        onFind(event.target.value);
+      }}
+      onBlur={() => setTyped(null)}
+    />
   );
 }

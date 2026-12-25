@@ -1,0 +1,21 @@
+{
+  // `test/*.test-d.tsx` in the editor of a site, which has only the types that the build writes.
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "target": "es2024",
+    "lib": ["ES2024", "ESNext.Disposable", "DOM", "DOM.Iterable"],
+    "types": [],
+    "paths": {
+      "flamingo/*": ["../../dist-react/types/flamingo-*.d.ts"],
+      "react": ["../../dist-react/types/react/index.d.ts"],
+      "react/jsx-runtime": ["../../dist-react/types/react/jsx-runtime.d.ts"],
+      "csstype": ["../../dist-react/types/csstype/index.d.ts"]
+    }
+  },
+  "include": ["../*.test-d.tsx"]
+}

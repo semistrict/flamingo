@@ -1,18 +1,18 @@
 import { Code, Markdown } from "flamingo/react";
-import { useBoard } from "./board.jsx";
+import { Link } from "flamingo/router";
+
+const INLINE = [
+  { match: /(?<![\w`/])@[a-z0-9][a-z0-9-]*(\/[a-z0-9][a-z0-9_-]*)?/, render: ([key]) => <strong className="mention">{key}</strong> },
+  {
+    match: /(?<![\w`/])#([a-z][a-z0-9_-]*(\/[a-z0-9_-]+)*)/,
+    render: ([text, channel]) => <Link to="/channels/$channel" params={{ channel }}>{text}</Link>,
+  },
+];
 
 /** A message's Markdown, with `@people`, links to `#channels`, and checked data blocks as tables. */
 export function MessageText({ children }) {
-  const { hrefTo } = useBoard();
-  const inline = [
-    { match: /(?<![\w`/])@[a-z0-9][a-z0-9-]*(\/[a-z0-9][a-z0-9_-]*)?/, render: ([key]) => <strong className="mention">{key}</strong> },
-    {
-      match: /(?<![\w`/])#([a-z][a-z0-9_-]*(\/[a-z0-9_-]+)*)/,
-      render: ([text, channel]) => <a href={hrefTo({ channel, view: null, find: null })}>{text}</a>,
-    },
-  ];
   return (
-    <Markdown className="text" breaks inline={inline} components={{ code: Block }}>
+    <Markdown className="text" breaks inline={INLINE} components={{ code: Block }}>
       {children}
     </Markdown>
   );

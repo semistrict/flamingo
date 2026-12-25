@@ -22,9 +22,10 @@ import { REPO_DIR } from "./support/worker-process.ts";
 const run = promisify(execFile);
 
 /** Uses what a site can have: files imported, one named by address, a stylesheet, a module for later, a document, a chart and an icon. */
-const APP = `import { lazy, Suspense } from "react";
-import { Card, CardContent, CardHeader, CardTitle, Page, useLive, useLoad, useLocation, useSite } from "flamingo/react";
+const APP = `import { lazy, Suspense, useState } from "react";
+import { Button, Card, CardContent, CardHeader, CardTitle, Page, useAction, useLive, useLoad, useLocation, useSite } from "flamingo/react";
 import { Sparkline } from "flamingo/charts";
+import { createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider } from "flamingo/router";
 import Rocket from "flamingo/icons/rocket";
 import logo from "./images/logo.svg";
 import triangle from "./triangle.glb";
@@ -33,6 +34,22 @@ import { unit } from "./items";
 import "./app.css";
 
 const Later = lazy(() => import("./later.jsx"));
+
+const root = createRootRoute({ component: Outlet });
+const item = createRoute({ getParentRoute: () => root, path: "/items/$id", component: Item });
+const router = createRouter({ routeTree: root.addChildren([item]) });
+
+function Item() {
+  const { id } = item.useParams();
+  return <p id="item">Item {id} <Link to="/items/$id" params={{ id: Number(id) + 1 }}>Next</Link></p>;
+}
+
+// What the action reads is not there until something is chosen.
+function Choice() {
+  const [open, setOpen] = useState(null);
+  const say = useAction(async () => setOpen({ id: open.id + "!" }));
+  return open ? <Button onClick={() => say.run()}>{"Chose " + open.id}</Button> : <Button onClick={() => setOpen({ id: "soup" })}>Choose</Button>;
+}
 
 export default function App() {
   const { site } = useSite();
@@ -47,6 +64,8 @@ export default function App() {
         <CardContent>
         <img alt="Logo" src={logo} />
         <p id="route">{path}</p>
+        <RouterProvider router={router} />
+        <Choice />
         <p id="model">{model.data?.length} bytes</p>
         <p id="items">{loading ? "…" : records.length + " " + unit}</p>
         <Rocket aria-label="Rocket" />
@@ -147,6 +166,7 @@ async function expectApp(page: Page, url: string, version: string): Promise<void
   await expect(page).toHaveURL(url);
   await expect(app.getByRole("heading", { name: version })).toBeVisible();
   await expect(app.locator("#route")).toHaveText("/items/42");
+  await expect(app.locator("#item")).toHaveText("Item 42 Next");
   await expect(app.locator("#route")).toHaveCSS("color", "rgb(1, 2, 3)");
   await expect(app.locator("#items")).toHaveText("0 items");
   await expect(app.locator("#model")).toHaveText(`${MODEL.length} bytes`);
@@ -208,9 +228,20 @@ inTempDir("an ejected site uses npm packages, in flamingo dev and once deployed"
 
   const app = page.frameLocator("#flamingo-site");
   const wrong = problems(page);
+  const goToNext = async (url: string) => {
+    await app.getByRole("link", { name: "Next" }).click();
+    await expect(app.locator("#item")).toHaveText("Item 43 Next");
+    await expect(app.locator("#route")).toHaveText("/items/43");
+    await expect(page).toHaveURL(url.replace(/42$/, "43"));
+    await page.goBack();
+    await expect(app.locator("#item")).toHaveText("Item 42 Next");
+  };
   const useStore = async () => {
     await app.getByRole("button", { name: "0 clicks" }).click();
     await expect(app.getByRole("button", { name: "1 clicks" })).toBeVisible();
+    await app.getByRole("button", { name: "Choose" }).click();
+    await app.getByRole("button", { name: "Chose soup", exact: true }).click();
+    await expect(app.getByRole("button", { name: "Chose soup!" })).toBeVisible();
   };
 
   await test.step("flamingo dev starts Vite, and shows a saved change", async () => {
@@ -219,11 +250,13 @@ inTempDir("an ejected site uses npm packages, in flamingo dev and once deployed"
       const url = `${dev.siteUrl}items/42`;
       await page.goto(url);
       await expectApp(page, url, "Version one");
+      await goToNext(url);
       await useStore();
       // Not reloaded, but changed in place.
       await app.locator("body").evaluate((body) => body.setAttribute("data-same-page", ""));
       await edit(join(dir, "site/app.jsx"), (text) => text.replace("Version one", "Version two"));
       await expectApp(page, url, "Version two");
+      await goToNext(url);
       await expect(app.locator("body")).toHaveAttribute("data-same-page", "");
       await page.reload();
       await expectApp(page, url, "Version two");
@@ -246,6 +279,7 @@ inTempDir("an ejected site uses npm packages, in flamingo dev and once deployed"
     const url = siteUrl(org, siteId, "/items/42");
     await page.goto(url);
     await expectApp(page, url, "Version two");
+    await goToNext(url);
     await useStore();
     await page.reload();
     await expectApp(page, url, "Version two");

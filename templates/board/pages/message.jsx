@@ -1,19 +1,22 @@
 import { useState } from "react";
 import { Button, RelativeTime, Textarea } from "flamingo/react";
+import { Link, useParams } from "flamingo/router";
+import { useAddress } from "./address.js";
 import { useBoard } from "./board.jsx";
 import { MessageActions } from "./message-actions.jsx";
 import { MessageText } from "./message-text.jsx";
-import { Avatar, Icon, LineForm, LinkButton } from "./parts.jsx";
+import { Avatar, Icon, LineForm, ThreadLink } from "./parts.jsx";
 import { count, EMOJI, parseLabels, writeLabels } from "./words.js";
 
 /** One message. In a thread's pane (`inThread`) its channel and replies go without saying. */
 export function Message({ record: { id, data }, inThread }) {
-  const { nameOf, go, route } = useBoard();
+  const { nameOf } = useBoard();
+  const [{ thread }, change] = useAddress();
+  const { channel: shown } = useParams({ strict: false });
   const [form, setForm] = useState(null);
   const channel = nameOf(data.channel);
   const isRoot = data.root === id;
-  const open = () => go({ thread: data.root });
-  const replies = isRoot && !inThread && data.replies > 0 && <LinkButton className="link replies" onClick={open}>{count(data.replies, "reply", "replies")}</LinkButton>;
+  const replies = isRoot && !inThread && data.replies > 0 && <ThreadLink className="link replies" id={data.root}>{count(data.replies, "reply", "replies")}</ThreadLink>;
 
   if (data.deletedAt) {
     return (
@@ -26,14 +29,14 @@ export function Message({ record: { id, data }, inThread }) {
     );
   }
   return (
-    <article className={route.thread === data.root && !inThread ? "message open" : "message"} data-message={id}>
+    <article className={thread === data.root && !inThread ? "message open" : "message"} data-message={id}>
       <Avatar name={data.author.name} />
       <div className="body">
         <header>
           <strong>{data.author.name}</strong>
           {!inThread && (
             <span className="muted">
-              {isRoot ? "in" : "replied in"} <LinkButton onClick={() => go({ channel, view: null })}>#{channel}</LinkButton>
+              {isRoot ? "in" : "replied in"} <Link className="link" to="/channels/$channel" params={{ channel }}>#{channel}</Link>
             </span>
           )}
           <RelativeTime className="muted" at={data.at} />
@@ -43,18 +46,18 @@ export function Message({ record: { id, data }, inThread }) {
         {form === "edit" ? <Editor id={id} data={data} onClose={() => setForm(null)} /> : <MessageText>{data.text}</MessageText>}
         <Attachments files={data.attachments} />
         <div className="chips">
-          {data.task && <button type="button" className={`chip state-${data.task}`} onClick={open}>{data.task}</button>}
+          {data.task && <ThreadLink className={`chip state-${data.task}`} id={data.root}>{data.task}</ThreadLink>}
           {Object.entries(data.labels).map(([key, value]) => (
-            <button type="button" key={key} className="chip" title="find what has this label" onClick={() => go({ find: `${key}=${value}` })}>
+            <Link key={key} className="chip" title="find what has this label" to={shown ? "." : "/"} search={{ find: `${key}=${value}` }}>
               {key}={value}
-            </button>
+            </Link>
           ))}
           <Reactions id={id} reactions={data.reactions} />
           {replies}
         </div>
         {form === "label" && <LabelForm id={id} labels={data.labels} onClose={() => setForm(null)} />}
       </div>
-      <MessageActions id={id} data={data} onOpen={inThread ? null : open} onForm={setForm} />
+      <MessageActions id={id} data={data} onOpen={inThread ? null : () => change({ thread: data.root })} onForm={setForm} />
     </article>
   );
 }

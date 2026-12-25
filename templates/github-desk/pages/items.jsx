@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Badge, Button, Card, RelativeTime, Row } from "flamingo/react";
+import { Link } from "flamingo/router";
 import CircleDot from "flamingo/icons/circle-dot";
 import GitPullRequest from "flamingo/icons/git-pull-request";
 import GitPullRequestDraft from "flamingo/icons/git-pull-request-draft";
@@ -42,9 +43,9 @@ function Item({ item, repo }) {
       </Row>
       <Row gap="xs">
         {!repo && (
-          <a className="fl-btn fl-btn-ghost fl-btn-sm" href={`#/repo/${name}`}>
+          <Link className="fl-btn fl-btn-ghost fl-btn-sm" to="/repository" search={{ name }}>
             {name}
-          </a>
+          </Link>
         )}
         <Badge variant="secondary">#{item.number}</Badge>
         {item.draft && <Badge variant="warning">draft</Badge>}

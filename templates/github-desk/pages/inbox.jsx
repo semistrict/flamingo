@@ -1,9 +1,10 @@
 import { useLoad } from "flamingo/react";
-import { useGitHub } from "./github.js";
 import CircleDot from "flamingo/icons/circle-dot";
 import Eye from "flamingo/icons/eye";
 import GitPullRequest from "flamingo/icons/git-pull-request";
 import Globe from "flamingo/icons/globe";
+import { useAccount } from "./account.js";
+import { useGitHub } from "./github.js";
 import { ItemList } from "./items.jsx";
 import { Problem } from "./problem.jsx";
 
@@ -14,7 +15,8 @@ const SECTIONS = [
   { Icon: CircleDot, title: () => "Issues assigned to you", query: () => "is:open is:issue archived:false assignee:@me" },
 ];
 
-export function Inbox({ login }) {
+export function Inbox() {
+  const { login } = useAccount().me;
   const gh = useGitHub();
   const found = useLoad(login, () =>
     Promise.all(SECTIONS.map(({ query }) => gh(`/search/issues?per_page=30&sort=updated&q=${encodeURIComponent(query(login))}`))),

@@ -124,7 +124,7 @@ const Report = () => import("./report"); const Undo = () => import("flamingo/ico
 });
 
 describe("imports an app cannot have", () => {
-  const NPM = "Built in are 'react', 'react-dom', 'flamingo/react', 'flamingo/charts', 'flamingo/table', 'flamingo/csv', 'flamingo/command', 'flamingo/combobox', 'flamingo/calendar', 'flamingo/editor', 'flamingo/sortable', 'flamingo/3d', 'flamingo/mdx' and 'flamingo/icons/<name>'. Run 'npx @semistrict/flamingo eject' to use npm packages.";
+  const NPM = "Built in are 'react', 'react-dom', 'flamingo/react', 'flamingo/router', 'flamingo/charts', 'flamingo/table', 'flamingo/csv', 'flamingo/command', 'flamingo/combobox', 'flamingo/calendar', 'flamingo/editor', 'flamingo/sortable', 'flamingo/3d', 'flamingo/mdx' and 'flamingo/icons/<name>'. Run 'npx @semistrict/flamingo eject' to use npm packages.";
   it.each([
     ["left-pad", `This site cannot import 'left-pad'. ${NPM}`],
     ["bootstrap/dist/bootstrap.css", `This site cannot import 'bootstrap/dist/bootstrap.css'. ${NPM}`],
@@ -137,6 +137,7 @@ describe("imports an app cannot have", () => {
     ["@flamingo/client", "This site cannot import '@flamingo/client'. Use useSite() from 'flamingo/react': it has db and site."],
     ["/__flamingo/ui.js", "This site cannot import '/__flamingo/ui.js'. Use the hooks and components of 'flamingo/react'."],
     ["recharts", "This site cannot import 'recharts'. Use 'flamingo/charts', which is built in and has the site's theme."],
+    ["react-router-dom", "This site cannot import 'react-router-dom'. Use 'flamingo/router', which is built in and has the site's theme."],
     ["lucide-react", "This site cannot import 'lucide-react'. Import each icon by its name on lucide.dev/icons: import Rocket from 'flamingo/icons/rocket'."],
     ["flamingo/icons/Trash2", "This site cannot import 'flamingo/icons/Trash2'. Icons are named as on lucide.dev/icons, in lower case with dashes: there is 'flamingo/icons/trash-2'."],
     ["flamingo/icons/left-pad", "This site cannot import 'flamingo/icons/left-pad'. Icons are named as on lucide.dev/icons, in lower case with dashes."],

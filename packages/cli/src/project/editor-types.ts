@@ -20,6 +20,7 @@ export const ASSET_EXTENSIONS = (
 /** The packages a site can import, and the files that declare them. */
 const PACKAGE_TYPES = {
   "flamingo/react": "flamingo-react.d.ts",
+  "flamingo/router": "flamingo-router.d.ts",
   "flamingo/charts": "flamingo-charts.d.ts",
   "flamingo/table": "flamingo-table.d.ts",
   "flamingo/csv": "flamingo-csv.d.ts",

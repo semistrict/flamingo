@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { Button, Empty, Kbd, useLocation, useShortcuts, useSite } from "flamingo/react";
+import { Button, Empty, Kbd, useShortcuts } from "flamingo/react";
+import { createRootRoute, createRoute, createRouter, RouterProvider, useNavigate, useParams } from "flamingo/router";
 import { CommandPalette } from "./command-palette.jsx";
 import { IssueBoard } from "./issue-board.jsx";
 import { IssueDetails } from "./issue-details.jsx";
@@ -11,21 +12,25 @@ import { Toolbar } from "./toolbar.jsx";
 import { useWorkspace, Workspace } from "./workspace.jsx";
 import "./app.css";
 
+// The open issue is in the address, /issues/ENG-101, so a link leads to it. The others stay beside it,
+// so both pages are the tracker.
+const root = createRootRoute({ component: Tracker });
+const pages = ["/", "/issues/$key"].map((path) => createRoute({ getParentRoute: () => root, path }));
+const router = createRouter({ routeTree: root.addChildren(pages) });
+
 export default function App() {
   return (
     <Workspace>
       <title>Issue Tracker</title>
-      <Tracker />
+      <RouterProvider router={router} />
     </Workspace>
   );
 }
 
 function Tracker() {
-  const { site } = useSite();
   const { issues, me, editIssue } = useWorkspace();
-  // The open issue is in the address, "?issue=ENG-101", so a link leads to it.
-  const { params } = useLocation();
-  const openKey = params.get("issue");
+  const navigate = useNavigate();
+  const { key: openKey } = useParams({ strict: false });
   const [team, setTeam] = useState(null);
   const [scope, setScope] = useState({ kind: "view", id: "all" });
   const [filters, setFilters] = useState(NO_FILTERS);
@@ -41,14 +46,16 @@ function Tracker() {
   const selected = shown.find(({ data }) => data.identifier === selectedKey);
   const opened = issues.records.find(({ data }) => data.identifier === openKey);
 
+  // Back leaves the tracker, however many issues you looked at, and the list stays where it is.
+  const stay = { replace: true, resetScroll: false };
   const open = (key) => {
     setSelectedKey(key);
-    site.navigate(`?issue=${key}`, { replace: true });
+    navigate({ to: "/issues/$key", params: { key }, ...stay });
   };
   const close = () => {
     // Leaving a field is what saves it.
     document.activeElement?.blur();
-    site.navigate("?", { replace: true });
+    navigate({ to: "/", ...stay });
   };
   const step = (by) => () => {
     const at = shown.indexOf(selected);

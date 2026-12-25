@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Badge, Button, Card, Markdown, RelativeTime, Row, useLoad } from "flamingo/react";
+import { useSearch } from "flamingo/router";
 import BookOpen from "flamingo/icons/book-open";
 import CircleDot from "flamingo/icons/circle-dot";
 import GitCommit from "flamingo/icons/git-commit-horizontal";
@@ -14,7 +15,8 @@ import { NewIssue } from "./new-issue.jsx";
 import { PinButton } from "./pins.jsx";
 import { Problem } from "./problem.jsx";
 
-export function Repository({ name }) {
+export function Repository() {
+  const { name } = useSearch({ from: "/repository" });
   const gh = useGitHub();
   const { data, error, reload } = useLoad(name, async () => {
     const [repo, readme, commits, pulls, issues] = await Promise.all([

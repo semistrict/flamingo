@@ -1,5 +1,7 @@
 // @vitest-environment node
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { init, parse } from "es-module-lexer";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -43,7 +45,7 @@ describe.each(["production", "development"] as const)("the %s build", (mode) => 
   });
 
   it("keeps out of every page what is only in one of the packages", () => {
-    const marks = { "flamingo/charts": "ts-chart", "flamingo/mdx": "fl-prose-table", "flamingo/table": "fl-data-table", "flamingo/csv": "replaceAll('\"\"'", "flamingo/command": "cmdk", "flamingo/combobox": "fl-combobox-popup", "flamingo/calendar": "fl-calendar-popup", "flamingo/editor": "fl-editor-toolbar", "flamingo/sortable": "fl-sortable-handle", "flamingo/3d": "WebGLRenderer" };
+    const marks = { "flamingo/charts": "ts-chart", "flamingo/mdx": "fl-prose-table", "flamingo/table": "fl-data-table", "flamingo/csv": "replaceAll('\"\"'", "flamingo/command": "cmdk", "flamingo/combobox": "fl-combobox-popup", "flamingo/calendar": "fl-calendar-popup", "flamingo/editor": "fl-editor-toolbar", "flamingo/sortable": "fl-sortable-handle", "flamingo/3d": "WebGLRenderer", "flamingo/router": "__TSR_index" };
     expect(Object.keys(marks).sort()).toEqual(Object.keys(packages).sort());
     for (const [specifier, mark] of Object.entries(marks)) {
       expect(preload.filter((file) => read(file).includes(mark)), specifier).toEqual([]);
@@ -112,7 +114,7 @@ it("stays small", () => {
 it("adds little for a page that imports a package, and nothing for one that does not", () => {
   // What every page has stays in one file, however many packages use parts of it.
   expect(manifest.production.preload.length).toBeLessThan(15);
-  const most = { charts: 110, mdx: 2, table: 7, csv: 2, command: 24, combobox: 17, calendar: 24, editor: 190, sortable: 48, "3d": 300 };
+  const most = { charts: 110, mdx: 2, table: 7, csv: 2, command: 24, combobox: 17, calendar: 24, editor: 190, sortable: 48, "3d": 300, router: 32 };
   expect(Object.keys(manifest.production.packages).sort()).toEqual(Object.keys(most).map((name) => `flamingo/${name}`).sort());
   for (const [name, size] of Object.entries(most)) {
     expect(kilobytes(manifest.production.packages[`flamingo/${name}`]!.preload), name).toBeLessThan(size);
@@ -123,8 +125,21 @@ describe("the types", () => {
   it.each([...KIT_SPECIFIERS.map(entryName), "flamingo-icon"])("of %s need nothing but React's", (name) => {
     const types = read(`types/${name}.d.ts`);
     const from = [...types.matchAll(/(?:^(?:import|export) .* from |import\()"([^"]+)"/gm)].map((match) => match[1]);
-    expect([...new Set(from)]).toEqual(name === "flamingo-csv" ? [] : ["react"]);
+    expect(from.filter((specifier) => !["react", "react/jsx-runtime"].includes(specifier!))).toEqual([]);
     expect(types).not.toMatch(/\bz\.\w+[<(]|base-ui|reference types/);
+  });
+
+  it("add nothing to packages that editors do not have", () => {
+    for (const file of readdirSync(new URL("types/", DIST)).filter((file) => file.endsWith(".d.ts"))) {
+      const added = [...read(`types/${file}`).matchAll(/^declare module ["']([^"']+)/gm)].map((match) => match[1]);
+      expect(added.filter((name) => !/^react($|\/)/.test(name!)), file).toEqual([]);
+    }
+  });
+
+  it("say of an app what the sources do", () => {
+    const project = fileURLToPath(new URL("published-types/tsconfig.json", import.meta.url));
+    const { stdout } = spawnSync(fileURLToPath(new URL("../node_modules/.bin/tsc", import.meta.url)), ["-p", project], { encoding: "utf8" });
+    expect(stdout).toBe("");
   });
 
   it("have React's beside them", () => {
@@ -144,7 +159,7 @@ describe("the npm package", () => {
   });
 
   it("has every file it leads to", () => {
-    expect(Object.keys(pkg.exports).sort()).toEqual(["./3d", "./calendar", "./charts", "./combobox", "./command", "./csv", "./editor", "./icons/*", "./mdx", "./package.json", "./react", "./sortable", "./table", "./vite"]);
+    expect(Object.keys(pkg.exports).sort()).toEqual(["./3d", "./calendar", "./charts", "./combobox", "./command", "./csv", "./editor", "./icons/*", "./mdx", "./package.json", "./react", "./router", "./sortable", "./table", "./vite"]);
     const visited = new Set<string>();
     const visit = (file: string) => {
       if (visited.has(file)) return;
@@ -164,6 +179,6 @@ describe("the npm package", () => {
 
   it("names the licenses of what is in it", () => {
     const notices = read("THIRD_PARTY_NOTICES.txt", PACKAGE);
-    for (const name of ["@base-ui/react", "capnweb", "highlight.js", "marked", "mermaid", "@tanstack/charts", "d3-shape", "lucide-react"]) expect(notices).toContain(`${name} `);
+    for (const name of ["@base-ui/react", "capnweb", "highlight.js", "marked", "mermaid", "@tanstack/charts", "@tanstack/react-router", "d3-shape", "lucide-react"]) expect(notices).toContain(`${name} `);
   });
 });

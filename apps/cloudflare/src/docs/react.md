@@ -106,21 +106,56 @@ remote: site/app.jsx:12:7: Expected corresponding JSX closing tag for 'Row'.
 ## Routes
 
 One app answers every address of the site that no file does.
+Back, Forward, reloading and sharing an address all work.
+
+- **An app with several pages** uses `flamingo/router`. Do not take the path apart yourself.
+- **An app with one page** that keeps a choice in its address, such as a filter, needs only `useLocation()` and `site.navigate("?filter=open", { replace: true })`.
+
+`flamingo/router` is [TanStack Router](https://tanstack.com/router), with its names and types:
 
 ```jsx
-import { useLocation, useSite } from "flamingo/react";
+import { Page } from "flamingo/react";
+import { createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider } from "flamingo/router";
+
+const root = createRootRoute({ component: Layout });
+const list = createRoute({
+  getParentRoute: () => root,
+  path: "/",
+  validateSearch: ({ page }) => ({ page: Number(page) || 1 }),
+  component: TaskList,
+});
+const task = createRoute({ getParentRoute: () => root, path: "/tasks/$id", component: Task });
+const router = createRouter({ routeTree: root.addChildren([list, task]) });
 
 export default function App() {
-  const { path, params } = useLocation();
-  const { site } = useSite();
-  const task = /^\/tasks\/([^/]+)$/.exec(path);
-  if (task) return <Task id={task[1]} />;
-  return <TaskList filter={params.get("filter")} onFilter={(filter) => site.navigate(`?filter=${filter}`, { replace: true })} />;
+  return <RouterProvider router={router} />;
+}
+
+function Layout() {
+  return <Page><Link to="/">Tasks</Link><Outlet /></Page>;
+}
+
+function TaskList() {
+  const { page } = list.useSearch();
+  return <Link to="/" search={{ page: page + 1 }}>Next page</Link>;
+}
+
+function Task() {
+  const { id } = task.useParams();
+  return <h1>Task {id}</h1>;
 }
 ```
 
-Link with plain `<a href="/tasks/42">`: such links change the page without loading it again.
-Back, Forward, reloading and sharing an address all work.
+- **Write the routes in code,** as above, outside components. Routes from file names need a build. Write their components as `function Task() {}`: a `const` is not there yet when the routes name it.
+- **`createRouter({ routeTree })` is set up for a site:** leave out `history`. It scrolls back on Back, and says so where there is no page (`defaultNotFoundComponent` changes that).
+- **Link with `<Link to="/tasks/$id" params={{ id }}>`.** The link to the current page has `aria-current="page"` to style. In code, `useNavigate()` gives `navigate({ to, params, search })`. Plain `<a href="/tasks/42">` and `site.navigate()` work too.
+- **Read data in the components, with `useLive()`,** not in a route's `loader`: a loader reads once, and does not follow changes.
+- **A text field kept in the address** needs state for its text: the address follows a moment later, and a field that shows only the address loses letters. Navigate with `replace: true` there, or each letter is a step for Back.
+- **What people or other systems name goes in the search** when it may end like a file: a page at `/repo/three.js` opens as a missing file, and `/repo?name=three.js` does not.
+- **`useBlocker()`** asks before unsaved work is left by a `Link`, by `navigate()` or by Back. It does not see plain links and `site.navigate()`.
+- **In TypeScript,** `declare module "flamingo/router" { interface Register { router: typeof router } }` makes links know the routes.
+
+The templates `charts` (two pages) and `board` (a parameter, and a search that every page shares) use it.
 
 ## Data
 
@@ -245,6 +280,7 @@ A page loads one of these only when the app imports it, so import what suits the
 
 | Import | What it is for |
 | :--- | :--- |
+| `flamingo/router` | [Several pages](#routes) in one app: links, parameters, a search with types |
 | `flamingo/charts` | [Every chart](#charts-and-icons): do not draw one with SVG, a canvas or CSS |
 | `flamingo/icons/<name>` | [One icon](#charts-and-icons), by its name on [lucide.dev/icons](https://lucide.dev/icons), in place of emoji and drawings of your own |
 | `flamingo/table` | [Many records](#tables-of-records) to sort, search, filter, select, page through and export |

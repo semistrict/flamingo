@@ -28,6 +28,7 @@
     "@react-three/drei": "10.7.9",
     "@react-three/fiber": "9.8.2",
     "@tanstack/charts": "1.6.1",
+    "@tanstack/react-router": "1.170.46",
     "@tiptap/core": "3.35.3",
     "@tiptap/extension-code": "3.35.3",
     "@tiptap/extension-hard-break": "3.35.3",

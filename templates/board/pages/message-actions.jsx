@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { confirm, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger, toast } from "flamingo/react";
+import { useAddress } from "./address.js";
 import { useBoard } from "./board.jsx";
 import { IconButton } from "./parts.jsx";
 import { EMOJI } from "./words.js";
 
 /** What you may do with a message, while the pointer is on it. `onForm` opens its "label" or "edit" form. */
 export function MessageActions({ id, data, onOpen, onForm }) {
-  const { act, board, me, go } = useBoard();
+  const { act, board, me } = useBoard();
+  const [, change] = useAddress();
   const [reacting, setReacting] = useState(false);
   const message = () => board.message(id);
   const mine = data.author.uid === me.uid;
@@ -14,7 +16,7 @@ export function MessageActions({ id, data, onOpen, onForm }) {
   const makeTask = () =>
     act(async () => {
       await message().makeTask();
-      go({ thread: id });
+      change({ thread: id });
     });
   const remove = async () => {
     if (await confirm({ title: "Delete this message?", description: "Its replies stay.", confirmText: "Delete", destructive: true })) act(() => message().delete());

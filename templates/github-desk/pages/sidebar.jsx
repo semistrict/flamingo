@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Button, Input, Stack } from "flamingo/react";
+import { Link } from "flamingo/router";
 import BookMarked from "flamingo/icons/book-marked";
 import Inbox from "flamingo/icons/inbox";
 import Lock from "flamingo/icons/lock";
 import Menu from "flamingo/icons/menu";
 import { usePins } from "./pins.jsx";
 
-export function Sidebar({ account, current }) {
+export function Sidebar({ account }) {
   const { me, repos = [] } = account.data ?? {};
   const pins = usePins();
   const [filter, setFilter] = useState("");
@@ -14,7 +15,7 @@ export function Sidebar({ account, current }) {
   const [shown, setShown] = useState(false);
   const pinned = pins.records.map((pin) => pin.data.repo).sort((a, b) => a.localeCompare(b));
   const found = repos.filter((repo) => repo.full_name.toLowerCase().includes(filter.trim().toLowerCase())).slice(0, 60);
-  const link = (name, isPrivate) => <RepoLink key={name} name={name} login={me?.login} current={name === current} isPrivate={isPrivate} />;
+  const link = (name, isPrivate) => <RepoLink key={name} name={name} login={me?.login} isPrivate={isPrivate} />;
 
   return (
     <aside className={shown ? "shown" : undefined} onClick={(event) => event.target.closest("a") && setShown(false)}>
@@ -29,9 +30,9 @@ export function Sidebar({ account, current }) {
         <Button variant="ghost" size="icon" className="menu-button" aria-label="Inbox and repositories" aria-expanded={shown} onClick={() => setShown(!shown)}><Menu /></Button>
       </div>
       <nav aria-label="Desk">
-        <a className="nav-link" href="#/" aria-current={current ? undefined : "page"}>
+        <Link className="nav-link" to="/" activeOptions={{ exact: true }}>
           <Inbox /> <span>Inbox</span>
-        </a>
+        </Link>
       </nav>
       <nav aria-label="Pinned">
         <h2 className="side-title">Pinned</h2>
@@ -47,12 +48,12 @@ export function Sidebar({ account, current }) {
   );
 }
 
-function RepoLink({ name, login, current, isPrivate }) {
+function RepoLink({ name, login, isPrivate }) {
   const [owner, repo] = name.split("/");
   return (
-    <a className="nav-link" href={`#/repo/${name}`} aria-current={current ? "page" : undefined}>
+    <Link className="nav-link" to="/repository" search={{ name }}>
       <BookMarked /> <span>{owner === login ? repo : name}</span>
       {isPrivate && <Lock aria-label="Private" size={13} />}
-    </a>
+    </Link>
   );
 }

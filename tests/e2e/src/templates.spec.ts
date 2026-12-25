@@ -107,7 +107,7 @@ test("templates/board: deployed by the CLI, its page posts, replies, reacts, lab
   await start.fill("**Version 2** is out");
   await start.press("Enter");
   const channels = site.getByRole("navigation", { name: "Board" });
-  await channels.getByRole("button", { name: "#notes" }).click();
+  await channels.getByRole("link", { name: "#notes" }).click();
   const channel = site.getByRole("region", { name: "#release/notes" });
   const post = channel.locator("[data-message]", { hasText: "Version 2 is out" });
   await expect(post.locator("strong", { hasText: "Version 2" })).toBeVisible();
@@ -122,7 +122,7 @@ test("templates/board: deployed by the CLI, its page posts, replies, reacts, lab
   await site.getByRole("menuitem", { name: "Label…" }).click();
   await post.getByRole("textbox", { name: "Labels" }).fill("status=draft");
   await post.getByRole("button", { name: "Save" }).click();
-  await expect(post.getByRole("button", { name: "status=draft" })).toBeVisible();
+  await expect(post.getByRole("link", { name: "status=draft" })).toBeVisible();
 
   // A thread, which becomes a task, which is claimed and completed.
   await post.hover();
@@ -141,13 +141,29 @@ test("templates/board: deployed by the CLI, its page posts, replies, reacts, lab
   await thread.getByRole("button", { name: "Close thread" }).click();
 
   // Found by label from everywhere, replies included; the address says so, and survives a reload.
-  await post.getByRole("button", { name: "status=draft" }).click();
+  await post.getByRole("link", { name: "status=draft" }).click();
   await expect(channel.locator("[data-message]")).toHaveCount(3);
   await page.reload();
   await expect(channel.locator("[data-message]")).toHaveCount(3);
+  await expect(page).toHaveURL(/\/channels\/release%2Fnotes\?find=status%3Ddraft$/);
+
+  // What is typed quickly is found whole. A thread stays open from view to view, until it is closed.
+  await channel.getByLabel("Find messages").press("End");
+  await channel.getByLabel("Find messages").pressSequentially(" out");
+  await expect(channel.getByLabel("Find messages")).toHaveValue("status=draft out");
+  await expect(page).toHaveURL(/find=status%3Ddraft\+out$/);
+  await channels.getByRole("link", { name: "release/" }).click();
+  const under = site.getByRole("region", { name: "#release/" });
+  await under.getByRole("link", { name: "completed" }).click();
+  await expect(thread).toBeVisible();
+  await channels.getByRole("link", { name: "inbox" }).click();
+  await expect(site.getByRole("region", { name: "Inbox" })).toBeVisible();
+  await expect(thread.locator("[data-message]", { hasText: "Read twice, sent" })).toBeVisible();
+  await thread.getByRole("button", { name: "Close thread" }).click();
+  await expect(thread).toHaveCount(0);
 
   // A scheduled post is sent on time, once.
-  await channels.getByRole("button", { name: "#deploys" }).click();
+  await channels.getByRole("link", { name: "#deploys" }).click();
   const deploys = site.getByRole("region", { name: "#deploys" });
   await deploys.getByRole("button", { name: "Send later" }).click();
   await deploys.getByPlaceholder("10m, every 1d").fill("2s");
@@ -156,7 +172,7 @@ test("templates/board: deployed by the CLI, its page posts, replies, reacts, lab
   await expect(deploys.locator("[data-message]", { hasText: "Deploying in a moment" })).toHaveCount(1);
 
   // The seeded plan, under tasks.
-  await channels.getByRole("button", { name: "tasks" }).click();
+  await channels.getByRole("link", { name: "tasks" }).click();
   const tasks = site.getByRole("region", { name: "Tasks" });
   await expect(tasks.locator("[data-task]", { hasText: "Guard the empty upload list" })).toContainText("ready");
   await expect(tasks.locator("[data-task]", { hasText: "Announce the new uploader" })).toContainText("waiting");
@@ -189,6 +205,11 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   const drawer = site.getByRole("complementary", { name: "Issue details" });
   await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
   await expect(row("ENG-110")).toContainText("Page files through TRACKER");
+
+  // Its address leads to it.
+  await expect(page).toHaveURL(/\/issues\/ENG-110$/);
+  await page.goto(`${page.url()}?viewAs=member`);
+  await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
 
   // Edit it in the drawer: status and priority go through Issue.edit().
   const status = drawer.getByRole("combobox", { name: "Status" });
@@ -303,6 +324,7 @@ test("templates/charts: a CSV file imported on the page changes every chart, and
     );
   }
   await site.getByRole("tab", { name: "Earthquakes" }).click();
+  await expect(page).toHaveURL(/\/earthquakes$/);
   const list = site.getByRole("table", { name: "Earthquakes", exact: true });
   await expect(site.getByRole("figure", { name: live ? /\d+ earthquakes on a globe/ : "3 earthquakes on a globe" })).toBeVisible();
   if (!live) {

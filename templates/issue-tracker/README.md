@@ -10,7 +10,7 @@ itself: no `package.json`, no build. `useLive()` from `flamingo/react` keeps eve
 - **Instant reload via shell IndexedDB cache + `afterSeq` delta resume:** the page hydrates cached snapshots from the shell's scoped IndexedDB over the Cap'n Web `MessagePort` and catches up with delta events.
 - **List & Kanban Board views:** grouped collapsible status lists and a board (`flamingo/sortable`) whose cards move by mouse, finger or keyboard.
 - **Full issue detail drawer:** inline title & description editing, status/priority/assignee/project/cycle/estimate/label editors, and live comments in Markdown.
-- **Links to an issue:** the open one is in the address (`?issue=ENG-101`).
+- **Links to an issue:** the open one is in the address (`/issues/ENG-101`, with `flamingo/router`).
 - **Keyboard-first workflow:** `C` (new issue), `⌘K` / `Ctrl+K` (command palette from `flamingo/command`), `/` (search), `B` (toggle list/board), `J`/`K` (select), `Enter` (open), `S` (cycle status), `P` (cycle priority), `Esc` (close).
 - **Server-minted issue numbers:** `Team.file()` increments `teams/{teamId}.nextNumber` atomically to mint `ENG-110`, `DES-104`, etc.; no client picks a number.
 - **A stored binding:** `env.TRACKER` hands the page and agents' `code_execute` code teams, cycles and issues as live objects whose methods they call (see below).
