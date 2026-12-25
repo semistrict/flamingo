@@ -62,13 +62,17 @@ async function startChrome(executable: string): Promise<RunningChrome> {
   const stop = async () => {
     process.off("exit", killWithUs);
     if (child.pid !== undefined && !hasExited(child)) {
-      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      // Not `exit`: its helper processes, which share its stderr, outlive it for a moment and still write to the profile.
+      const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
       child.kill();
       const force = setTimeout(() => child.kill("SIGKILL"), STOP_DEADLINE_MS);
-      await exited;
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      const tooLong = new Promise<void>((resolve) => (giveUp = setTimeout(resolve, 2 * STOP_DEADLINE_MS)));
+      await Promise.race([closed, tooLong]);
       clearTimeout(force);
+      clearTimeout(giveUp);
     }
-    // Its helper processes may still be writing for a moment. A leftover temporary directory is no failure.
+    // A leftover temporary directory is no failure.
     await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
   };
 
