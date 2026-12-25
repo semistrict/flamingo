@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { createClient, type FlamingoClient } from "@flamingo/client";
 import { startEmulator, type EmulatorHandle } from "@flamingo/emulator";
-import { openSite, type OpenSite } from "./browser.ts";
+import { openSite, type OpenSite, type Screen } from "./browser.ts";
+import { packagesImportedBy } from "./site-imports.ts";
 import type { EvalTask } from "./task.ts";
 
 const execFileAsync = promisify(execFile);
@@ -121,9 +122,17 @@ export class World {
     return this.#inClone(async (_dir, git) => (await git("log", "--format=%s", "HEAD")).split("\n"));
   }
 
+  /** The packages that the files on the site's `main` import, such as `flamingo/charts`. */
+  async packages(): Promise<Set<string>> {
+    return this.#inClone(async (dir, git) => {
+      const paths = (await git("ls-files")).split("\n").filter((path) => /\.(?:html|[cm]?jsx?|tsx?)$/.test(path));
+      return packagesImportedBy(await Promise.all(paths.map((path) => readFile(join(dir, path), "utf8"))));
+    });
+  }
+
   /** Open the site's home page in Chromium, signed in as this member. */
-  async open(handle: string): Promise<OpenSite> {
-    const site = await openSite(this.emulator, handle);
+  async open(handle: string, screen?: Screen): Promise<OpenSite> {
+    const site = await openSite(this.emulator, handle, screen);
     this.#openSites.push(site);
     return site;
   }

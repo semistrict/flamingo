@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { chromium, type Browser, type BrowserContext, type FrameLocator } from "@playwright/test";
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type FrameLocator } from "@playwright/test";
 import type { EmulatorHandle } from "@flamingo/emulator";
 
 /** A member looking at the site. */
@@ -8,6 +8,14 @@ export interface OpenSite {
   page: FrameLocator;
   close(): Promise<void>;
 }
+
+export type Screen = "desktop" | "phone";
+
+/** `isMobile` makes Chromium lay out a page as a phone does, which shows one without a viewport tag at desktop width. */
+const SCREENS: Record<Screen, BrowserContextOptions> = {
+  desktop: {},
+  phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+};
 
 let browser: Promise<Browser> | undefined;
 
@@ -23,8 +31,8 @@ export async function closeBrowser(): Promise<void> {
   await (await open)?.close();
 }
 
-export async function openSite(emulator: EmulatorHandle, handle: string): Promise<OpenSite> {
-  const context: BrowserContext = await (await sharedBrowser()).newContext();
+export async function openSite(emulator: EmulatorHandle, handle: string, screen: Screen = "desktop"): Promise<OpenSite> {
+  const context: BrowserContext = await (await sharedBrowser()).newContext(SCREENS[screen]);
   // A control that is not there within this is missing, not slow.
   context.setDefaultTimeout(5_000);
   const page = await context.newPage();

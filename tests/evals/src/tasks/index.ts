@@ -6,7 +6,9 @@ import { ordersLookup } from "./orders-lookup.ts";
 import { ownNotes } from "./own-notes.ts";
 import { privateSalaries } from "./private-salaries.ts";
 import { renameField } from "./rename-field.ts";
+import { stockCheck } from "./stock-check.ts";
 import { suggestionBox } from "./suggestion-box.ts";
+import { supportLoad } from "./support-load.ts";
 
 export const TASKS: readonly EvalTask[] = [
   openDealsReport,
@@ -17,4 +19,6 @@ export const TASKS: readonly EvalTask[] = [
   suggestionBox,
   guestbook,
   collabBoard,
+  supportLoad,
+  stockCheck,
 ];
