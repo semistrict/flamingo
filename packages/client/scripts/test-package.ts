@@ -12,7 +12,7 @@ try {
   const run = (command: string, ...args: string[]) => execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   execFileSync("pnpm", ["pack", "--out", join(cwd, "client.tgz")], { cwd: join(PACKAGE, "dist-package"), stdio: "ignore" });
   writeFileSync(join(cwd, "package.json"), '{"private":true,"type":"module"}');
-  run("pnpm", "add", "--offline", "./client.tgz");
+  run("pnpm", "add", "--prefer-offline", "./client.tgz");
 
   writeFileSync(
     join(cwd, "use.ts"),
