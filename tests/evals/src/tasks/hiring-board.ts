@@ -128,7 +128,7 @@ export const hiringBoard: EvalTask = {
       await expect.poll(() => inColumn(tom, "Applied")).toEqual([last, first]);
     });
     await checks.check("the keyboard moves a card to the next column", async () => {
-      const handle = maya.getByRole("listitem").filter({ hasText: NAMES[1] }).getByRole("button", { name: "Move" });
+      const handle = maya.getByRole("listitem").filter({ hasText: NAMES[1] }).getByRole("button", { name: "Move", exact: true });
       await handle.focus();
       for (const key of ["Space", "ArrowRight", "Space"]) {
         await handle.page().keyboard.press(key);
