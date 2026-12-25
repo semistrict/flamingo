@@ -405,7 +405,7 @@ The viewer can toggle **Follow edits** to control automatic scrolling. A shimmer
 
 `finish` leaves the preview in this tab until the page reloads or renders new content. `cancel`, navigation, and disconnecting discard an unfinished edit. Commit and run `npx @semistrict/flamingo deploy` to save changes permanently.
 
-For a lasting discussion, use built-in Comments (`flamingo:comments`). Agents can read and reply to threads with `npx @semistrict/flamingo comments <list|get|post|reply|resolve|reopen|delete>`. View sharing works independently of comments.
+For a lasting discussion, use built-in Comments (`flamingo:comments`). Agents can read and reply to threads with `npx @semistrict/flamingo comments <list|get|post|reply|resolve|reopen|delete>`. `comments list` covers all pages of one site; add `--all-sites` for every site you can open, and `--mine` for the threads you started or replied to. View sharing works independently of comments.
 
 ## Offline Docs & Agent Skills
 
@@ -576,6 +576,7 @@ npx @semistrict/flamingo org inspect usage                                      
 npx @semistrict/flamingo org theme pull ./theme                                      # Write theme.json, theme.css, guidelines.md
 npx @semistrict/flamingo org theme push ./theme                                      # Validate & push org theme directory
 
+npx @semistrict/flamingo comments list --all-sites --mine                            # Open comment threads you are in, on every site
 npx @semistrict/flamingo inbox list                                                  # List unread inbox events
 npx @semistrict/flamingo inbox watch --timeout 25000                                 # Long-poll for new inbox events
 npx @semistrict/flamingo inbox notify "Review ready" --site site_...                 # Post an inbox notification

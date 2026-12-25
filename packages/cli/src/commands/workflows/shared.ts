@@ -25,6 +25,18 @@ export function parseNonNegInt(raw: string | boolean | undefined, flag: string):
   return n;
 }
 
+/** The site named by `--site` itself, not by the environment, configuration or Git remote. */
+export function parseExplicitSiteFlag(raw: string | boolean | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new FlamingoError("INVALID_QUERY", "--site must be a non-empty site name or ID.", {
+      details: { field: "site", value: raw },
+    });
+  }
+  return trimmed;
+}
+
 /**
  * Shared offline `--dry-run` validator and JSON printer for CLI workflow commands backed by an MCP tool.
  */

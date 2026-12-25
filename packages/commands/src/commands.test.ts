@@ -647,6 +647,19 @@ describe("comments_manage", () => {
     expect(valid({ action: "list", route: "/a//b" })).toBe(false);
     expect(valid({ action: "list", route: "/a?x=1" })).toBe(false);
 
+    // only list may leave out the site, and then it covers all of them
+    expect(manage.input.safeParse({ action: "list", mine: true }).success).toBe(true);
+    for (const input of [
+      { action: "get", threadId: "thr_1" },
+      { action: "create", body: "Hi" },
+      { action: "reply", threadId: "thr_1", body: "Hi" },
+      { action: "resolve", threadId: "thr_1" },
+      { action: "reopen", threadId: "thr_1" },
+      { action: "delete", threadId: "thr_1" },
+    ]) {
+      expect(manage.input.safeParse(input).error?.issues).toMatchObject([{ path: ["siteId"] }]);
+    }
+
     // get / resolve / reopen / delete require threadId without '/'
     for (const action of ["get", "resolve", "reopen", "delete"] as const) {
       expect(valid({ action })).toBe(false);
@@ -692,6 +705,7 @@ describe("comments_manage", () => {
       mention: "@claude",
       limit: 10,
     });
+    await runCommand(manage, backend, auth, { action: "list", mine: true });
     await runCommand(manage, backend, auth, { siteId: "site_1", action: "get", threadId: "thr_1" });
     await runCommand(manage, backend, auth, {
       siteId: "site_1",
@@ -717,6 +731,7 @@ describe("comments_manage", () => {
 
     expect(calls).toEqual([
       { siteId: "site_1", action: "list", route: "/pricing", status: "open", mention: "@claude", limit: 10 },
+      { action: "list", mine: true },
       { siteId: "site_1", action: "get", threadId: "thr_1" },
       { siteId: "site_1", action: "create", route: "/pricing", body: "Check pricing table", quote: "Starter plan" },
       { siteId: "site_1", action: "reply", threadId: "thr_1", body: "Updated!" },

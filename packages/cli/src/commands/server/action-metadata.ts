@@ -127,7 +127,7 @@ export const ACTION_ALLOWED_FIELDS: Readonly<Record<string, ReadonlySet<string>>
   "roles_manage:list": fieldsSet("siteId"),
   "roles_manage:set": fieldsSet("siteId", "principalId", "roles"),
 
-  "comments_manage:list": fieldsSet("siteId", "route", "status", "mention", "limit"),
+  "comments_manage:list": fieldsSet("siteId", "route", "status", "mention", "mine", "limit"),
   "comments_manage:get": fieldsSet("siteId", "threadId"),
   "comments_manage:create": fieldsSet("siteId", "route", "body", "quote"),
   "comments_manage:reply": fieldsSet("siteId", "threadId", "body"),

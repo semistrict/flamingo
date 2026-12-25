@@ -8,7 +8,7 @@ export const COMMENTS_COMMANDS = [
     title: "Manage Page Comments",
     description: [
       "List, read, create, reply to, resolve, reopen, and delete built-in hosted-page comments (`flamingo:comments`) in one call:",
-      "`list` (`data:read`) — list comment threads (default `status: 'open'`; filter by `route`, `status: 'open'|'resolved'|'all'`, or `@mention` handle, up to `limit`, newest first with live `url` and `replyCount`);",
+      "`list` (`data:read`) — list comment threads of all pages of a site, or of every site you can open if you leave out `siteId` (default `status: 'open'`; filter by `route`, `status: 'open'|'resolved'|'all'`, `@mention` handle, or `mine: true` for threads the signed-in user started or replied to; up to `limit`, newest first with live `url` and `replyCount`);",
       "`get` (`data:read`) — inspect a single thread by `threadId` with all replies and aggregated emoji reactions;",
       "`create` (`data:write`) — open a new comment thread on `route` (defaults to `'/'`), optionally anchored to `quote` text;",
       "`reply` (`data:write`) — add a reply to an existing `threadId`;",
@@ -34,7 +34,9 @@ export const COMMENTS_COMMANDS = [
     },
     input: z
       .object({
-        siteId: siteId.describe("Target database ID."),
+        siteId: siteId
+          .optional()
+          .describe("The site's ID, name or slug. Required, except for action='list', which without it covers every site you can open."),
         action: z
           .enum(["list", "get", "create", "reply", "resolve", "reopen", "delete"])
           .describe("Comment operation: 'list', 'get', 'create', 'reply', 'resolve', 'reopen', or 'delete'."),
@@ -84,6 +86,10 @@ export const COMMENTS_COMMANDS = [
           )
           .optional()
           .describe("For action='list': filter threads that mention this handle (with or without leading '@', case-insensitive)."),
+        mine: z
+          .boolean()
+          .optional()
+          .describe("For action='list': only threads that the signed-in user, or an agent acting for them, started or replied to (their replies are in `myReplies`)."),
         limit: z
           .number()
           .int()
@@ -104,6 +110,13 @@ export const COMMENTS_COMMANDS = [
           .describe("For action='create': optional quoted text snippet to attach a text anchor ({ type: 'text', exact: quote }); omit for a general page comment ({ type: 'page' })."),
       })
       .superRefine((input, ctx) => {
+        if (input.action !== "list" && input.siteId === undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["siteId"],
+            message: `Provide 'siteId' for action='${input.action}'.`,
+          });
+        }
         if (
           input.action === "get" ||
           input.action === "reply" ||
@@ -134,22 +147,23 @@ export const COMMENTS_COMMANDS = [
       switch (input.action) {
         case "list":
           return backend.commentsManage(auth, {
-            siteId: input.siteId,
+            ...(input.siteId !== undefined ? { siteId: input.siteId } : {}),
             action: "list",
             ...(input.route !== undefined ? { route: input.route } : {}),
             ...(input.status !== undefined ? { status: input.status } : {}),
             ...(input.mention !== undefined ? { mention: input.mention } : {}),
+            ...(input.mine !== undefined ? { mine: input.mine } : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
           });
         case "get":
           return backend.commentsManage(auth, {
-            siteId: input.siteId,
+            siteId: input.siteId!,
             action: "get",
             threadId: input.threadId!,
           });
         case "create":
           return backend.commentsManage(auth, {
-            siteId: input.siteId,
+            siteId: input.siteId!,
             action: "create",
             ...(input.route !== undefined ? { route: input.route } : {}),
             body: input.body!.trim(),
@@ -157,26 +171,26 @@ export const COMMENTS_COMMANDS = [
           });
         case "reply":
           return backend.commentsManage(auth, {
-            siteId: input.siteId,
+            siteId: input.siteId!,
             action: "reply",
             threadId: input.threadId!,
             body: input.body!.trim(),
           });
         case "resolve":
           return backend.commentsManage(auth, {
-            siteId: input.siteId,
+            siteId: input.siteId!,
             action: "resolve",
             threadId: input.threadId!,
           });
         case "reopen":
           return backend.commentsManage(auth, {
-            siteId: input.siteId,
+            siteId: input.siteId!,
             action: "reopen",
             threadId: input.threadId!,
           });
         case "delete":
           return backend.commentsManage(auth, {
-            siteId: input.siteId,
+            siteId: input.siteId!,
             action: "delete",
             threadId: input.threadId!,
             ...(input.replyId !== undefined ? { replyId: input.replyId } : {}),

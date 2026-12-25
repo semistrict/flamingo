@@ -94,6 +94,8 @@ export interface CommentReplyItem {
 /** A comment thread in `flamingo:comments` returned by `comments_manage`. */
 export interface CommentThreadItem {
   id: string;
+  /** The thread's site, in a list across sites. */
+  site?: { id: string; name: string };
   route: string;
   url?: string | null;
   status: "open" | "resolved";
@@ -104,21 +106,46 @@ export interface CommentThreadItem {
   resolvedAt?: string | null;
   replyCount: number;
   replies?: CommentReplyItem[];
+  /** The caller's own replies, in a list of the caller's comments (`mine`). */
+  myReplies?: Omit<CommentReplyItem, "reactions">[];
   reactions?: Record<string, string[]>;
   createdAt: string;
   updatedAt: string;
 }
 
+/** Which threads `comments_manage` lists: those of one site, or of every site the caller can see. */
+export interface CommentsListInput {
+  siteId?: string;
+  action: "list";
+  route?: string;
+  status?: "open" | "resolved" | "all";
+  mention?: string;
+  /** Only threads the caller started or replied to. */
+  mine?: boolean;
+  limit?: number;
+}
+
+/** The threads that `comments_manage` lists, newest first. */
+export interface CommentsListResult {
+  action: "list";
+  /** `null` in a list across sites, whose threads each name their `site`. */
+  siteId: string | null;
+  status: "open" | "resolved" | "all";
+  route: string | null;
+  mention: string | null;
+  mine?: true;
+  /** How many threads match, of which `threads` are the newest. */
+  total: number;
+  threads: CommentThreadItem[];
+  /** A site has more comments than one list reads, so some may be missing. */
+  truncated?: true;
+  /** Sites whose comments could not be read, in a list across sites. */
+  unavailable?: { site: { id: string; name: string }; code: string; message: string }[];
+}
+
 /** Input to `comments_manage` across list, get, create, reply, resolve, reopen, and delete actions. */
 export type CommentsManageInput =
-  | {
-      siteId: string;
-      action: "list";
-      route?: string;
-      status?: "open" | "resolved" | "all";
-      mention?: string;
-      limit?: number;
-    }
+  | CommentsListInput
   | { siteId: string; action: "get"; threadId: string }
   | { siteId: string; action: "create"; route?: string; body: string; quote?: string }
   | { siteId: string; action: "reply"; threadId: string; body: string }
@@ -128,15 +155,7 @@ export type CommentsManageInput =
 
 /** Output returned by `comments_manage`. */
 export type CommentsManageResult =
-  | {
-      action: "list";
-      siteId: string;
-      status: "open" | "resolved" | "all";
-      route: string | null;
-      mention: string | null;
-      total: number;
-      threads: CommentThreadItem[];
-    }
+  | CommentsListResult
   | { action: "get"; siteId: string; thread: CommentThreadItem }
   | { action: "create"; siteId: string; thread: CommentThreadItem; url: string | null }
   | { action: "reply"; siteId: string; threadId: string; reply: CommentReplyItem }

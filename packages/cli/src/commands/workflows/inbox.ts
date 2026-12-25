@@ -13,7 +13,7 @@ import {
   type InboxFilter,
 } from "@flamingo/protocol";
 import { printJson, type CliCommand } from "../../cli-command.ts";
-import { printCommandDryRun } from "./shared.ts";
+import { parseExplicitSiteFlag, printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Orgs, Sites & Sessions" as const;
 const MAX_EVENT_ID_CHARS = 256;
@@ -96,17 +96,6 @@ function parseEventId(raw: string | undefined): string | undefined {
   if (!trimmed || trimmed.length > MAX_EVENT_ID_CHARS) {
     throw new FlamingoError("INVALID_QUERY", `Provide a valid <eventId> (1..${MAX_EVENT_ID_CHARS} characters).`, {
       details: { field: "eventId", value: raw },
-    });
-  }
-  return trimmed;
-}
-
-function parseExplicitSiteFlag(raw: string | boolean | undefined): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new FlamingoError("INVALID_QUERY", "--site must be a non-empty site name or ID.", {
-      details: { field: "site", value: raw },
     });
   }
   return trimmed;

@@ -86,7 +86,7 @@ describe("flamingo comments CLI workflows", () => {
   it("lists comment threads with --status, --route, --mention, and --limit", async () => {
     const commentsManage = vi.fn<FlamingoBackend["commentsManage"]>(async (_auth, input): Promise<CommentsManageResult> => ({
       action: "list",
-      siteId: input.siteId,
+      siteId: input.siteId!,
       status: input.action === "list" ? (input.status ?? "open") : "open",
       route: input.action === "list" ? (input.route ?? null) : null,
       mention: input.action === "list" ? (input.mention ?? null) : null,
@@ -125,6 +125,30 @@ describe("flamingo comments CLI workflows", () => {
     expect(JSON.parse(res.stdout)).toMatchObject({ action: "list", total: 1 });
   });
 
+  it("lists the caller's threads on all sites with --all-sites --mine, whatever the default site", async () => {
+    const commentsManage = vi.fn<FlamingoBackend["commentsManage"]>(async (): Promise<CommentsManageResult> => ({
+      action: "list",
+      siteId: null,
+      status: "open",
+      route: null,
+      mention: null,
+      mine: true,
+      total: 1,
+      threads: [makeThread({ site: { id: "site_2", name: "Roadmap" } })],
+    }));
+    const res = await runTestCli(["comments", "list", "--all-sites", "--mine"], {
+      backend: { commentsManage },
+      env: { FLAMINGO_SITE_ID: "site_1" },
+    });
+    expect(res.code, res.stderr).toBe(0);
+    expect(commentsManage.mock.calls[0]![1]).toEqual({ action: "list", mine: true });
+    expect(JSON.parse(res.stdout)).toMatchObject({ siteId: null, threads: [{ site: { name: "Roadmap" } }] });
+
+    const both = await runTestCli(["comments", "list", "--all-sites", "--site", "site_1", "--json-errors"], { failOnConnect: true });
+    expect(both.code).toBe(1);
+    expect(JSON.parse(both.stderr)).toMatchObject({ error: { code: "INVALID_QUERY" } });
+  });
+
   it("rejects invalid --status and --limit locally with INVALID_QUERY", async () => {
     for (const status of ["closed", "pending", ""]) {
       const res = await runTestCli(
@@ -160,7 +184,7 @@ describe("flamingo comments CLI workflows", () => {
   it("gets a single comment thread", async () => {
     const commentsManage = vi.fn<FlamingoBackend["commentsManage"]>(async (_auth, input): Promise<CommentsManageResult> => ({
       action: "get",
-      siteId: input.siteId,
+      siteId: input.siteId!,
       thread: makeThread({ id: "thr_42" }),
     }));
 
@@ -180,7 +204,7 @@ describe("flamingo comments CLI workflows", () => {
   it("posts a new comment thread with optional --quote", async () => {
     const commentsManage = vi.fn<FlamingoBackend["commentsManage"]>(async (_auth, input): Promise<CommentsManageResult> => ({
       action: "create",
-      siteId: input.siteId,
+      siteId: input.siteId!,
       thread: makeThread({ id: "thr_new", route: "/pricing", body: "Typo here" }),
       url: "https://example.test/sites/org_1/site_1/pricing#comment=thr_new",
     }));
@@ -206,7 +230,7 @@ describe("flamingo comments CLI workflows", () => {
       if (input.action === "reply") {
         return {
           action: "reply",
-          siteId: input.siteId,
+          siteId: input.siteId!,
           threadId: input.threadId,
           reply: {
             id: "rep_1",
@@ -219,10 +243,10 @@ describe("flamingo comments CLI workflows", () => {
         };
       }
       if (input.action === "resolve") {
-        return { action: "resolve", siteId: input.siteId, thread: makeThread({ id: input.threadId, status: "resolved" }) };
+        return { action: "resolve", siteId: input.siteId!, thread: makeThread({ id: input.threadId, status: "resolved" }) };
       }
       if (input.action === "reopen") {
-        return { action: "reopen", siteId: input.siteId, thread: makeThread({ id: input.threadId, status: "open" }) };
+        return { action: "reopen", siteId: input.siteId!, thread: makeThread({ id: input.threadId, status: "open" }) };
       }
       throw new Error(`Unexpected action: ${input.action}`);
     });
@@ -305,7 +329,7 @@ describe("flamingo comments CLI workflows", () => {
   it("enforces destructive confirmation for comments delete unless --force is passed", async () => {
     const commentsManage = vi.fn<FlamingoBackend["commentsManage"]>(async (_auth, input): Promise<CommentsManageResult> => ({
       action: "delete",
-      siteId: input.siteId,
+      siteId: input.siteId!,
       threadId: input.action === "delete" ? input.threadId : "thr_1",
       ...(input.action === "delete" && input.replyId ? { replyId: input.replyId } : {}),
       deleted: true,

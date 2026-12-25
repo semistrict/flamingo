@@ -1,8 +1,6 @@
 import type {
-  CommentReplyItem,
   CommentsManageInput,
   CommentsManageResult,
-  CommentThreadItem,
   FlamingoBackend,
 } from "@flamingo/commands";
 import { isDatabaseOwner } from "@flamingo/core";
@@ -14,66 +12,16 @@ import {
 import { databaseRoles } from "../auth.ts";
 import {
   aggregateCommentReactionsMap,
-  COMMENT_REPLY_COL_RE,
   COMMENT_REPLY_REACTION_COL_RE,
-  COMMENT_THREAD_REACTION_COL_RE,
   deleteCommentSubtree,
   extractCommentMentions,
   listCommentSubtree,
-  matchesCommentMention,
   normalizeCommentRoute,
-  parseCommentAuthorSummary,
-  parseCommentTimestamp,
   readStoredCommentRoute,
 } from "../comments-shared.ts";
+import { toCommentReplyItem, toCommentThreadItem } from "./comments-items.ts";
+import { listComments } from "./comments-list.ts";
 import type { BackendContext } from "./helpers.ts";
-
-function toCommentReplyItem(
-  record: RecordEnvelope,
-  reactionRecords: readonly RecordEnvelope[] = [],
-): CommentReplyItem {
-  return {
-    id: record.id,
-    body: typeof record.data.body === "string" ? record.data.body : "",
-    author: parseCommentAuthorSummary(record.data.author),
-    reactions: aggregateCommentReactionsMap(reactionRecords),
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-  };
-}
-
-function toCommentThreadItem(
-  record: RecordEnvelope,
-  opts: {
-    url: string | null;
-    replyCount: number;
-    replies?: CommentReplyItem[];
-    reactions?: Record<string, string[]>;
-  },
-): CommentThreadItem {
-  const route = readStoredCommentRoute(record.data.route);
-  const status: "open" | "resolved" = record.data.status === "resolved" ? "resolved" : "open";
-  const anchor =
-    record.data.anchor && typeof record.data.anchor === "object" && !Array.isArray(record.data.anchor)
-      ? (record.data.anchor as Record<string, unknown>)
-      : null;
-  return {
-    id: record.id,
-    route,
-    url: opts.url,
-    status,
-    body: typeof record.data.body === "string" ? record.data.body : "",
-    anchor,
-    author: parseCommentAuthorSummary(record.data.author),
-    resolvedBy: parseCommentAuthorSummary(record.data.resolvedBy),
-    resolvedAt: parseCommentTimestamp(record.data.resolvedAt),
-    replyCount: opts.replyCount,
-    ...(opts.replies !== undefined ? { replies: opts.replies } : {}),
-    ...(opts.reactions !== undefined ? { reactions: opts.reactions } : {}),
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-  };
-}
 
 type CommentsMethods = Pick<FlamingoBackend, "commentsManage">;
 
@@ -82,6 +30,7 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
 
   return {
     commentsManage: async (auth, input: CommentsManageInput): Promise<CommentsManageResult> => {
+      if (input.action === "list") return listComments(ctx, auth, input);
       const db = dbStub(auth, input.siteId);
       const fetchSlugContext = () => fetchDatabaseSlugContext(auth, input.siteId);
       const commentUrlFor = (
@@ -90,128 +39,6 @@ export function buildCommentsBackend(ctx: BackendContext): CommentsMethods {
       ): string => formatDatabasePageUrl(auth, input.siteId, slugCtx, route);
 
       switch (input.action) {
-        case "list": {
-          const statusFilter = input.status ?? "open";
-          const routeFilter = input.route !== undefined ? normalizeCommentRoute(input.route) : null;
-          const mentionFilter = input.mention?.trim() ? input.mention.trim().replace(/^@+/, "") : null;
-          const limit = input.limit ?? 50;
-
-          const threadRecords: RecordEnvelope[] = [];
-          const repliesByThread = new Map<string, RecordEnvelope[]>();
-          const reactionsByThread = new Map<string, RecordEnvelope[]>();
-          let slugCtx: { orgSlug: string | null; databaseSlug: string | null };
-          let truncated = false;
-
-          if (routeFilter === null) {
-            const [subtree, resolvedSlugCtx] = await Promise.all([
-              listCommentSubtree(db, auth, RESERVED_COMMENTS_COLLECTION, { recursive: true }),
-              fetchSlugContext(),
-            ]);
-            slugCtx = resolvedSlugCtx;
-            truncated = subtree.truncated;
-            for (const rec of subtree.records) {
-              if (rec.collection === RESERVED_COMMENTS_COLLECTION) {
-                threadRecords.push(rec);
-                continue;
-              }
-              const rm = COMMENT_REPLY_COL_RE.exec(rec.collection);
-              if (rm) {
-                const list = repliesByThread.get(rm[1]!) ?? [];
-                list.push(rec);
-                repliesByThread.set(rm[1]!, list);
-                continue;
-              }
-              const trm = COMMENT_THREAD_REACTION_COL_RE.exec(rec.collection);
-              if (trm) {
-                const list = reactionsByThread.get(trm[1]!) ?? [];
-                list.push(rec);
-                reactionsByThread.set(trm[1]!, list);
-              }
-            }
-          } else {
-            const [matchedPage, resolvedSlugCtx] = await Promise.all([
-              listCommentSubtree(db, auth, RESERVED_COMMENTS_COLLECTION, {
-                recursive: false,
-                where: { route: routeFilter },
-              }),
-              fetchSlugContext(),
-            ]);
-            slugCtx = resolvedSlugCtx;
-            truncated = matchedPage.truncated;
-            const statusMatched = matchedPage.records.filter((rec) => {
-              const st = rec.data.status === "resolved" ? "resolved" : "open";
-              return statusFilter === "all" || st === statusFilter;
-            });
-            threadRecords.push(...statusMatched);
-            if (statusMatched.length > 0) {
-              const subResults = await Promise.all(
-                statusMatched.map(async (t) => {
-                  const [repliesRes, reactionsRes] = await Promise.all([
-                    listCommentSubtree(db, auth, `${RESERVED_COMMENTS_COLLECTION}/${t.id}/replies`, {
-                      recursive: false,
-                    }),
-                    listCommentSubtree(db, auth, `${RESERVED_COMMENTS_COLLECTION}/${t.id}/reactions`, {
-                      recursive: false,
-                    }),
-                  ]);
-                  return {
-                    threadId: t.id,
-                    replies: repliesRes.records,
-                    reactions: reactionsRes.records,
-                    truncated: repliesRes.truncated || reactionsRes.truncated,
-                  };
-                }),
-              );
-              for (const sub of subResults) {
-                if (sub.truncated) truncated = true;
-                if (sub.replies.length > 0) repliesByThread.set(sub.threadId, sub.replies);
-                if (sub.reactions.length > 0) reactionsByThread.set(sub.threadId, sub.reactions);
-              }
-            }
-          }
-
-          const filtered = threadRecords
-            .filter((rec) => {
-              const st = rec.data.status === "resolved" ? "resolved" : "open";
-              if (statusFilter !== "all" && st !== statusFilter) return false;
-              if (routeFilter !== null) {
-                const recRoute = readStoredCommentRoute(rec.data.route);
-                if (recRoute !== routeFilter) return false;
-              }
-              if (mentionFilter) {
-                const threadMatched = matchesCommentMention(rec, mentionFilter);
-                const replyMatched = (repliesByThread.get(rec.id) ?? []).some((r) =>
-                  matchesCommentMention(r, mentionFilter),
-                );
-                if (!threadMatched && !replyMatched) return false;
-              }
-              return true;
-            })
-            .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-
-          const threads = filtered.slice(0, limit).map((rec) => {
-            const route = readStoredCommentRoute(rec.data.route);
-            const replies = repliesByThread.get(rec.id) ?? [];
-            const reactions = aggregateCommentReactionsMap(reactionsByThread.get(rec.id) ?? []);
-            return toCommentThreadItem(rec, {
-              url: commentUrlFor(slugCtx, route),
-              replyCount: replies.length,
-              ...(Object.keys(reactions).length > 0 ? { reactions } : {}),
-            });
-          });
-
-          const listResult: Extract<CommentsManageResult, { action: "list" }> & { truncated?: boolean } = {
-            action: "list",
-            siteId: input.siteId,
-            status: statusFilter,
-            route: routeFilter,
-            mention: mentionFilter,
-            total: filtered.length,
-            threads,
-            ...(truncated ? { truncated: true } : {}),
-          };
-          return listResult;
-        }
         case "get": {
           const threadPath = `${RESERVED_COMMENTS_COLLECTION}/${input.threadId}`;
           const [threadSettled, repliesSettled, reactionsSettled, slugSettled] = await Promise.allSettled([

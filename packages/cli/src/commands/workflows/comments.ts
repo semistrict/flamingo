@@ -1,7 +1,7 @@
 import { FlamingoError } from "@flamingo/protocol";
 import { confirmDestructiveAction } from "../../agent-context.ts";
 import { printJson, requireSiteId, type CliCommand } from "../../cli-command.ts";
-import { printCommandDryRun } from "./shared.ts";
+import { parseExplicitSiteFlag, printCommandDryRun } from "./shared.ts";
 
 const CATEGORY = "Hosted Sites" as const;
 const COMMENT_STATUSES = ["open", "resolved", "all"] as const;
@@ -123,10 +123,18 @@ function parseQuote(raw: string | boolean | undefined): string | undefined {
 const commentsListCommand: CliCommand = {
   path: ["comments", "list"],
   category: CATEGORY,
-  summary: "List comment threads in flamingo:comments",
+  summary: "List comment threads on a site's pages, or on all sites",
   description:
-    "Shortcut for comments_manage({ action: 'list' }). Defaults to open threads; filter by --status, --route, --mention, or --limit.",
+    "Shortcut for comments_manage({ action: 'list' }). Lists open threads on all pages of one site; pass --all-sites for every site you can open, and --mine for the threads you started or replied to. Filter by --status, --route, --mention, or --limit.",
   options: {
+    "all-sites": {
+      type: "boolean",
+      description: "List threads of every site you can open, instead of one site",
+    },
+    mine: {
+      type: "boolean",
+      description: "Only threads you, or an agent acting for you, started or replied to",
+    },
     status: {
       type: "string",
       valueName: "open|resolved|all",
@@ -153,10 +161,18 @@ const commentsListCommand: CliCommand = {
     const route = typeof options.route === "string" ? normalizeRoute(options.route) : undefined;
     const mention = parseMention(options.mention);
     const limit = parseCommentLimit(options.limit);
-    const siteId = await requireSiteId(ctx);
+    const allSites = options["all-sites"] === true;
+    if (allSites && parseExplicitSiteFlag(options.site) !== undefined) {
+      throw new FlamingoError("INVALID_QUERY", "Pass either --site or --all-sites, not both.", {
+        details: { site: options.site, allSites: true },
+        hint: "Use --all-sites for every site you can open, or --site <name-or-id> for one.",
+      });
+    }
+    const siteId = allSites ? undefined : await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("comments_manage", {
-      siteId,
+      ...(siteId !== undefined ? { siteId } : {}),
       action: "list",
+      ...(options.mine === true ? { mine: true } : {}),
       ...(status !== undefined ? { status } : {}),
       ...(route !== undefined ? { route } : {}),
       ...(mention !== undefined ? { mention } : {}),
