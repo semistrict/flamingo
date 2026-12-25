@@ -20,13 +20,24 @@ export interface LocalDurableObjectId {
   equals(other: LocalDurableObjectId): boolean;
 }
 
+/**
+ * What an empty binary value is bound as. Node 22 binds bytes whose memory is a null pointer, as an
+ * empty `ArrayBuffer`'s is, as SQL `NULL`; an empty view of a buffer that holds something has a
+ * real pointer, and stays an empty blob as on Cloudflare.
+ */
+const EMPTY_BLOB = new Uint8Array(new ArrayBuffer(1), 0, 0);
+
+function toSqlBlob(bytes: Uint8Array): Uint8Array {
+  return bytes.byteLength === 0 ? EMPTY_BLOB : bytes;
+}
+
 function toSqlInput(value: unknown): SQLInputValue {
   if (value === null || value === undefined) return null;
   if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") return value;
   if (typeof value === "boolean") return value ? 1 : 0;
-  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (value instanceof ArrayBuffer) return toSqlBlob(new Uint8Array(value));
   if (ArrayBuffer.isView(value)) {
-    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    return toSqlBlob(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
   }
   return String(value);
 }
