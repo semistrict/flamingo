@@ -15,3 +15,6 @@ export function useMedia(query: string): boolean {
 
 /** As wide as a phone: what opens above the page comes from its bottom edge (`ui-kit/sheet.css` has the same width). */
 export const PHONE = "(max-width: 640px)";
+
+/** Used with a finger: a field that has the focus brings up a keyboard, over half of the page. */
+export const TOUCH = "(pointer: coarse)";

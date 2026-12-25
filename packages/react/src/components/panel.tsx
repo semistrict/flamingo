@@ -2,7 +2,7 @@ import { Drawer } from "@base-ui/react/drawer";
 import { useRef, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { reportToAuthor } from "../author-error.ts";
 import { classNames } from "../class-names.ts";
-import { PHONE, useMedia } from "../hooks/use-media.ts";
+import { PHONE, TOUCH, useMedia } from "../hooks/use-media.ts";
 import { Icon } from "./icon.tsx";
 
 /** What `<Dialog>` and `<Sheet>` have in common. */
@@ -40,9 +40,9 @@ export function Panel({ look, open, onClose, onSubmit, className, style, ...cont
   const label = content["aria-label"];
   if (open && content.title == null && !label) reportToAuthor(`A <${look.component}> needs a title, or an aria-label where none is to show.`);
 
-  // A finger would only get the keyboard, over half of what it opened.
+  // Its first field, or with a finger itself: the keyboard would cover half of what just opened.
   const popup = useRef<HTMLDivElement>(null);
-  const firstFocus = (openedBy: string) => (openedBy === "touch" ? popup.current : true);
+  const firstFocus = useMedia(TOUCH) ? popup : true;
 
   // It shows what it did while it closes: the page often has nothing more to put in it.
   const shown = useRef(content);

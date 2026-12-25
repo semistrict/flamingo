@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Button, Checkbox, confirm, Dialog, Field, Input, Menu, Popover, Select, Sheet, Switch, Tabs, toast, Tooltip, type SelectOption } from "../src/index.ts";
+import { withFinger } from "./support/finger.ts";
 import { renderApp } from "./support/render-app.tsx";
 
 describe("Field", () => {
@@ -126,6 +127,14 @@ describe("Dialog", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "New" }));
+  });
+
+  it("does not bring up a phone's keyboard", async () => {
+    withFinger();
+    render(<Editor onSubmit={() => {}} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "New" }));
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    await waitFor(() => expect(document.activeElement).toBe(dialog));
   });
 });
 
