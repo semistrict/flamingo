@@ -18,7 +18,7 @@ npx @semistrict/flamingo deploy --create --seed
 
 ## Project Files
 
-- **`flamingo.jsonc`**: Site manifest configuring Security Rules, hosted site routes, inline `apis.github` declaration (`api.github.com` with `repo` and `read:user` scopes), and Day-1 seed data.
+- **`flamingo.jsonc`**: The name, and the `github` API (`api.github.com` with `repo` and `read:user` scopes).
 - **`flamingo.rules`**: Signed-in organization members may invoke `flamingo:apis/github`. Snapshots need no rule: members read them, and the site's editors and owners write them.
 - **`seed.jsonc`**: Realistic Day-1 sample PRs, issues, and releases.
-- **`pages/`**: The dashboard, a React app on `flamingo/react` that Flamingo compiles when you deploy. `github.js` asks GitHub, `charts.jsx` draws what it answers, and `sections.jsx` says what each tab lists.
+- **`pages/index.tsx`**: The dashboard, in React with `flamingo/react`. `lib/github.ts` asks GitHub. In `components/`, `charts.tsx` draws what it answers, and `columns.tsx` says what each tab lists.

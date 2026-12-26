@@ -1,30 +1,33 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { APP_ENTRY_NAMES, entryConflicts, findSiteAppEntry, hasFileRoutes, isDocument, isRootRoute, normalizeSiteDir, projectPath } from "@flamingo/core";
+import { APP_ENTRY_NAMES, entryConflicts, findSiteAppEntry, normalizeSiteDir, projectPath } from "@flamingo/core";
 import type { SiteAppDescriptor, SiteError } from "@flamingo/protocol";
 import type { InlineConfig, Rolldown } from "vite";
 import { describeApp } from "./descriptor.ts";
 import { siteErrors } from "./errors.ts";
+import { bindingFiles, copyProject } from "./files.ts";
 import { siteImports } from "./imports.ts";
 import { inProduction } from "./production.ts";
-import { ROUTES_APP, viteConfig } from "./project.ts";
+import { exportModule } from "./project/modules.ts";
+import { projectOf } from "./project/project.ts";
 import type { BuildTools } from "./tools.ts";
+import { typeErrors } from "./types.ts";
 
 export interface SiteAppBuildInput {
-  /** The directory that holds the site's files. */
-  siteDir: string;
+  /** The project's directory. */
+  projectDir: string;
+  /** The site's directory in it (`site.dir`). */
+  dir: string;
   /** Every file of the site, by its path within it, without those that a site leaves out. */
   paths: ReadonlySet<string>;
   tools: BuildTools;
-  /** What the project calls the directory (`site.dir`), which errors name files from. */
-  dir?: string;
   /** `site.spa` in `flamingo.jsonc`. An app answers every route itself, so `false` is refused. */
   spa?: boolean;
-  /** Where to write the routes made from `routes/`, for an editor to read their types. */
-  routeTree?: string;
+  /** Whether to have TypeScript check a site written in it, once it is built. Editors do that as people write. */
+  checksTypes?: boolean;
 }
 
 export interface BuiltSiteApp {
@@ -34,86 +37,87 @@ export interface BuiltSiteApp {
   app: SiteAppDescriptor;
 }
 
-export type SiteAppBuild = BuiltSiteApp | { ok: false; errors: SiteError[] };
+export type SiteAppBuild = (BuiltSiteApp | { ok: false; errors: SiteError[] }) & {
+  /** Files outside the site that the app imports, or would if they were there: absolute paths. */
+  beside: ReadonlySet<string>;
+  /** The routes made from the names of the pages, as a module at the top of the project; null when it has none. */
+  routeTree: string | null;
+};
 
 type Vite = typeof import("vite");
 
+/** The module that the page loads, among files that are never copied. */
+const PAGE_ENTRY = ".flamingo/app.js";
+
 /**
- * Builds the app of a site that has an entry ({@link findSiteAppEntry}): with Vite, in the project that
- * `flamingo eject` would write, of which nothing shows in the site's own. React and `flamingo/*` are
- * left out, unlike in an ejected site: pages get the ones Flamingo has, which all sites share.
+ * Builds the app of a site that has an entry ({@link findSiteAppEntry}) as `flamingo eject` and then
+ * `pnpm build` would, in a temporary copy of the project. All that differs is what the page loads:
+ * React and `flamingo/*` are left out, since pages get the ones Flamingo has, which all sites share, and
+ * Flamingo mounts what the module of the page exports.
  */
-export async function buildSiteApp({ siteDir, paths, tools, dir: siteDirName = "site", spa, routeTree }: SiteAppBuildInput): Promise<SiteAppBuild> {
-  const dir = normalizeSiteDir(siteDirName);
+export async function buildSiteApp({ projectDir, dir, paths, tools, spa, checksTypes = false }: SiteAppBuildInput): Promise<SiteAppBuild> {
+  const siteDir = normalizeSiteDir(dir);
   const entry = findSiteAppEntry(paths);
-  if (!entry) {
-    return { ok: false, errors: [{ path: projectPath(dir, "app.jsx"), message: `This site has no ${APP_ENTRY_NAMES}, so it is no app.` }] };
-  }
-  const conflicts = entryConflicts(paths, entry, dir);
+  const refused = (errors: SiteError[]): SiteAppBuild => ({ ok: false, beside: new Set(), routeTree: null, errors });
+  if (!entry) return refused([{ path: projectPath(siteDir, "index.tsx"), message: `This site has none of ${APP_ENTRY_NAMES}, so it is no app.` }]);
+  const conflicts = entryConflicts(paths, entry, siteDir);
   if (spa === false) conflicts.push(SPA_IS_ALWAYS_ON);
-  if (conflicts.length > 0) return { ok: false, errors: conflicts };
+  if (conflicts.length > 0) return refused(conflicts);
 
   // Not beside the tools: a coding agent's sandbox may let it read those, and write only here.
   const work = await mkdtemp(join(await realpath(tmpdir()), "flamingo-build-"));
   try {
+    const project = await projectOf({ projectDir, siteDir, paths, entry, title: basename(projectDir) });
+    const written = { ...project.files, [PAGE_ENTRY]: exportModule(`../${project.app}`) };
+    await copyProject({ from: projectDir, to: work, files: [...project.importable, ...(checksTypes && project.isTypeScript ? await bindingFiles(projectDir) : [])] });
+    await Promise.all(Object.entries(written).map(([path, text]) => writeInto(work, path, text)));
     await symlink(join(tools.dir, "node_modules"), join(work, "node_modules"), "junction");
-    // Rolldown names files by where they really are.
-    const site = await realpath(siteDir);
-    const input = join(work, "app.jsx");
-    const config = join(work, "vite.config.mjs");
-    // A project's own is for editors, and extends types that are not in Git.
-    const tsconfig = join(work, "tsconfig.json");
-    const tree = hasFileRoutes(paths) ? await placeForRoutes(routeTree ?? join(work, "routeTree.gen.ts")) : null;
-    await writeFile(input, entryModule(site, entry));
-    await writeFile(tsconfig, "{}");
-    await writeFile(config, viteConfig({ siteDir: site, outDir: join(work, "out"), hasDocuments: [...paths].some(isDocument), routeTree: tree }));
 
-    const imports = siteImports({ site, dir, paths, own: [work, ...(tree ? [tree] : [])] });
+    const routeTree = project.routeTree && join(work, project.routeTree);
+    const own = [...Object.keys(written).map((path) => join(work, path)), ...(routeTree ? [routeTree] : [])];
+    const imports = siteImports({ project: work, dir: siteDir, files: project.importable, own });
+    const result = async (outcome: { errors: SiteError[] } | Omit<BuiltSiteApp, "ok">): Promise<SiteAppBuild> => ({
+      ...("errors" in outcome ? { ok: false, errors: outcome.errors.sort(byPlace) } : { ok: true, ...outcome }),
+      beside: new Set([...imports.beside].map((path) => join(projectDir, path))),
+      routeTree: routeTree && (await readFile(routeTree, "utf8").catch(() => null)),
+    });
+
     let output: Rolldown.RolldownOutput;
     try {
       const { build } = await loadVite(tools);
       const settings: InlineConfig = {
-        configFile: config,
+        configFile: join(work, "vite.config.js"),
         // The other ways write a copy of it among the tools first.
         configLoader: "native",
         logLevel: "silent",
-        tsconfig,
         envDir: false,
         // Files that are not compiled are served from where they are.
         publicDir: false,
         plugins: [imports.plugin],
-        build: { write: false, rolldownOptions: { input, preserveEntrySignatures: "strict" } },
+        build: { write: false, rolldownOptions: { input: join(work, PAGE_ENTRY), preserveEntrySignatures: "strict" } },
       };
       output = (await inProduction(() => build(settings))) as Rolldown.RolldownOutput;
     } catch (err) {
-      const errors = [...imports.errors, ...(await siteErrors(err, { site, dir }))];
-      return { ok: false, errors: errors.sort(byPlace) };
+      return result({ errors: [...imports.errors, ...(await siteErrors(err, { project: work, own }))] });
     }
-    if (imports.errors.length > 0) return { ok: false, errors: imports.errors.sort(byPlace) };
+    // What is refused has no types either, and would be listed twice.
+    const errors = imports.errors.length === 0 && checksTypes && project.isTypeScript ? await typeErrors(work, tools) : imports.errors;
+    if (errors.length > 0) return result({ errors });
 
     const encoder = new TextEncoder();
-    return {
-      ok: true,
+    return result({
       files: new Map(output.output.map((file) => [file.fileName, bytesOf(file.type === "chunk" ? file.code : file.source, encoder)])),
       app: describeApp(output.output),
-    };
+    });
   } finally {
     await rm(work, { recursive: true, force: true });
   }
 }
 
-/** `routeTree` by where it really is, as the site is: it names the files of the site from there. */
-async function placeForRoutes(routeTree: string): Promise<string> {
-  await mkdir(dirname(routeTree), { recursive: true });
-  return join(await realpath(dirname(routeTree)), basename(routeTree));
-}
-
-/** What the page loads: the component to show, as its default export. */
-function entryModule(site: string, entry: string): string {
-  if (isRootRoute(entry)) return ROUTES_APP;
-  const file = JSON.stringify(join(site, entry));
-  if (isDocument(entry)) return `import { documentPage } from "flamingo/mdx";\nimport App from ${file};\nexport default documentPage(App);\n`;
-  return `export { default } from ${file};\n`;
+async function writeInto(dir: string, path: string, text: string): Promise<void> {
+  const file = join(dir, path);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, text);
 }
 
 const loaded = new Map<string, Promise<Vite>>();

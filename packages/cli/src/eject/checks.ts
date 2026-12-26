@@ -1,7 +1,7 @@
 import { basename, join, relative, sep } from "node:path";
 import { APP_ENTRY_NAMES, entryConflicts, findSiteAppEntry } from "@flamingo/core";
-import { DEFAULT_SITE_DIR, FlamingoError, isIgnoredSiteFile, PROJECT_MANIFEST_FILENAME, type SiteProjectManifest } from "@flamingo/protocol";
-import { listSiteErrors } from "@flamingo/site-build";
+import { DEFAULT_PAGES_DIR, FlamingoError, isIgnoredSiteFile, PROJECT_MANIFEST_FILENAME, type SiteProjectManifest } from "@flamingo/protocol";
+import { listSiteErrors, siteDirOf } from "@flamingo/site-build";
 import { uncommittedFiles } from "../deploy/source.ts";
 import { runGit } from "../git/run-git.ts";
 import { readProjectManifestOnly } from "../project/build.ts";
@@ -42,7 +42,7 @@ export async function requireEjectable(dir: string, env: Record<string, string |
       hint: "If nothing needs it, delete it, commit that and run eject again. Otherwise set up the build by hand: https://flamingo.semistrict.com/docs/cli shows what eject writes.",
     });
   }
-  const siteDir = siteDirOf(dir, manifest, manifestFile);
+  const siteDir = await requireSiteDir(dir, manifest, manifestFile);
   const paths = await filesIn(join(dir, siteDir));
   const entry = requireAppEntry(paths, siteDir);
   requireServableBuild(manifest, manifestFile);
@@ -50,12 +50,12 @@ export async function requireEjectable(dir: string, env: Record<string, string |
   return { dir, manifestFile, manifest, siteDir, paths, entry };
 }
 
-function siteDirOf(dir: string, manifest: SiteProjectManifest, manifestFile: string): string {
-  const siteDir = relative(dir, join(dir, manifest.site?.dir ?? DEFAULT_SITE_DIR)).split(sep).join("/");
+async function requireSiteDir(dir: string, manifest: SiteProjectManifest, manifestFile: string): Promise<string> {
+  const siteDir = relative(dir, join(dir, await siteDirOf(dir, manifest.site))).split(sep).join("/");
   if (siteDir !== "" && !siteDir.startsWith("..")) return siteDir;
   throw new FlamingoError("INVALID_QUERY", `'site.dir' in ${manifestFile} is '${manifest.site?.dir}', and eject needs the site in a directory of its own.`, {
     details: { siteDir: manifest.site?.dir },
-    hint: `Packages and the build's output will be beside the site. Move its files to ${DEFAULT_SITE_DIR}/, set 'site.dir' to "${DEFAULT_SITE_DIR}", commit that and run eject again.`,
+    hint: `Packages and the build's output will be beside the site. Move its files to ${DEFAULT_PAGES_DIR}/, set 'site.dir' to "${DEFAULT_PAGES_DIR}", commit that and run eject again.`,
   });
 }
 

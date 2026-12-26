@@ -12,7 +12,7 @@ import { E2E_SECRETS, type Org } from "./flamingo.ts";
 const execFileAsync = promisify(execFile);
 
 /** What makes a site an app, which has to be built. */
-const APP_ENTRIES = ["site/app.jsx", "site/routes/__root.jsx"];
+const APP_ENTRIES = ["pages/index.tsx", "site/app.jsx"];
 
 /**
  * Open a site (`/sites/:orgId/:siteId/`) as a signed-in organization member, with a single-site

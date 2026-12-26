@@ -58,8 +58,8 @@ export interface DeployTestConfigInput {
   vectorFields?: SiteRulesBundle["vectorFields"];
   /** Map of API id -> manifest object (or `null` to delete when merging). Inline `{ $secret: "..." }` is stripped to `null` before committing and applied via `setApiSecret` when using DO helpers. */
   apis?: Record<string, Record<string, unknown> | null>;
-  /** Map of binding name -> `{ description, source }` (or `null` to delete when merging). */
-  bindings?: Record<string, { description: string; source: string } | null>;
+  /** Map of binding name -> its module (or `null` to delete when merging). Without a description, the manifest has nothing of it. */
+  bindings?: Record<string, { description?: string; source: string } | null>;
   schedules?: BindingScheduleCreateInput[];
   triggers?: TriggerSpec[];
   /** Extra raw files to add to the commit tree. */
@@ -223,7 +223,8 @@ function buildConfigTree(
       } else {
         const targetPath = bindingSourcePath(name);
         files.set(targetPath, spec.source);
-        bindingsMap[name] = { description: spec.description, source: targetPath };
+        if (spec.description) bindingsMap[name] = { description: spec.description, source: targetPath };
+        else delete bindingsMap[name];
       }
     }
     if (Object.keys(bindingsMap).length > 0) manifest.bindings = bindingsMap;

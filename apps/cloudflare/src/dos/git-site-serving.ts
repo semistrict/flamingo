@@ -1,3 +1,4 @@
+import { defaultSiteDir } from "@flamingo/core";
 import { findTreeEntry, isFileMode, isTreeMode, parseTreeObject, readCommit, type GitObjectReader } from "@flamingo/core/git";
 import {
   DEFAULT_SITE_DIR,
@@ -53,13 +54,18 @@ async function readSiteConfig(objects: GitObjectReader, treeOid: string): Promis
   return {};
 }
 
-/** `site.dir`, or else `site`, or else the top of the repository if it has a page. */
+/** `site.dir`, or else what a project has by default, or else the top of the repository if it has a page. */
 async function siteDirectory(objects: GitObjectReader, rootOid: string, configured: unknown): Promise<string | null> {
   if (typeof configured === "string") {
     return configured.split("/").filter((part) => part !== "" && part !== ".").join("/");
   }
-  const siteDir = await findTreeEntry(objects, rootOid, DEFAULT_SITE_DIR);
-  if (siteDir && isTreeMode(siteDir.mode)) return DEFAULT_SITE_DIR;
+  const dir = await defaultSiteDir(async (name) => {
+    const entry = await findTreeEntry(objects, rootOid, name);
+    if (!entry || !isTreeMode(entry.mode)) return null;
+    const tree = await objects.readObject(entry.oid);
+    return tree ? parseTreeObject(tree.content).map((file) => file.name) : null;
+  });
+  if (dir !== null) return dir;
   const page = await findTreeEntry(objects, rootOid, "index.html");
   return page && isFileMode(page.mode) ? "" : null;
 }

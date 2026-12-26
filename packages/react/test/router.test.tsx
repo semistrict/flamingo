@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar, SidebarMenuButton, SidebarProvider } from "../src/components/sidebar.tsx";
 import { createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider, type AnyRouter } from "../src/router/index.ts";
 
@@ -41,6 +41,31 @@ describe("flamingo/router", () => {
     expect(await screen.findByRole("heading", { name: "Started again" })).toBeTruthy();
     await follow("Task");
     expect(await screen.findByRole("heading", { name: "Task a b" })).toBeTruthy();
+  });
+
+  it("fades from one page to another, and not as the search changes", async () => {
+    const started: string[][] = [];
+    vi.stubGlobal("CSS", { supports: () => true });
+    Object.assign(document, {
+      startViewTransition: ({ update, types }: { update: () => Promise<void>; types: string[] }) => {
+        started.push(types);
+        return { updateCallbackDone: update() };
+      },
+    });
+    try {
+      const router = makeRouter();
+      await renderRouter(router);
+      expect(started).toEqual([]);
+      await act(async () => router.navigate({ to: "/", search: { q: "a" } as never }));
+      expect(window.location.search).toBe("?q=a");
+      expect(started).toEqual([]);
+      await follow("Task");
+      expect(await screen.findByRole("heading", { name: "Task a b" })).toBeTruthy();
+      expect(started).toEqual([["page"]]);
+    } finally {
+      Reflect.deleteProperty(document, "startViewTransition");
+      vi.unstubAllGlobals();
+    }
   });
 
   it("says so where there is no page", async () => {

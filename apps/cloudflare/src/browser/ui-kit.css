@@ -37,6 +37,7 @@
 @import "./ui-kit/diagram.css";
 @import "./ui-kit/chart.css";
 @import "./ui-kit/app.css";
+@import "./ui-kit/motion.css";
 @import "./ui-kit/utilities.css";
 @import "./ui-kit/touch.css";
 @import "./ui-kit/ejected.css";

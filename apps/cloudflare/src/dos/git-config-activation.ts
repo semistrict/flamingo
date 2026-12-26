@@ -14,11 +14,14 @@ import {
 } from "@flamingo/core/git";
 import {
   BINDING_NAME_RE,
+  bindingDescriptionOf,
+  bindingNameOf,
   BindingScheduleCreateSchema,
   DEFAULT_APIS_DIR,
   DEFAULT_BINDINGS_DIR,
   DEFAULT_RULES_FILENAME,
   FlamingoError,
+  isBindingFile,
   isSecretEnvRef,
   isSecretRef,
   isSecretWrite,
@@ -163,48 +166,6 @@ function validateApiId(id: string, sourceLabel: string): void {
   if (!isValidApiId(id)) {
     throw new FlamingoError("INVALID_QUERY", `Invalid API id '${id}' in ${sourceLabel}.`);
   }
-}
-
-function extractLeadingDescription(source: string, fallbackName: string): string {
-  const trimmed = source.trimStart();
-  if (trimmed.startsWith("/**")) {
-    const end = trimmed.indexOf("*/");
-    if (end > 3) {
-      const cleaned = trimmed
-        .slice(3, end)
-        .split("\n")
-        .map((line) => line.replace(/^\s*\*?\s?/, "").trim())
-        .filter((line) => line.length > 0 && !line.startsWith("@"))
-        .join(" ")
-        .trim();
-      if (cleaned) return cleaned.slice(0, 2_000);
-    }
-  }
-  if (trimmed.startsWith("//")) {
-    const line = trimmed.split("\n", 1)[0]!.replace(/^\/\/\s*/, "").trim();
-    if (line) return line.slice(0, 2_000);
-  }
-  return `Stored binding ${fallbackName}`;
-}
-
-function isBindingSourceFilename(name: string): boolean {
-  const lower = name.toLowerCase();
-  if (lower.startsWith(".")) return false;
-  if (
-    lower.endsWith(".d.ts") ||
-    lower.endsWith(".test.ts") ||
-    lower.endsWith(".spec.ts") ||
-    lower.endsWith(".test.js") ||
-    lower.endsWith(".spec.js")
-  ) {
-    return false;
-  }
-  return lower.endsWith(".ts") || lower.endsWith(".js");
-}
-
-function bindingNameFromFilename(name: string): string {
-  const stem = name.replace(/\.(?:ts|js)$/i, "");
-  return stem.toUpperCase().replace(/[^A-Z0-9_]/g, "_");
 }
 
 /** What calls a binding's method: the schedules or the triggers a manifest declares, checked against its bindings. */
@@ -453,9 +414,9 @@ export async function prepareGitConfigFromCommit(
 
   const bindingDirFiles = await listDirectoryFiles(deps.readObject, rootTreeOid, DEFAULT_BINDINGS_DIR);
   for (const file of bindingDirFiles ?? []) {
-    if (!isBindingSourceFilename(file.name)) continue;
+    if (!isBindingFile(file.name)) continue;
     if (referencedBindingFiles.has(file.relPath)) continue;
-    const name = bindingNameFromFilename(file.name);
+    const name = bindingNameOf(file.name);
     if (bindingInputs.has(name)) continue;
     if (!BINDING_NAME_RE.test(name) || RESERVED_ENV_NAMES.has(name)) {
       throw new FlamingoError(
@@ -467,7 +428,7 @@ export async function prepareGitConfigFromCommit(
     if (!blob || blob.type !== "blob") continue;
     const sourceText = textDecoder.decode(blob.content);
     bindingInputs.set(name, {
-      description: extractLeadingDescription(sourceText, name),
+      description: bindingDescriptionOf(sourceText, name),
       source: sourceText,
     });
   }

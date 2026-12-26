@@ -26,7 +26,7 @@ async function issueTracker() {
     indexedFields: manifest.indexedFields ?? [],
     fullTextFields: manifest.fullTextFields ?? [],
     bindings: {
-      TRACKER: { description: manifest.bindings!.TRACKER!.description, source: TRACKER_SOURCE },
+      TRACKER: { source: TRACKER_SOURCE },
     },
   });
   const operations: BatchOperation[] = parseSeedFile(SEED, "seed.jsonc").map((record) => ({ op: "create", ...record }));

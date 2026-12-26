@@ -1,64 +1,75 @@
 # Sites in React
 
-Write a site's page as plain React. There is no `package.json`, nothing to install and no build to set up:
+Write a site as plain React, in TypeScript and with Tailwind. There is no `package.json`, nothing to install and no build to set up:
 
 ```text
 my-app/
-├── flamingo.jsonc
-├── flamingo.rules
-└── site/
-    ├── app.jsx        # or app.tsx: its default export is the page (or routes/, for several)
-    ├── app.css        # optional
-    └── parts/row.jsx  # optional: any files of your own
+├── pages/
+│   ├── index.tsx         # the page at /
+│   └── tasks.$id.tsx     # the page at /tasks/42
+├── components/           # what the pages are made of
+├── lib/                  # everything else
+├── bindings/             # server code, if you need any
+├── flamingo.rules        # who may read and write what
+└── flamingo.jsonc        # the site's name
 ```
 
-```jsx
-import { useState } from "react";
-import { Button, Card, Empty, Input, Page, Row, Stack, useAction, useLive, useSite } from "flamingo/react";
+```tsx
+// pages/index.tsx
+import { useState, type FormEvent } from "react";
+import { Button, Card, Empty, Input, Page, useAction, useLive, useSite } from "flamingo/react";
+import { createFileRoute, Link } from "flamingo/router";
+import type { Task } from "@/lib/tasks";
 
-export default function App() {
+export const Route = createFileRoute("/")({ component: Tasks });
+
+function Tasks() {
   const { db } = useSite();
-  const tasks = useLive("tasks", { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 100 });
+  const tasks = useLive<Task>("tasks", { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 100 });
   const [title, setTitle] = useState("");
-  const add = useAction(async () => {
-    await db.collection("tasks").create({ title });
-    setTitle("");
-  });
+  const add = useAction(() => db.collection<Task>("tasks").create({ title }));
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (await add.run()) setTitle("");
+  };
 
   return (
-    <Page>
+    <Page className="flex max-w-176 flex-col gap-4">
       <title>Tasks</title>
-      <Stack>
-        <h1>Tasks</h1>
-        <Row nowrap>
-          <Input value={title} onChange={(event) => setTitle(event.target.value)} aria-label="New task" />
-          <Button onClick={() => add.run()} disabled={!title || add.pending}>Add</Button>
-        </Row>
-        {!tasks.loading && tasks.records.length === 0 && <Empty>Nothing to do</Empty>}
-        {tasks.records.map((task) => <Card key={task.id}>{task.data.title}</Card>)}
-      </Stack>
+      <h1>Tasks</h1>
+      <form className="flex gap-2" onSubmit={submit}>
+        <Input value={title} onChange={(event) => setTitle(event.target.value)} aria-label="New task" />
+        <Button disabled={!title || add.pending}>Add</Button>
+      </form>
+      {!tasks.loading && tasks.records.length === 0 && <Empty>Nothing to do</Empty>}
+      {tasks.records.map(({ id, data }) => (
+        <Card key={id} className="animate-rise">
+          <Link to="/tasks/$id" params={{ id }}>{data.title}</Link>
+        </Card>
+      ))}
     </Page>
   );
 }
 ```
 
-`npx @semistrict/flamingo init my-app` starts you with such a page, and `npx @semistrict/flamingo dev` shows it.
+`npx @semistrict/flamingo init my-app` starts you with such a site, and `npx @semistrict/flamingo dev` shows it.
 Save a file, and the page reloads.
 `npx @semistrict/flamingo deploy` builds the site in the same way, on your machine, and puts it live.
-The tool for that is [Vite](https://vite.dev), which the CLI brings and keeps out of your project.
+The tools for that are [Vite](https://vite.dev), TypeScript and Tailwind, which the CLI brings and keeps out of your project.
 
 ## Files and Imports
 
-- **The page** is the default export of `app.jsx` or `app.tsx` in `site.dir`, or the files in `routes/` ([Routes](#routes)). Flamingo renders it, so there is no `index.html` and no call to `createRoot`.
-- **You can import** `react`, `react-dom`, `flamingo/react`, the other [built-in packages](#more-built-in-packages), and the site's own files by relative path (`./parts/row`, with or without the extension).
-- **TypeScript** works in `.ts` and `.tsx` files. Types are removed, not checked. The CLI sets up your editor to know the types of `flamingo/react`.
-- **Stylesheets:** `import "./app.css"` adds one to the page. Flamingo's own comes first, so yours can change it. CSS Modules (`import styles from "./row.module.css"`) work too.
-- **Text** of more than a few paragraphs belongs in a document, `./rules.mdx`: see [Documents](#documents).
-- **Images and other files:** `import logo from "./logo.svg"` gives a URL for `<img src={logo} />`. `await site.readFile(url)` gives the bytes of such a file, or of an asset: a page cannot `fetch()` them.
+- **Pages** are the files in `pages/`, each at the address its name says ([Pages](#pages)). Flamingo renders them, so there is no `index.html` and no call to `createRoot`.
+- **You can import** `react`, `react-dom`, `flamingo/react`, the other [built-in packages](#more-built-in-packages), and your own files. `@/` is the top of the project, from any file: `import { AddTask } from "@/components/add-task"`.
+- **TypeScript** is checked by `deploy` and by the hook of `git push`: a site with a type error does not go live. `dev` shows the page all the same. JavaScript (`.jsx`, `.js`) works too, and nothing is checked in a site without TypeScript.
+- **Looks** come from the components and from [Tailwind](#styling-with-tailwind). There is no stylesheet to write. If you need one, `import "@/print.css"` adds it to the page, and CSS Modules work too.
+- **Text** of more than a few paragraphs belongs in a document, `@/rules.mdx`: see [Documents](#documents).
+- **Images and other files:** `import logo from "@/images/logo.svg"` gives a URL for `<img src={logo} />`. `await site.readFile(url)` gives the bytes of such a file, or of an asset: a page cannot `fetch()` them.
 - **Title and meta tags:** write `<title>` and `<meta>` in the JSX, anywhere.
-- **Types of a binding:** `import type { Polls } from "../bindings/polls"` is fine. The binding itself runs on the server; call it with `useEnv()`.
-- **Other HTML files** in the directory stay pages of their own. Link to `site/report.html` as `/report.html`.
+- **Bindings** run on the server. Import only their types, and call them with `useEnv<{ POLLS: Polls }>()`: `import type Polls from "@/bindings/polls"`.
+- **HTML files** in `pages/` stay pages of their own. Link to `pages/report.html` as `/report.html`.
 - **Other npm packages** need a `package.json` of your own: see [Growing Out of It](#growing-out-of-it).
+- **A one-page app in one file** can be `site/app.jsx` (or `app.tsx`), whose default export is the page. It has `flamingo/react`, but no Tailwind and no pages from files. A project has either `site/` or `pages/`.
 
 Every release of Flamingo has one version of React, and sites move to it with the release.
 
@@ -68,11 +79,11 @@ The build compiles `.jsx`, `.tsx` and `.ts` files with [React Compiler](https://
 Components and hooks remember each value, function and element they made until what it was made from changes.
 So write the plain thing:
 
-```jsx
-export function Orders({ orders, onOpen }) {
+```tsx
+export function Orders({ orders, onOpen }: OrdersProps) {
   const [search, setSearch] = useState("");
   const found = orders.filter(({ data }) => data.customer.includes(search)).sort(byDate);
-  const open = (order) => onOpen(order.id);
+  const open = (order: Order) => onOpen(order.id);
   return <DataTable data={found} columns={[{ accessorKey: "customer", header: "Customer" }]} onRowClick={open} />;
 }
 ```
@@ -102,44 +113,49 @@ A mistake is reported with its file, line and column, and what to write instead.
 
 ```text
 The site's app cannot be built:
-  site/app.jsx:12:7: Expected corresponding JSX closing tag for 'Row'.
+  pages/index.tsx:12:7: Expected corresponding JSX closing tag for 'Row'.
 ```
 
-## Routes
+## Pages
 
-One app answers every address of the site that no file does.
+Each file in `pages/` is a page, at the address its name says.
 Back, Forward, reloading and sharing an address all work.
 
-- **An app with several pages** uses `flamingo/router`. Do not take the path apart yourself.
-- **An app with one page** that keeps a choice in its address, such as a filter, needs only `useLocation()` and `site.navigate("?filter=open", { replace: true })`.
-
-`flamingo/router` is [TanStack Router](https://tanstack.com/router), with its names and types.
-Each file in `site/routes/` is a page, at the address its name says:
-
 ```text
-site/routes/
-├── __root.jsx       # around every page; with it, no app.jsx is needed
-├── index.jsx        # /
-├── tasks.$id.jsx    # /tasks/42, or tasks/$id.jsx
-└── -task-row.jsx    # no page: its name starts with "-"
+pages/
+├── index.tsx              # /
+├── about.tsx              # /about
+├── tasks.$id.tsx          # /tasks/42, whatever comes after /tasks/
+├── tasks.$id.edit.tsx     # /tasks/42/edit, inside the page before
+└── __root.tsx             # optional: what is around every page
 ```
 
-```jsx
-// site/routes/__root.jsx
-import { Page } from "flamingo/react";
-import { createRootRoute, Link, Outlet } from "flamingo/router";
+`flamingo/router` is [TanStack Router](https://tanstack.com/router), with its names and types.
+A `$` in a file's name is a parameter, which the page reads with `Route.useParams()`:
 
-export const Route = createRootRoute({ component: Layout });
+```tsx
+// pages/tasks.$id.tsx
+import { Empty, Page, useLive } from "flamingo/react";
+import { createFileRoute, Link } from "flamingo/router";
+import type { Task } from "@/lib/tasks";
 
-function Layout() {
-  return <Page><Link to="/">Tasks</Link><Outlet /></Page>;
+export const Route = createFileRoute("/tasks/$id")({ component: TaskPage });
+
+function TaskPage() {
+  const { id } = Route.useParams();
+  const { records, loading } = useLive<Task>("tasks", { where: { id } });
+  return (
+    <Page className="max-w-176">
+      <Link to="/">All tasks</Link>
+      {records[0] ? <h1>{records[0].data.title}</h1> : !loading && <Empty>There is no such task.</Empty>}
+    </Page>
+  );
 }
 ```
 
-```jsx
-// site/routes/index.jsx
-import { createFileRoute, Link } from "flamingo/router";
+What comes after `?` is checked by the page itself:
 
+```tsx
 export const Route = createFileRoute("/")({
   validateSearch: ({ page }) => ({ page: Number(page) || 1 }),
   component: TaskList,
@@ -151,31 +167,35 @@ function TaskList() {
 }
 ```
 
-```jsx
-// site/routes/tasks.$id.jsx
-import { createFileRoute } from "flamingo/router";
+Only a site whose pages share something, such as a sidebar or tabs, needs a `__root.tsx`:
 
-export const Route = createFileRoute("/tasks/$id")({ component: Task });
+```tsx
+// pages/__root.tsx
+import { Page } from "flamingo/react";
+import { createRootRoute, Link, Outlet } from "flamingo/router";
 
-function Task() {
-  const { id } = Route.useParams();
-  return <h1>Task {id}</h1>;
+export const Route = createRootRoute({ component: Layout });
+
+function Layout() {
+  return <Page><nav><Link to="/">Tasks</Link> <Link to="/about">About</Link></nav><Outlet /></Page>;
 }
 ```
 
 - **Nothing to register:** `dev` and `deploy` find the files. The path in `createFileRoute()` is the one the file's name says. A page's code loads when somebody opens it.
-- **More names:** `_team.jsx` is around `_team.a.jsx` without being in the address, and `files.$.jsx` answers everything below `/files`. TanStack's [guide](https://tanstack.com/router/latest/docs/framework/react/routing/file-based-routing) has them all.
-- **An `app.jsx` beside `routes/`** is for what goes around the router. It renders `<RouterProvider router={router} />` with `createRouter({ routeTree })`, and `import { routeTree } from "./routeTree.gen"`, which the build makes.
-- **`createRouter()` is set up for a site:** leave out `history`. It scrolls back on Back, and says so where there is no page (the root's `notFoundComponent` changes that).
+- **Components** go in `components/`. In `pages/`, only a file whose name starts with `-` is no page.
+- **A page inside another** begins with its name, as `tasks.$id.edit.tsx` does, and shows where that one has its `<Outlet />`. Write `tasks_.$id.tsx` for one that is not inside `tasks.tsx`.
+- **More names:** `_team.tsx` is around `_team.a.tsx` without being in the address, `files.$.tsx` answers everything below `/files`, and `tasks/$id.tsx` is the same as `tasks.$id.tsx`. TanStack's [guide](https://tanstack.com/router/latest/docs/framework/react/routing/file-based-routing) has them all.
+- **A choice kept in the address,** such as a filter, needs only `useLocation()` and `site.navigate("?filter=open", { replace: true })`.
+- **Built in:** the page scrolls back on Back, one page fades into the next, and an address without a page says so (`notFoundComponent` of `__root.tsx` changes that).
 - **Link with `<Link to="/tasks/$id" params={{ id }}>`.** The link to the current page has `aria-current="page"` to style. In code, `useNavigate()` gives `navigate({ to, params, search })`. Plain `<a href="/tasks/42">` and `site.navigate()` work too.
 - **Read data in the components, with `useLive()`,** not in a route's `loader`: a loader reads once, and does not follow changes.
 - **A text field kept in the address** needs state for its text: the address follows a moment later, and a field that shows only the address loses letters. Navigate with `replace: true` there, or each letter is a step for Back.
 - **What people or other systems name goes in the search** when it may end like a file: a page at `/repo/three.js` opens as a missing file, and `/repo?name=three.js` does not.
 - **`useBlocker()`** asks before unsaved work is left by a `Link`, by `navigate()` or by Back. It does not see plain links and `site.navigate()`.
-- **In TypeScript,** links know the routes and their parameters.
-- **Routes written in code** (`createRoute()`, `addChildren()`) work as well.
+- **Links know the pages** and their parameters: one to a page that is not there is a type error.
+- **Routes written in code** (`createRouter()`, `createRoute()`, `addChildren()`) work in an `app.jsx`.
 
-The template `charts` has two such pages. `board` has its routes in code, with a parameter and a search that every page shares.
+The templates `polls` and `charts` have a page with a parameter, and `board` has one inside a layout with a sidebar.
 
 ## Data
 
@@ -184,7 +204,7 @@ Everything runs as the person looking at the page, under the site's [Security Ru
 
 | Hook | What it is for |
 | :--- | :--- |
-| `useLive(collection, options)` | Records that stay up to date: `{ records, loading, error, truncated }`. `options` are `where`, `orderBy` and `limit` (default 50, at most 1,000), and may be written inline. A collection of `null` waits. A record is `{ id, data, createdAt, … }` |
+| `useLive<Task>(collection, options)` | Records that stay up to date: `{ records, loading, error, truncated }`. `options` are `where`, `orderBy` and `limit` (default 50, at most 1,000), and may be written inline. A collection of `null` waits. A record is `{ id, data, createdAt, … }` |
 | `useLiveAll(queries)` | Several live queries as one list: `[{ collection, where, … }]` |
 | `useAction(fn, { success })` | A write: `run()`, `pending`, `error`. A failure shows as a toast, and `success` is the text of one. `run()` answers whether it worked, and never throws |
 | `useLoad(key, load)` | Something asked for once, such as `site.fetch()` from an [outside API](page-apis.md): `{ data, error, loading, reload }`. Asked again when `key` changes; a `key` of `null` waits |
@@ -213,13 +233,13 @@ Name the source on it, such as "Reload from GitHub", so that nobody thinks the s
 They follow the organization's theme in light and dark, work with the keyboard and screen readers, and fit a phone.
 Use them before you write your own.
 Their parts and props are those of [shadcn/ui](https://ui.shadcn.com/docs/components)'s Base UI components, so what you know from there works here.
-All of them come from `flamingo/react`: there are no files to add, and no Tailwind.
+All of them come from `flamingo/react`: there are no files to add.
 
 | | |
 | :--- | :--- |
 | Layout | `Page`, `PageHeader` (`PageTitle`, `PageDescription`, `PageAction`), `Sidebar` ([below](#a-sidebar)), `Stack` and `Row` (`gap="xs"` to `"lg"`; `between`, `nowrap`), `Card` (`CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter`), `Table` (`TableHeader`, `TableBody`, `TableRow`, `TableHead`, `TableCell`), `Tabs` (`TabsList`, `TabsTrigger`, `TabsContent`), `Separator` |
 | Controls | `Button` (`variant`: `"outline"`, `"secondary"`, `"ghost"`, `"destructive"`, `"link"`, or none for the main one; `size`: `"sm"`, `"lg"`, `"icon"`), `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Label`, and `Field` (`FieldLabel`, `FieldDescription`, `FieldError`) around a control |
-| Popups | `Dialog` and `Sheet` (`…Trigger`, `…Content`, `…Header`, `…Title`, `…Footer`, `…Close`), `DropdownMenu` (`…Trigger`, `…Content`, `…Item`, `…Separator`), `Popover`, `Tooltip`, and the functions `toast("Saved")`, `toast.error("Not sent", { description })` and `await confirm({ title, destructive: true })` |
+| Popups | `Dialog` and `Sheet` (`…Trigger`, `…Content`, `…Header`, `…Title`, `…Footer`, `…Close`), `DropdownMenu` (`…Trigger`, `…Content`, `…Item`, `…Separator`), `Popover`, `Tooltip`, and the functions `toast("Saved")` ([below](#toasts)) and `await confirm({ title, destructive: true })` |
 | People | `User`, `UserAvatar`, `WhoIsHere`, `Comment`, `CommentForm`, and `UserPicker` from `flamingo/combobox`: [below](#people-and-comments). `Avatar` (`AvatarImage`, `AvatarFallback`) for the picture of something else |
 | Display | `Alert` (`variant`: `"destructive"`, `"success"`, `"warning"`, `"info"`; `AlertTitle`, `AlertDescription`, `AlertAction`) for what stays on the page, `LiveStatus` (`of={tasks}`, what `useLive()` gave) for whether it is up to date, `Badge` (`variant`: also `"success"`, `"warning"`, `"info"`), `Stat` (`label`, `value`, `delta`), `Empty` (a text, or `EmptyHeader`, `EmptyTitle`, `EmptyContent`), `Skeleton`, `Kbd`, `RelativeTime` (`at`) |
 | Text | `Markdown`, `Code` (`lang`, `file`, `mark="2,4-6"`), `Diagram` |
@@ -275,12 +295,32 @@ const add = useAction(async (event) => {
 - **A `Field`** ties its label, description and error to the control in it: no `id` or `htmlFor`. A `FieldError` without anything in it is not there.
 - **A `Select`** shows the label of what is chosen by itself, and an item's value may also be a number or null. If your `SelectItem`s are in a component of your own, give the select `items={[{ value, label }]}` too.
 - **`Button`** in a form sends it, as in HTML: add `type="button"` to one that does not. `DialogClose` needs none.
-- Every component takes `className` and `style`. For looks of your own, use the theme's variables, such as `var(--card)` and `var(--muted-foreground)`: see [Styling & Themes](hosted-sites.md#9-consistent-styling-organization-themes). Classes of Tailwind do nothing here.
-- **Secondary text** has a class: `<p className="fl-muted">Due on Friday</p>`.
+- Every component takes `className`, for [Tailwind](#styling-with-tailwind), and `style`.
+- **Secondary text** is `<p className="text-muted-foreground">Due on Friday</p>`.
 - `<Markdown>{comment.body}</Markdown>` is safe for what others wrote.
 
 Do not build a phone version of your own: on a phone, dialogs and sheets come up from the bottom and can be swiped away, and controls are of a size for fingers.
-For a layout that differs there, use CSS, or `useMedia("(max-width: 640px)")`.
+For a layout that differs there, use Tailwind's `sm:` and `md:`, or `useMedia("(max-width: 640px)")`.
+
+### Toasts
+
+A toast says in a corner of the page what happened. They stack, can be swiped away, wait while the pointer is on them, and are read out by screen readers.
+
+```tsx
+toast("Link copied");
+toast.success("Task archived", { action: { label: "Undo", onClick: () => restore(id) } });
+toast.error("Not sent", { description: "The channel is closed." });
+toast.promise(importRows(file), {
+  loading: "Importing…",
+  success: (rows) => `${rows.length} rows imported`,
+  error: "That file could not be read",
+});
+```
+
+There are also `toast.info()`, `toast.warning()` and `toast.loading()`. Each gives an ID: `toast.dismiss(id)` closes it, and `toast.success("Done", { id })` changes it.
+For a write, `useAction()` shows a toast by itself. What people need to keep seeing is an `Alert` in the page, not a toast.
+
+### Code and Diagrams
 
 Source code and diagrams are text, in a template string:
 
@@ -297,6 +337,53 @@ flowchart LR
 ```
 
 `Code` has a button to copy it. `Diagram` is written in Mermaid's language. Both take the theme's colors.
+
+## Styling with Tailwind
+
+Tailwind's utilities work in every page and component, in the organization's theme and in light and dark. There is nothing to set up, and no stylesheet to write:
+
+```tsx
+<ul className="grid gap-3 sm:grid-cols-2">
+  {plants.records.map(({ id, data }) => (
+    <li key={id} className="rounded-lg border bg-card p-4 transition-colors hover:border-primary">
+      <p className="font-medium">{data.name}</p>
+      <p className="text-sm text-muted-foreground">{data.room}</p>
+    </li>
+  ))}
+</ul>
+```
+
+- **Components first:** a `Card` or a `Button` needs no classes. Utilities are for the layout around them, and for what no component does. They win over a component's own looks.
+- **Colors are the theme's:** `bg-card`, `bg-muted`, `text-muted-foreground`, `bg-primary text-primary-foreground`, `border-border`, `text-destructive`, `bg-success-surface`, `fill-chart-1`. They follow light and dark, so you rarely need `dark:` or a color such as `bg-blue-500`.
+- **Leave the page's background,** text color and font to the theme.
+- **Class names are found in your files as text:** write `data.done ? "line-through" : ""`, not `` `text-${color}` ``.
+- **Settings of your own** go in a `tailwind.css` at the top of the project, which takes the place of Flamingo's:
+
+  ```css
+  @import "flamingo/tailwind.css";
+  @source "./**/*.{ts,tsx,mdx}";
+
+  @theme {
+    --color-brand: oklch(62% 0.19 260);
+  }
+  ```
+
+## Motion
+
+A little motion shows what changed. Flamingo's own parts move already: dialogs, menus, toasts, and one page fading into the next. For yours, there are a few classes:
+
+| Class | What it is for |
+| :--- | :--- |
+| `animate-rise` | Something new, such as a row that was just added |
+| `stagger` | With it, on each element of a list: one after another |
+| `animate-pop` | A small thing that should be noticed, such as a check mark |
+| `animate-fade` | What takes the place of a `Skeleton` |
+| `animate-reveal` | A figure in a long page, as the reader scrolls to it |
+| `transition-*` with `ease-soft` or `ease-spring` | What changes in place: `transition-[width] duration-500 ease-soft` on a bar |
+
+- **From one page to another,** the same thing moves to its new place if it has the same name on both: ``<Card style={{ viewTransitionName: `task-${id}` }}>``.
+- **Modern CSS does the rest:** `starting:opacity-0` for how something appears, `transition-[height]` from `h-0` to `h-auto`, and `@container` queries. You need no animation package.
+- **Keep it short and rare:** nothing that loops, nothing on every keystroke, and nothing people have to wait for. Whoever asked their device for less motion gets none, without your doing.
 
 ## People and Comments
 
@@ -375,7 +462,7 @@ A page loads one of these only when the app imports it, so import what suits the
 
 | Import | What it is for |
 | :--- | :--- |
-| `flamingo/router` | [Several pages](#routes) in one app: links, parameters, a search with types |
+| `flamingo/router` | [Pages](#pages): links, parameters, a search with types |
 | `flamingo/charts` | [Every chart](#charts-and-icons): do not draw one with SVG, a canvas or CSS |
 | `flamingo/icons/<name>` | [One icon](#charts-and-icons), by its name on [lucide.dev/icons](https://lucide.dev/icons), in place of emoji and drawings of your own |
 | `flamingo/table` | [Many records](#tables-of-records) to sort, search, filter, select, page through and export |
@@ -564,10 +651,11 @@ const [plain, marked] = [useThemeColor("--chart-2"), useThemeColor("--chart-1")]
 ## Documents
 
 A guide, a report, a handbook or an article is Markdown, and with MDX it can have live components in it.
-Name the page `app.mdx` instead of `app.jsx`, and the whole site is that document:
+Write it in a file of its own, and show it on a page:
 
 ```mdx
-import { OnCall } from "./on-call";
+{/* on-call.mdx, beside pages/ */}
+import { OnCall } from "@/components/on-call";
 import { Chart } from "flamingo/charts";
 
 # On call
@@ -583,8 +671,17 @@ See [rolling back](#rolling-back).
 | SEV1 | The head of engineering |
 ```
 
-- **What is live** goes in a component of its own, in a `.jsx` file beside it: `on-call.jsx` exports `OnCall`, which calls `useLive()`. The text stays Markdown that anyone can edit.
-- **In an app,** import a document as a component: `import Rules from "./rules.mdx"`, then `<Rules />`.
+```tsx
+// pages/index.tsx
+import { Page } from "flamingo/react";
+import { createFileRoute } from "flamingo/router";
+import Guide from "@/on-call.mdx";
+
+export const Route = createFileRoute("/")({ component: () => <Page className="max-w-190"><title>On call</title><Guide /></Page> });
+```
+
+- **What is live** goes in a component of its own: `components/on-call.tsx` exports `OnCall`, which calls `useLive()`. The text stays Markdown that anyone can edit.
+- **A site that is one document and nothing else** can be the file `site/app.mdx`, without `pages/`.
 - **Tables, task lists, footnotes** and code with its colors work, a `mermaid` fence is drawn as a diagram, and every heading can be linked to (`#rolling-back`).
 - **`{` and `<` are code in MDX:** write `\{` and `\<` where you mean the characters, except in code.
 - **How it looks** comes from `flamingo/mdx`, which you do not import: Flamingo does.
@@ -598,7 +695,8 @@ Every build uses a project that Flamingo keeps out of your sight. To use other n
 npx @semistrict/flamingo eject
 ```
 
-This adds its `package.json`, its Vite configuration and the page's HTML.
+This adds what every other build makes for itself and takes away again: `package.json`, `vite.config.js`, `tsconfig.json`, `tailwind.css`, and the few lines that start the app.
 Your code stays as it is, `flamingo/react` included, and `dev` and `deploy` work as before.
+Install packages with [pnpm](https://pnpm.io), such as `pnpm add date-fns`. `pnpm dev` and `pnpm build` are the usual scripts of a Vite project.
 From then on the versions of React and `flamingo/react` are yours to update.
 There is no command for the way back; use Git.

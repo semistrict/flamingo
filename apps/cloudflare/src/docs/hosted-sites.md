@@ -62,7 +62,7 @@ Writing to any other `flamingo:` collection, or nesting a built-in collection, f
 All site code and configuration live in Git. Create a new project or clone an existing site:
 
 ```sh
-# New Git-backed site (creates flamingo.jsonc, flamingo.rules, site/app.jsx, and runs git init)
+# New Git-backed site (creates flamingo.jsonc, flamingo.rules, pages/index.tsx, and runs git init)
 npx @semistrict/flamingo init my-app
 cd my-app
 
@@ -74,18 +74,16 @@ npx @semistrict/flamingo init my-doc --template explainer-doc
 npx @semistrict/flamingo clone site_your_site ./my-app
 ```
 
-The page is `site/app.jsx`, written in [React](react.md), which comes with Flamingo: there is nothing to install and no build to set up.
-For a page without React, delete it and write `site/index.html`.
+Each file in `pages/` is a page, written in [React](react.md) with TypeScript and Tailwind, which come with Flamingo: there is nothing to install and no build to set up.
+For a site without React, delete `pages/` and write `site/index.html`.
 
-Configure site serving options under `"site"` in `flamingo.jsonc`:
+Neither directory has to be named in `flamingo.jsonc`. What it can say about serving, if you want something else, is under `"site"`:
 
 ```jsonc
 {
-  "schemaVersion": 1,
   "name": "team-queue",
-  "rules": "flamingo.rules",
   "site": {
-    "dir": "site",           // the page's files (default "site")
+    // "dir": "dist",         // the site's files, if not in pages/ or site/
     // "build": "pnpm build", // only with a build of your own, which writes to `dir`: `deploy` runs it
     "spa": true,             // only with an index.html: it answers addresses that no file does
     "hideChrome": false,     // set true for white-label apps (hides Flamingo top bar & comments)
@@ -97,7 +95,7 @@ Configure site serving options under `"site"` in `flamingo.jsonc`:
 
 Link between pages and files with **relative** URLs (`./app.js`, `../styles.css`): the sandbox serves your site from its own path.
 
-> **Git vs. `$asset` for media & binaries:** Keep Git (`site/`) for code, HTML/CSS/JS, config, and small static UI assets (Git rejects single files over **2 MiB**). Store videos, audio, PDFs, large images, and user uploads as `{ "$asset": "ast_..." }` fields on records (`npx @semistrict/flamingo assets put`, `assets_write`, or `Asset.fromFile()`). Expanded `$asset.url` links are served on Flamingo's own origin (`/v1/assets/get/...`), so they work directly in `<video src>`, `<audio src>`, and `<img src>` inside the sandbox (`'self'` in CSP) with full HTTP `Range` (`206`) scrubbing up to **5 GiB**. See [Files & Atomic Partial Edits](assets.md).
+> **Git vs. `$asset` for media & binaries:** Keep Git for code, HTML/CSS/JS, config, and small static UI assets (Git rejects single files over **2 MiB**). Store videos, audio, PDFs, large images, and user uploads as `{ "$asset": "ast_..." }` fields on records (`npx @semistrict/flamingo assets put`, `assets_write`, or `Asset.fromFile()`). Expanded `$asset.url` links are served on Flamingo's own origin (`/v1/assets/get/...`), so they work directly in `<video src>`, `<audio src>`, and `<img src>` inside the sandbox (`'self'` in CSP) with full HTTP `Range` (`206`) scrubbing up to **5 GiB**. See [Files & Atomic Partial Edits](assets.md).
 
 ### 2. Iterate Locally with `npx @semistrict/flamingo dev`
 
@@ -235,7 +233,7 @@ await db.collection("tasks").create({ title: "Review PR", status: "open" });
 
 ### 6. Choose How to Write the Page
 
-- **React, without a build** (`site/app.jsx`) is the way for anything people interact with, and for documents with source code or diagrams. Hooks for live data and components in your organization's theme come with it. See [Sites in React](react.md).
+- **React, without a build** (`pages/index.tsx`) is the way for anything people interact with, and for documents with source code or diagrams. Hooks for live data and components in your organization's theme come with it. See [Sites in React](react.md).
 - **Plain HTML** (`site/index.html`) is enough for a static page. Use the CSS classes [below](#8-css-classes-for-plain-html).
 - **A build of your own** (Vite, Svelte and so on), for other npm packages. Set `site.build` and `site.dir` (such as `"dist"`) in `flamingo.jsonc`, and use `flamingo dev --upstream http://localhost:5173` during development. A site in React gets there with [`flamingo eject`](react.md#growing-out-of-it).
 

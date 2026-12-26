@@ -31,7 +31,7 @@ In the Console, choose it under **Start from** in the New site dialog; agents ca
 
 ## Clone and Reuse a Site
 
-Because every Flamingo Site is backed by a standard Git repository containing `flamingo.jsonc`, `flamingo.rules`, `site/`, `apis/*.jsonc`, `bindings/*.ts`, and optional `seed.jsonc`, reusing or duplicating a site is just Git.
+Because every Flamingo Site is backed by a standard Git repository containing `flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/*.jsonc`, `bindings/*.ts`, and optional `seed.jsonc`, reusing or duplicating a site is just Git.
 
 ## Clone an Existing Site to Iterate Locally
 
@@ -68,7 +68,7 @@ npx @semistrict/flamingo deploy --create --name "billing-staging" --seed
 What gets copied when you deploy a new site from Git:
 
 - `flamingo.rules` (Security Rules) and `flamingo.jsonc` (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`, `schedules`, `triggers`)
-- Static site code (`site/` and `site.build` output)
+- Site code (`pages/` or `site/`, with its build)
 - Outside API manifests (`apis/*.jsonc`, with secrets kept out of Git — enter them on the new site via `npx @semistrict/flamingo apis request-secret` or approve shared org connections)
 - Stored bindings (`bindings/*.ts`)
 - Initial records from `seed.jsonc` when `--seed` is passed

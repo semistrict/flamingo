@@ -1,4 +1,0 @@
-.numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
-.charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
-@media (max-width: 800px) { .charts { grid-template-columns: minmax(0, 1fr); } }
-.globe { height: min(400px, 88vw); }

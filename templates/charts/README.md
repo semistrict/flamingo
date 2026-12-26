@@ -24,11 +24,14 @@ The page asks the [feed of the U.S. Geological Survey](https://earthquake.usgs.g
 
 ## Files
 
-Each file in `pages/routes/` is a page, at the address its name says.
+Each file in `pages/` is a page, at the address its name says.
 
-| In `pages/` | |
+| | |
 | --- | --- |
-| `routes/__root.jsx` | The tabs around both pages |
-| `routes/index.jsx`, `sales-import.jsx` | The sales, at `/`: `Chart`, `Sparkline`, `DataTable` and `parseCsv` |
-| `routes/earthquakes.jsx`, `use-earthquakes.js` | The earthquakes, at `/earthquakes`: the feed as numbers, a chart and a table |
-| `globe.jsx`, `land.js` | The globe, in `flamingo/3d`. It loads only with the earthquakes |
+| `pages/__root.tsx` | The tabs around every page |
+| `pages/index.tsx` | The sales, at `/`: `Chart`, `Sparkline` and `DataTable` |
+| `pages/earthquakes.tsx` | The earthquakes, at `/earthquakes`: the feed as numbers, a chart and a table |
+| `pages/earthquakes.$id.tsx` | One of them, at an address of its own such as `/earthquakes/us7000abcd`, inside the page before |
+| `components/sales-import.tsx` | A CSV file, read with `parseCsv` and checked before it is stored |
+| `components/globe.tsx` | The globe, in `flamingo/3d`. It loads only with the earthquakes |
+| `lib/` | What both have of data: the feed, the sales, and the land on the globe |

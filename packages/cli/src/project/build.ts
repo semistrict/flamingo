@@ -6,7 +6,7 @@ import {
   SiteProjectManifestSchema,
   type SiteProjectManifest,
 } from "@flamingo/protocol";
-import { lastLines, missingPackagesHint, spawnProjectCommand } from "./command.ts";
+import { lastLines, notInstalledHint, spawnProjectCommand } from "./command.ts";
 import { findManifestPath } from "./load.ts";
 
 /** Read and parse `flamingo.jsonc` without requiring `site.dir` to exist on disk yet. */
@@ -65,7 +65,7 @@ export async function runProjectSiteBuild(
           `site.build command '${command}' exited with code ${code ?? "unknown"}.${lastLines(output)}`,
           {
             details: { command, exitCode: code },
-            hint: missingPackagesHint(projectDir) ?? "Fix the frontend build error or pass --no-build to skip running site.build.",
+            hint: notInstalledHint(projectDir, command, code) ?? "Fix the frontend build error or pass --no-build to skip running site.build.",
           },
         ),
       );

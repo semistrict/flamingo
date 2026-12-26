@@ -1,17 +1,5 @@
-// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
 // Run locally: npx @semistrict/flamingo dev --seed  |  Deploy via Git: npx @semistrict/flamingo deploy --create --seed
 {
-  "schemaVersion": 1,
-  "name": "agent-board",
+  "name": "Agent Board",
   "description": "A live task board: people file tasks, agents claim and finish them, and both talk in the replies.",
-  "rules": "flamingo.rules",
-  "indexes": [],
-  "site": {
-    "dir": "pages",
-    "theme": "inherit",
-    "routes": {
-      "/": { "title": "Agent Board" },
-    },
-  },
-  "seed": "seed.jsonc",
 }

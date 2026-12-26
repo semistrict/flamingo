@@ -46,7 +46,7 @@ export async function validateProjectOffline(
 
   const bindingNames = Object.keys(project.bindings).sort();
   const bindingsOut: OfflineProjectValidationResult["bindings"] =
-    manifest.bindings !== undefined ? { count: bindingNames.length, names: bindingNames } : undefined;
+    bindingNames.length > 0 || manifest.bindings !== undefined ? { count: bindingNames.length, names: bindingNames } : undefined;
 
   let siteOut: OfflineProjectValidationResult["site"];
   if (project.siteDir) {

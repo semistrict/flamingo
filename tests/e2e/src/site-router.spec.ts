@@ -233,14 +233,11 @@ test("live queries go on while a router runs through many pages", async ({ page,
   expect(problems).toEqual([]);
 });
 
-const ROUTES = {
-  "site/routes/__root.jsx": `import { createRootRoute, Link, Outlet } from "flamingo/router";
-export const Route = createRootRoute({ component: () => <><Link to="/">Tasks</Link><Outlet /></> });
-`,
-  "site/routes/index.jsx": `import { createFileRoute, Link } from "flamingo/router";
+const PAGES = {
+  "pages/index.tsx": `import { createFileRoute, Link } from "flamingo/router";
 export const Route = createFileRoute("/")({ component: () => <><h1>Tasks</h1><Link to="/tasks/$id" params={{ id: "42" }}>Task 42</Link></> });
 `,
-  "site/routes/tasks.$id.jsx": `import { createFileRoute } from "flamingo/router";
+  "pages/tasks.$id.tsx": `import { createFileRoute } from "flamingo/router";
 export const Route = createFileRoute("/tasks/$id")({ component: Task });
 function Task() {
   return <h1>Task {Route.useParams().id}</h1>;
@@ -248,10 +245,10 @@ function Task() {
 `,
 };
 
-test("each file in routes/ is a page, whose code loads when somebody opens it", async ({ page, flamingo }) => {
-  const org = await bootstrapOrg(flamingo.url, "File routes");
+test("each file in pages/ is a page, whose code loads when somebody opens it", async ({ page, flamingo }) => {
+  const org = await bootstrapOrg(flamingo.url, "File pages");
   const siteId = await createSite(org, "tasks");
-  await deploySiteFiles(org, siteId, ROUTES);
+  await deploySiteFiles(org, siteId, PAGES);
   const loaded: string[] = [];
   page.on("request", (request) => loaded.push(new URL(request.url()).pathname));
   await signInToSite(page, org, siteId);

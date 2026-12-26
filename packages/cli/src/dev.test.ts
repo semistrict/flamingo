@@ -177,7 +177,7 @@ createServer((_, res) => res.setHeader("Content-Type", "text/html").end("<!docty
     it("runs the programs of the project's packages, and says when those are not installed", async () => {
       const { dir } = await projectWith((port) => `serve-it ${port}`);
       writeFileSync(join(dir, "package.json"), "{}");
-      await expect(startDev([dir, "--data-dir", makeTempDir("flamingo-data-")])).rejects.toThrow(/run 'npm install' first/);
+      await expect(startDev([dir, "--data-dir", makeTempDir("flamingo-data-")])).rejects.toThrow(/run 'pnpm install' first/);
 
       mkdirSync(join(dir, "node_modules/.bin"), { recursive: true });
       writeFileSync(join(dir, "node_modules/.bin/serve-it"), `#!/bin/sh\nexec node server.mjs "$1"\n`, { mode: 0o755 });
@@ -208,13 +208,15 @@ createServer((_, res) => res.setHeader("Content-Type", "text/html").end("<!docty
     writeFileSync(join(projectDir, "flamingo.rules"), "");
     writeFileSync(entry, "export default () => <p>One</p>;\n");
 
+    // A build of its own takes longer than the usual second when other tests run beside it.
+    const BUILT = { timeout: 15_000 };
     const { stderr, stop } = await startDev([projectDir, "--data-dir", makeTempDir("flamingo-data-")]);
     try {
       expect(stderr.join("\n")).not.toContain("cannot be built");
       writeFileSync(entry, "export default () => <p>Two;\n");
-      await vi.waitFor(() => expect(stderr.join("\n")).toMatch(/cannot be built:\n {2}site\/app\.jsx:\d+:\d+: /));
+      await vi.waitFor(() => expect(stderr.join("\n")).toMatch(/cannot be built:\n {2}site\/app\.jsx:\d+:\d+: /), BUILT);
       writeFileSync(entry, "export default () => <p>Three</p>;\n");
-      await vi.waitFor(() => expect(stderr.at(-1)).toBe("The site's app builds again."));
+      await vi.waitFor(() => expect(stderr.at(-1)).toBe("The site's app builds again."), BUILT);
       // Types for the editor, and nothing that was compiled.
       expect(readdirSync(projectDir).sort()).toEqual([".flamingo", "flamingo.jsonc", "flamingo.rules", "site"]);
       expect(readdirSync(join(projectDir, "site"))).toEqual(["app.jsx"]);

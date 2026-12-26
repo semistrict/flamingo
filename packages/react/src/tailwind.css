@@ -1,0 +1,170 @@
+/*
+ * `flamingo/tailwind.css`: Tailwind for a site's pages, with the colors and corners of the
+ * organization's theme. What it looks for class names in, the stylesheet that imports it says.
+ *
+ * Flamingo's own styles (`/__flamingo/ui.css`) are in no layer, and so win over Tailwind's reset.
+ * The utilities are for what a page wants different, so they win over both.
+ */
+@layer theme, base;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" important source(none);
+
+/* As the page is shown: the viewer's choice in Flamingo, or else what their device prefers. */
+@custom-variant dark {
+  &:where([data-flamingo-appearance="dark"], [data-flamingo-appearance="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-flamingo-appearance]), :root:not([data-flamingo-appearance]) *) {
+      @slot;
+    }
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-destructive-surface: var(--destructive-surface);
+  --color-warning-surface: var(--warning-surface);
+  --color-success-surface: var(--success-surface);
+  --color-info-surface: var(--info-surface);
+  --color-code: var(--code-background);
+  --color-code-foreground: var(--code-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+/* Tailwind counts in rem, for text of 16px. Flamingo's pages have 14px, and "p-4" is still 16px. */
+@theme {
+  --spacing: 4px;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 18px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 30px;
+  --text-4xl: 36px;
+  --text-5xl: 48px;
+  --text-6xl: 60px;
+  --text-7xl: 72px;
+  --text-8xl: 96px;
+  --text-9xl: 128px;
+  --container-3xs: 256px;
+  --container-2xs: 288px;
+  --container-xs: 320px;
+  --container-sm: 384px;
+  --container-md: 448px;
+  --container-lg: 512px;
+  --container-xl: 576px;
+  --container-2xl: 672px;
+  --container-3xl: 768px;
+  --container-4xl: 896px;
+  --container-5xl: 1024px;
+  --container-6xl: 1152px;
+  --container-7xl: 1280px;
+
+  /* Quick to start and soft to land, as Flamingo's own parts move. "ease-spring" goes a little past. */
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: linear(
+    0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159,
+    1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%,
+    0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1
+  );
+
+  /* For what appears: a new row, a result, the contents of a page. */
+  --animate-fade: flamingo-fade 200ms ease-out backwards;
+  --animate-rise: flamingo-rise 360ms var(--ease-soft) backwards;
+  --animate-pop: flamingo-pop 420ms var(--ease-spring) backwards;
+
+  @keyframes flamingo-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes flamingo-rise {
+    from {
+      opacity: 0;
+      translate: 0 8px;
+    }
+  }
+  @keyframes flamingo-pop {
+    from {
+      opacity: 0;
+      scale: 0.92;
+    }
+  }
+}
+
+/* The elements of a list one after another, up to the tenth: "animate-rise stagger" on each of them. */
+@utility stagger {
+  animation-delay: calc(min(sibling-index() - 1, 9) * 35ms);
+}
+
+/* As the viewer scrolls to it. Where a browser cannot tell, it is just there. */
+@utility animate-reveal {
+  @supports (animation-timeline: view()) {
+    animation: flamingo-rise linear backwards;
+    animation-timeline: view();
+    animation-range: entry 0% entry 60%;
+  }
+}
+
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--border);
+  }
+
+  /* So that "transition-[height]" works from "h-0" to "h-auto". */
+  :root {
+    interpolate-size: allow-keywords;
+  }
+
+  /* `!important` in the first layers wins over the utilities, which are important too. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 1ms !important;
+      animation-delay: 0s !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 1ms !important;
+      transition-delay: 0s !important;
+    }
+  }
+}

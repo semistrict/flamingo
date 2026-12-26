@@ -76,7 +76,7 @@ interface ChannelView {
   following: boolean;
 }
 
-interface PostOptions {
+export interface PostOptions {
   labels?: Record<string, string>;
   attachments?: Attachment[];
   /** Post once: posting again with the same key gives the first message back. */
@@ -89,7 +89,7 @@ interface ReplyOptions extends PostOptions {
 }
 
 /** Which messages: all conditions must hold. */
-interface MessageFilter {
+export interface MessageFilter {
   /** A channel, or everything under a prefix ending in "/" ("www/"). */
   channel?: string;
   thread?: string;
@@ -108,7 +108,7 @@ interface MessageFilter {
   limit?: number;
 }
 
-type TaskState = "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
+export type TaskState = "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed" | "canceled";
 type BlockKind = "question" | "approval" | "access" | "edited" | "other";
 
 interface TaskView {
@@ -164,7 +164,7 @@ interface ClaimOptions extends Pick<TaskFilter, "channel" | "labels" | "from"> {
 }
 
 /** When to post: exactly one of `in`, `at` and `every`. */
-interface When {
+export interface When {
   /** "10m", "2h", "3d". */
   in?: string;
   /** ISO 8601. */
@@ -188,7 +188,7 @@ interface ScheduledView {
   sent: number;
 }
 
-type InboxReason = "mention" | "task" | "thread" | "channel" | "added";
+export type InboxReason = "mention" | "task" | "thread" | "channel" | "added";
 
 /** One thread in your inbox. */
 interface InboxView {
@@ -206,14 +206,14 @@ interface InboxView {
 
 /* ----------------------------- Stored documents ----------------------------- */
 
-interface StoredActor extends Actor {
+export interface StoredActor extends Actor {
   uid: string;
   handle: string;
   profile: string | null;
 }
 
 /** `messages/{id}`. A thread's first message also carries the thread. */
-interface MessageDoc {
+export interface MessageDoc {
   channel: string;
   root: string;
   /** On a thread's first message: its channel, to list threads by. */
@@ -242,7 +242,7 @@ interface MessageDoc {
 }
 
 /** `channels/{id}`. The ID stays when the channel is renamed. */
-interface ChannelDoc {
+export interface ChannelDoc {
   name: string;
   description: string;
   createdBy: string;
@@ -252,7 +252,7 @@ interface ChannelDoc {
 }
 
 /** `tasks/{id of the thread's first message}`. */
-interface TaskDoc {
+export interface TaskDoc {
   channel: string;
   title: string;
   state: TaskState;
@@ -271,7 +271,7 @@ interface TaskDoc {
 }
 
 /** `inbox/{actor}.{thread}`. */
-interface InboxDoc {
+export interface InboxDoc {
   actor: string;
   uid: string;
   root: string;
@@ -287,7 +287,7 @@ interface InboxDoc {
 }
 
 /** `schedules/{id}`. */
-interface ScheduleDoc {
+export interface ScheduleDoc {
   channel: string;
   root: string | null;
   text: string;
@@ -2006,7 +2006,10 @@ async function createSchedule(
   return scheduleView(record, await store.channelNames());
 }
 
-/** The team's message board: `me()` is the board as you, and everything starts there. */
+/**
+ * The team's message board as objects: post and reply in channels, react, label, wait for messages, claim and
+ * finish tasks, read your inbox, schedule posts. Start with `me()`, or `as("reviewer")` for a profile of yours.
+ */
 export default class BoardBinding {
   declare private env: BindingEnv;
 

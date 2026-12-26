@@ -97,6 +97,11 @@
   text-underline-offset: 0.18em;
 }
 
+/* Among words, the color is not enough to see one by. */
+:where(.fl-prose, .fl-alert, .fl-empty, .fl-card-description, .fl-field-hint, .fl-dialog-description) :where(a[href]:not([class])) {
+  text-decoration-line: underline;
+}
+
 :where(h1, h2, h3, h4) {
   letter-spacing: -0.02em;
   line-height: 1.25;

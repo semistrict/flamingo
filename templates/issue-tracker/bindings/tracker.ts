@@ -15,10 +15,10 @@
 // `code_describe({ name: "DB" })` gives.
 import { RpcTarget } from "cloudflare:workers";
 
-type Status = "backlog" | "todo" | "in_progress" | "in_review" | "done" | "canceled";
+export type Status = "backlog" | "todo" | "in_progress" | "in_review" | "done" | "canceled";
 
 /** Someone in the organization: `{ $user: "caller" }` is you, `env.DB.people()` lists everyone. */
-interface Person {
+export interface Person {
   $user: string;
   /** Flamingo fills it in. */
   name?: string;
@@ -52,7 +52,7 @@ interface CycleProgress {
 }
 
 /** What `Team.file()` takes besides the title. */
-interface NewIssue {
+export interface NewIssue {
   description?: string;
   status?: Status;
   /** 1 (urgent) to 4 (low); 0: none. */
@@ -69,7 +69,7 @@ interface NewIssue {
 }
 
 /** What `Issue.edit()` changes: any of these. A new status follows `move()`'s rule. */
-interface IssueChanges extends NewIssue {
+export interface IssueChanges extends NewIssue {
   title?: string;
 }
 
@@ -393,8 +393,8 @@ class Team extends RpcTarget {
 }
 
 /**
- * The issue tracker as objects. Methods return live objects (Team, Cycle, Issue): call their
- * methods directly, and chain calls without awaiting in between to pipeline them.
+ * The issue tracker as objects: teams, cycles and issues whose methods you call (file, edit, move, assign,
+ * comment, delete, carry over a cycle). Chain calls without awaiting in between to pipeline them.
  */
 export default class Tracker {
   declare private env: BindingEnv;

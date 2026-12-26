@@ -60,7 +60,7 @@ Test rules before you rely on them: `rules_inspect({ action: "test" })` simulate
 
 ## Bindings: Trusted, Like a Service Key
 
-A binding is a TypeScript class committed in `bindings/*.ts` and declared in `flamingo.jsonc`. Agent code, pages, and apps call its methods, and the objects those return, as live objects. Rules don't judge what a binding does; they judge who may use it.
+A binding is a TypeScript class committed in `bindings/*.ts`. Agent code, pages, and apps call its methods, and the objects those return, as live objects. Rules don't judge what a binding does; they judge who may use it.
 
 - **Only site owners deploy bindings via Git.** Every push is versioned in Git and recorded in the audit log.
 - **`allow invoke` decides who gets `env.NAME`.** By default that's site owners only.

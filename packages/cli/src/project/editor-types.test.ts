@@ -37,13 +37,15 @@ function typeErrors(): Promise<string[]> {
 describe("writeEditorTypes", () => {
   it("gives a TypeScript project all its types, without node_modules", async () => {
     await write({
-      "bindings/tracker.ts": "export interface Tracker { count(): number }\n",
+      "bindings/tracker.ts": "export default class Tracker {\n  declare private env: BindingEnv;\n  count(): number { return this.env.CALLER.roles.length; }\n}\n",
+      "lib/label.ts": "export const label = (title?: string): string => title ?? 'None';\n",
       "site/logo.svg": "<svg/>",
       "site/app.css": "",
       "site/app.tsx": `import { useState } from "react";
 import { createPortal } from "react-dom";
 import { Button, useEnv, useLive } from "flamingo/react";
-import type { Tracker } from "../bindings/tracker.ts";
+import type Tracker from "@/bindings/tracker.ts";
+import { label } from "@/lib/label";
 import logo from "./logo.svg";
 import "./app.css";
 
@@ -54,7 +56,7 @@ export default function App() {
   const title: string | undefined = records[0]?.data.title;
   return (
     <Button variant="outline" onClick={() => setOpen(!open)}>
-      <img src={logo} alt={title} />
+      <img src={logo} alt={label(title)} />
       {createPortal(tracker.count(), document.body)}
     </Button>
   );
@@ -84,7 +86,7 @@ export default function App() {
     await write({ ".flamingo/tsconfig.json": "of an earlier release" });
     await writeEditorTypes(project, { schemaVersion: 1, site: { dir: "site" } });
     expect((await stat(react)).mtimeMs).toBe(mtimeMs);
-    expect(await readFile(join(project, ".flamingo/tsconfig.json"), "utf8")).toContain('"../site"');
+    expect(await readFile(join(project, ".flamingo/tsconfig.json"), "utf8")).toContain('"@/*"');
   });
 
   it("writes nothing for a site that is no app of built-in React", async () => {
@@ -97,8 +99,8 @@ export default function App() {
 
   it("types routes from files, whose tree is generated", async () => {
     await write({
-      "site/routes/__root.tsx": `import { createRootRoute, Outlet } from "flamingo/router";\nexport const Route = createRootRoute({ component: () => <Outlet /> });\n`,
-      "site/routes/items.$id.tsx": `import { createFileRoute, Link } from "flamingo/router";
+      "pages/__root.tsx": `import { createRootRoute, Outlet } from "flamingo/router";\nexport const Route = createRootRoute({ component: () => <Outlet /> });\n`,
+      "pages/items.$id.tsx": `import { createFileRoute, Link } from "flamingo/router";
 export const Route = createFileRoute("/items/$id")({ component: Item });
 function Item() {
   const { id } = Route.useParams();
@@ -106,15 +108,15 @@ function Item() {
 }
 `,
     });
-    await writeEditorTypes(project, undefined);
-    const paths = new Set(["routes/__root.tsx", "routes/items.$id.tsx"]);
-    const routeTree = join(project, ".flamingo/site/routeTree.gen.ts");
-    await buildSiteApp({ siteDir: join(project, "site"), paths, tools: await buildTools(), dir: "site", spa: true, routeTree });
+    await writeEditorTypes(project, { schemaVersion: 1, site: { dir: "pages" } });
+    const paths = new Set(["__root.tsx", "items.$id.tsx"]);
+    const { routeTree } = await buildSiteApp({ projectDir: project, dir: "pages", paths, tools: await buildTools() });
+    await write({ ".flamingo/site/routeTree.gen.ts": routeTree!.replaceAll("'./", "'../../") });
     expect(await typeErrors()).toEqual([]);
 
-    await write({ "site/routes/items.$id.tsx": `import { createFileRoute, Link } from "flamingo/router";
+    await write({ "pages/items.$id.tsx": `import { createFileRoute, Link } from "flamingo/router";
 export const Route = createFileRoute("/items/$id")({ component: () => <Link to="/nowhere">Go</Link> });
 ` });
-    expect((await typeErrors())[0]).toMatch(/^site\/routes\/items\.\$id\.tsx\(2,\d+\): error .*nowhere/);
+    expect((await typeErrors())[0]).toMatch(/^pages\/items\.\$id\.tsx\(2,\d+\): error .*nowhere/);
   });
 });

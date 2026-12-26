@@ -1,18 +1,5 @@
-// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
 // Run locally: npx @semistrict/flamingo dev --seed  |  Deploy via Git: npx @semistrict/flamingo deploy --create --seed
 {
-  "schemaVersion": 1,
-  "name": "explainer-doc",
+  "name": "Explainer Doc",
   "description": "A technical document with diagrams, plus a live checklist, sign-offs and questions.",
-  "rules": "flamingo.rules",
-  "indexes": [],
-  "site": {
-    "dir": "pages",
-    "theme": "inherit",
-    // Non-root pages with a `title` automatically receive a unique changeable `slug` route (`/<slug>`).
-    "routes": {
-      "/": { "title": "Explainer Doc" },
-    },
-  },
-  "seed": "seed.jsonc",
 }

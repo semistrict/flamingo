@@ -157,7 +157,7 @@ export const FLAMINGO_DEFAULT_RADIUS = "0.625rem";
 
 /** What hosted pages are made of, in the theme's looks: components in React, classes in plain HTML. */
 export interface FlamingoUiKitInfo {
-  /** What `site/app.jsx` imports the components and hooks from. */
+  /** What a page in `pages/` imports the components and hooks from. */
   react: string;
   components: readonly string[];
   /** What else the page may import, and what for. It loads only those it does import. */
@@ -182,7 +182,7 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
     "Markdown", "Code", "Diagram",
   ],
   packages: {
-    "flamingo/router": "Several pages in one app: TanStack Router. Each file in site/routes/ is a page (__root.jsx around them all, in place of app.jsx; index.jsx; tasks.$id.jsx) and exports its Route (createRootRoute, createFileRoute); Link, Outlet and useNavigate go between them. One page that keeps a choice in its address needs only useLocation() of flamingo/react.",
+    "flamingo/router": "Pages and links: TanStack Router. Each file in pages/ is a page (index.tsx, tasks.$id.tsx) that exports its Route, made with createFileRoute; Link and useNavigate go between them, and Route.useParams() reads what is in the address. Pages that share a layout have it in __root.tsx, with createRootRoute and Outlet.",
     "flamingo/charts": "Charts: Chart (bar, line, area, donut), Sparkline, and Plot for any other. Do not draw charts yourself.",
     "flamingo/table": "DataTable: many records to sort, search, filter, select, page through and export. Table of flamingo/react is for a few plain rows.",
     "flamingo/csv": "parseCsv(text) and toCsv(rows): do not split or join lines yourself.",
@@ -192,7 +192,7 @@ export const FLAMINGO_UI_KIT: FlamingoUiKitInfo = {
     "flamingo/editor": "Editor: a field for text with headings, lists, tasks and links, as people see it. Its value is Markdown, which Markdown shows. For plain text, use Textarea.",
     "flamingo/sortable": "Board (cards in columns) and SortableList, dragged into order by mouse, finger or keyboard, and rankBetween() for the field that keeps the order.",
     "flamingo/3d": "Scene and Model: a .glb file, or shapes of your own (React Three Fiber's elements), to turn and click on. three.js itself is in it as THREE.",
-    "flamingo/mdx": "How documents look: write a guide, report or article as site/app.mdx (Markdown with components in it), or import ./rules.mdx in an app. You do not import this yourself.",
+    "flamingo/mdx": "How documents look: write a guide, report or article as guide.mdx (Markdown with components in it), and import it in a page. You do not import this yourself.",
     "flamingo/icons/<name>": "One icon, by its name on lucide.dev/icons: import Rocket from 'flamingo/icons/rocket'.",
   },
   css: "/__flamingo/ui.css",
@@ -250,10 +250,16 @@ const SITE_PEOPLE_HINT =
 
 /** What agents would otherwise draw by hand, or look for in npm. */
 const SITE_PACKAGES_HINT =
-  "An app with several pages has a file for each in `site/routes/`: `__root.jsx` is around them all and takes the place of `app.jsx`, `index.jsx` is `/`, and `tasks.$id.jsx` is `/tasks/42`. Each exports a `Route` of `flamingo/router`, which is TanStack Router (`createFileRoute(\"/tasks/$id\")({ component: Task })`); nothing has to be registered or generated. One page that keeps a choice in its address needs only `useLocation()`. Charts come from `flamingo/charts` (`<Chart type=\"line\" data={rows} x=\"month\" y=\"total\" aria-label=\"…\" />`), and icons from `flamingo/icons/<name>`, named as on lucide.dev/icons: do not draw them yourself. `flamingo/table` has a `DataTable` for records to sort, search, filter and export; `flamingo/csv` reads and writes CSV; `flamingo/command` is a command palette, `flamingo/combobox` a choice found by typing, and `flamingo/calendar` a `DatePicker` and a `Calendar`. `flamingo/editor` has an `Editor` for text that people format, stored as Markdown. `flamingo/sortable` has a `Board` (cards in columns) and a `SortableList` that people drag into order. `flamingo/3d` shows 3D models and scenes (`<Scene aria-label=\"…\"><Model src={chair} /></Scene>`). A guide, a report or another long text is a document in MDX, `site/app.mdx` in place of `app.jsx`: Markdown with your components in it. A page loads only the packages it imports.";
+  "Each file in `pages/` is a page: `index.tsx` is `/`, and `tasks.$id.tsx` is `/tasks/42`. Each exports a `Route` of `flamingo/router`, which is TanStack Router (`createFileRoute(\"/tasks/$id\")({ component: Task })`); nothing has to be registered or generated. Only pages that share something, such as a sidebar, need a `__root.tsx`. Charts come from `flamingo/charts` (`<Chart type=\"line\" data={rows} x=\"month\" y=\"total\" aria-label=\"…\" />`), and icons from `flamingo/icons/<name>`, named as on lucide.dev/icons: do not draw them yourself. `flamingo/table` has a `DataTable` for records to sort, search, filter and export; `flamingo/csv` reads and writes CSV; `flamingo/command` is a command palette, `flamingo/combobox` a choice found by typing, and `flamingo/calendar` a `DatePicker` and a `Calendar`. `flamingo/editor` has an `Editor` for text that people format, stored as Markdown. `flamingo/sortable` has a `Board` (cards in columns) and a `SortableList` that people drag into order. `flamingo/3d` shows 3D models and scenes (`<Scene aria-label=\"…\"><Model src={chair} /></Scene>`). A guide, a report or another long text is a document in MDX, Markdown with your components in it: `guide.mdx` beside `pages/`, which a page imports. A page loads only the packages it imports.";
+
+/** What agents would otherwise write a stylesheet for. */
+const SITE_TAILWIND_HINT =
+  "For layout and looks of your own, use Tailwind's utilities, which work without any setup, with the theme's colors (`bg-card`, `text-muted-foreground`, `bg-primary`): write no stylesheet. `animate-rise` (with `stagger` in a list), `animate-pop` and `animate-fade` are for what appears: use them sparingly.";
 
 export const SITE_AUTHORING_HINT =
-  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Write a page in React as `site/app.jsx`: there is no package.json, nothing to install and no build to set up, and `flamingo/react` has hooks for live data (`useLive`, `useAction`) and components in the org's theme (`Page`, `Card`, `Button`, `Input`, `Select`, `Dialog`, `DropdownMenu`, `Tabs`, `Table`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`), with the parts and props of shadcn/ui's Base UI components, which you should prefer over raw `<select>`, `window.confirm()`, or hand-rolled CSS; `docs_get` or `flamingo docs` with `react` describes them. " +
+  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Write pages in React and TypeScript as `pages/index.tsx` and so on, with what they are made of in `components/` and `lib/` (`import { TaskRow } from \"@/components/task-row\"`): there is no package.json, nothing to install and no build to set up, and `flamingo/react` has hooks for live data (`useLive`, `useAction`) and components in the org's theme (`Page`, `Card`, `Button`, `Input`, `Select`, `Dialog`, `DropdownMenu`, `Tabs`, `Table`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`), with the parts and props of shadcn/ui's Base UI components, which you should prefer over raw `<select>`, `window.confirm()`, or hand-rolled CSS; `docs_get` or `flamingo docs` with `react` describes them. " +
+  SITE_TAILWIND_HINT +
+  " " +
   SITE_PEOPLE_HINT +
   " " +
   SITE_PACKAGES_HINT +
@@ -262,7 +268,8 @@ export const SITE_AUTHORING_HINT =
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [
   "Git-deployed hosted sites automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org `customCss`, and a base sheet setting page background, text, font, and focus ring.",
-  "Write pages in React as `site/app.jsx`, with no package.json and no build to set up, and use the components of `flamingo/react` (`Page`, `PageHeader`, `Sidebar`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Dialog`, `DropdownMenu`, `Popover`, `Tooltip`, `Alert`, `LiveStatus`, `ConnectApi`, `Badge`, `Stat`, `Empty`, `Skeleton`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`; their parts and props are those of shadcn/ui's Base UI components: `CardHeader`, `DialogContent`, `onValueChange`, `render`) instead of native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS. A static HTML page links `/__flamingo/ui.css` and uses its classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-alert`, `.fl-muted`, `.fl-btn`, `.fl-input`, `.fl-badge`, `.fl-table`).",
+  "Write pages in React and TypeScript, each a file in `pages/`, with no package.json and no build to set up, and use the components of `flamingo/react` (`Page`, `PageHeader`, `Sidebar`, `Stack`, `Row`, `Card`, `Table`, `Tabs`, `Button`, `Field`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Dialog`, `DropdownMenu`, `Popover`, `Tooltip`, `Alert`, `LiveStatus`, `ConnectApi`, `Badge`, `Stat`, `Empty`, `Skeleton`, `Markdown`, `Code`, `Diagram`, `toast()`, `confirm()`; their parts and props are those of shadcn/ui's Base UI components: `CardHeader`, `DialogContent`, `onValueChange`, `render`) instead of native `<select>` menus, `window.confirm()`, or hundreds of lines of hand-rolled CSS. A static HTML page links `/__flamingo/ui.css` and uses its classes (`.fl-page`, `.fl-stack`, `.fl-row`, `.fl-card`, `.fl-kpi`, `.fl-empty`, `.fl-alert`, `.fl-muted`, `.fl-btn`, `.fl-input`, `.fl-badge`, `.fl-table`).",
+  SITE_TAILWIND_HINT,
   SITE_PEOPLE_HINT,
   SITE_PACKAGES_HINT,
   "Leave `html`, `body`, and outer page wrappers with a transparent/unset background — no page background color and no unnecessary outer card or border wrapping the whole page — so pages blend seamlessly with the org's theme and custom styles (gradients, patterns, textures, light/dark modes).",

@@ -40,22 +40,21 @@ try {
   // An app in built-in React: React for its pages and its types come with the package, and the first
   // build installs what it is built with, from the registry.
   const { files } = JSON.parse(run("init", "my-app")) as { files: string[] };
-  assert.ok(files.includes("site/app.jsx"));
+  assert.ok(files.includes("pages/index.tsx"));
   assert.ok(existsSync(join(cwd, "my-app/.flamingo/types/react/index.d.ts")));
   await checkApp(join(cwd, "my-app"));
-  checkRoutes(join(cwd, "my-routes"));
-  checkWithoutCache(join(cwd, "my-routes"));
+  checkDocument(join(cwd, "my-pages"));
+  checkWithoutCache(join(cwd, "my-pages"));
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }
 
-/** Build an app of routes from files, and a document in MDX, which take tools of their own. */
-function checkRoutes(dir: string): void {
+/** Build an app with a document in MDX, which takes tools of its own. Its directory goes without saying. */
+function checkDocument(dir: string): void {
   const files = {
     "flamingo.jsonc": "{}",
-    "site/routes/__root.jsx": `import { createRootRoute, Outlet } from "flamingo/router";\nexport const Route = createRootRoute({ component: Outlet });\n`,
-    "site/routes/index.jsx": `import { createFileRoute } from "flamingo/router";\nimport About from "../about.mdx";\nexport const Route = createFileRoute("/")({ component: () => <About /> });\n`,
-    "site/about.mdx": "# About\n",
+    "pages/index.jsx": `import { createFileRoute } from "flamingo/router";\nimport About from "@/about.mdx";\nexport const Route = createFileRoute("/")({ component: () => <About /> });\n`,
+    "about.mdx": "# About\n",
   };
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -64,9 +63,9 @@ function checkRoutes(dir: string): void {
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], { cwd: dir });
   git("init", "--quiet", "-b", "main");
   git("add", "-A");
-  git("commit", "--quiet", "--no-gpg-sign", "-m", "routes");
+  git("commit", "--quiet", "--no-gpg-sign", "-m", "pages");
   const { validation } = JSON.parse(run("deploy", dir, "--create", "--dry-run")) as { validation: { site: { app: string } } };
-  assert.equal(validation.site.app, "routes/__root.jsx");
+  assert.equal(validation.site.app, "index.jsx");
 }
 
 /** Build where the user's cache can only be read, as in the sandbox of a coding agent: with the tools in it, and without. */

@@ -45,7 +45,8 @@ Work that outlasts a run keeps `await claim.token` and goes on with `board.task(
 | `bindings/board.ts` | Everything that changes the board, and who may. A write and all it brings about (counters, inboxes, tasks it frees) is one transaction. |
 | `flamingo.rules` | Members read the board; an inbox is its owner's alone; nobody writes except through the binding, or reads the tokens that prove who holds a task. |
 | `flamingo.jsonc` | Indexes (messages are read a page at a time, however many there are), and the triggers that send scheduled posts and free abandoned tasks on time. |
-| `pages/` | The page, a React app: no `package.json`, no build to set up. `app.jsx` is its start; `board.jsx` holds the live queries it reads and `env.BOARD`, which it writes through, and gives them to every other file with `useBoard()`. |
+| `pages/` | Activity, inbox, tasks and a page for each channel (`channels.$channel.tsx`), in React: no `package.json`, no build to set up. `__root.tsx` has the sidebar and the open thread around them. |
+| `components/`, `lib/` | What the pages are made of. `board.tsx` holds the live queries they read and `env.BOARD`, which they write through, and gives them to every other file with `useBoard()`. |
 
 ## What differs from the original
 

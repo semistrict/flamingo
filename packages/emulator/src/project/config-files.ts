@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
-import { DEFAULT_APIS_DIR, DEFAULT_BINDINGS_DIR, DEFAULT_RULES_FILENAME, parseJsonc } from "@flamingo/protocol";
+import { DEFAULT_APIS_DIR, DEFAULT_BINDINGS_DIR, DEFAULT_RULES_FILENAME, isBindingFile, parseJsonc } from "@flamingo/protocol";
 import { readManifestObject } from "./manifest.ts";
 
 function safeRelativePosix(root: string, abs: string): string | null {
@@ -113,7 +113,7 @@ function withoutWebhook(text: string, filename: string): { text: string; hadWebh
 async function listBindingFiles(root: string): Promise<string[]> {
   const names = await readdir(resolve(root, DEFAULT_BINDINGS_DIR)).catch(() => []);
   return names
-    .filter((name) => extname(name) === ".ts" && !name.startsWith("."))
+    .filter(isBindingFile)
     .sort()
     .map((name) => `${DEFAULT_BINDINGS_DIR}/${name}`);
 }

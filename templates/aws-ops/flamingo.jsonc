@@ -1,10 +1,7 @@
-// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
 // Its bindings need a deployed site: npx @semistrict/flamingo deploy --create --seed
 {
-  "schemaVersion": 1,
-  "name": "aws-ops",
+  "name": "AWS Ops",
   "description": "An AWS dashboard with no stored keys: service health, Lambda metrics, spend, S3 and EC2.",
-  "rules": "flamingo.rules",
   "indexedFields": [
     { "match": "aws_services/{serviceId}", "fields": ["region", "status"] },
     { "match": "aws_lambdas/{fnId}", "fields": ["region", "runtime"] },
@@ -12,13 +9,6 @@
     { "match": "aws_buckets/{bucketId}", "fields": ["region"] },
     { "match": "aws_instances/{instanceId}", "fields": ["region", "state"] },
   ],
-  "site": {
-    "dir": "pages",
-    "theme": "inherit",
-    "routes": {
-      "/": { "title": "AWS Ops" },
-    },
-  },
   // Keyless AWS OIDC connection: Flamingo exchanges a short-lived workload OIDC JWT via STS
   // and signs AWS API requests with SigV4 — zero static access keys anywhere.
   "apis": {
@@ -34,11 +24,4 @@
       "auth": { "type": "connection", "name": "aws" },
     },
   },
-  "bindings": {
-    "AWS_OPS": {
-      "description": "Keyless AWS Ops controller: inspect OIDC status, summarize cached AWS health & spend, and sync live CloudWatch, Cost Explorer, Lambda, S3, and EC2 snapshots.",
-      "source": "bindings/AWS_OPS.ts",
-    },
-  },
-  "seed": "seed.jsonc",
 }

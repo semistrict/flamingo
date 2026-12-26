@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { findSiteAppEntry, isCompiledSiteFile, normalizeSiteRoute, SITE_PAGE_CONTENT_TYPE, siteContentType, siteRouteAnswers } from "@flamingo/core";
 import { isIgnoredSiteFile, PROJECT_MANIFEST_FILENAMES, type SiteError } from "@flamingo/protocol";
 import type { LocalResolvedSitePage } from "../runtime/load-worker.ts";
@@ -66,13 +66,15 @@ export class LocalSite {
     await this.#buildApp(await readLocalSiteOptions(this.#config.projectDir));
   }
 
-  /** What the pages are made of, to see when it changes. */
+  /** What the pages are made of, to see when it changes. The build says which files beside the site belong to it. */
   async watched(): Promise<WatchedState> {
     const { siteDir, projectDir } = this.#config;
+    // What fails here fails again for whoever opens a page, who is told.
+    await this.build().catch(() => {});
     const directory = this.#directory(await readLocalSiteOptions(projectDir));
     const manifests = projectDir ? PROJECT_MANIFEST_FILENAMES.map((name) => join(projectDir, name)) : [];
-    const [{ files, directories, revision }, ...manifestVersions] = await Promise.all([
-      listSiteFiles(directory),
+    const [{ files, directories, revision, besideRevision }, ...manifestVersions] = await Promise.all([
+      listSiteFiles(directory, this.#app.beside),
       ...manifests.map((path) => stat(path).then(({ mtimeMs, size }) => `${mtimeMs}-${size}`, () => "")),
     ]);
     const around = projectDir ? [resolve(projectDir)] : [];
@@ -81,7 +83,7 @@ export class LocalSite {
     return {
       directories: [...new Set([...around, ...directories])],
       // While there is no file at all, a build is under way and nothing is worth showing.
-      revision: files.size === 0 ? null : [revision, ...manifestVersions].join(" "),
+      revision: files.size === 0 ? null : [revision, besideRevision, ...manifestVersions].join(" "),
     };
   }
 
@@ -94,7 +96,7 @@ export class LocalSite {
   async #buildApp(options: LocalSiteOptions): Promise<LocalApp | null> {
     const { siteDir, onCompile } = this.#config;
     if (options.build || !(await holdsAppEntry(siteDir))) return null;
-    const app = await this.#app.build(this.#directory(options), { dir: this.#projectPath(), spa: options.spa });
+    const app = await this.#app.build(this.#directory(options), { ...this.#place(), spa: options.spa });
     if (!app) return null;
 
     const errors = app.result.ok ? [] : app.result.errors;
@@ -106,10 +108,12 @@ export class LocalSite {
     return app;
   }
 
-  /** The site's directory as errors name it: from the project's, as `site.dir` does. */
-  #projectPath(): string {
+  /** The project's directory, and the site's in it as `site.dir` names it. A site from elsewhere is a project by itself. */
+  #place(): { projectDir: string; dir: string } {
     const { siteDir, projectDir } = this.#config;
-    return projectDir ? relative(resolve(projectDir), siteDir).split(sep).join("/") : basename(siteDir);
+    const dir = projectDir === undefined ? null : relative(resolve(projectDir), siteDir).split(sep).join("/");
+    if (dir === null || dir.startsWith("..")) return { projectDir: siteDir, dir: "" };
+    return { projectDir: resolve(projectDir!), dir };
   }
 
   async #answerFromApp(
@@ -136,12 +140,10 @@ export class LocalSite {
 
   /** The text of each file that errors are about, by the path they have. */
   async #sourcesOf(errors: readonly SiteError[]): Promise<Map<string, string>> {
-    const { siteDir } = this.#config;
-    const dir = this.#projectPath();
+    const { projectDir } = this.#place();
     const sources = new Map<string, string>();
     for (const path of new Set(errors.map((error) => error.path))) {
-      const file = join(siteDir, dir && path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : path);
-      const text = await readFile(file, "utf8").catch(() => null);
+      const text = await readFile(join(projectDir, path), "utf8").catch(() => null);
       if (text !== null) sources.set(path, text);
     }
     return sources;
@@ -175,16 +177,10 @@ export class LocalSite {
 /** Whether the directory has an app's entry. Asked for every request, so it looks only where one can be. */
 function holdsAppEntry(siteDir: string): Promise<boolean> {
   return onceQuiet(async () => {
-    const places = await Promise.all(
-      ["", "routes/"].map(async (parent) => {
-        const directory = join(siteDir, parent);
-        const [names, info] = await Promise.all([readdir(directory).catch(() => []), stat(directory).catch(() => null)]);
-        return { paths: names.map((name) => `${parent}${name}`), changedAt: info?.ctimeMs ?? 0 };
-      }),
-    );
-    const found = findSiteAppEntry(places.flatMap(({ paths }) => paths)) !== null;
+    const [names, info] = await Promise.all([readdir(siteDir).catch(() => []), stat(siteDir).catch(() => null)]);
+    const found = findSiteAppEntry(names) !== null;
     // Without one, it may be on its way back: some editors save a file by replacing it.
-    return { found, changedAt: found ? 0 : Math.max(...places.map(({ changedAt }) => changedAt)) };
+    return { found, changedAt: found ? 0 : (info?.ctimeMs ?? 0) };
   });
 }
 

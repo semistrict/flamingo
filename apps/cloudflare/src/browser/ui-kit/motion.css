@@ -1,0 +1,26 @@
+/*
+ * From one page of a site to another (`flamingo/router`, or a page's own view transition): what stays
+ * where it is stays still, what differs fades over. An element with a `view-transition-name` on both
+ * pages moves from the one place to the other.
+ */
+::view-transition-group(*),
+::view-transition-image-pair(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: 220ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* A page can be used while the last of the old one fades. */
+::view-transition {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-image-pair(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none;
+  }
+}

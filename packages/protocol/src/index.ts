@@ -18,6 +18,7 @@ export * from "./secrets.ts";
 export * from "./aws-hosts.ts";
 export * from "./apis.ts";
 export * from "./provider-catalog.ts";
+export * from "./binding-files.ts";
 export * from "./code.ts";
 export * from "./site.ts";
 export * from "./site-app.ts";

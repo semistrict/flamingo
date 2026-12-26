@@ -4,7 +4,7 @@ import { connect } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { FlamingoError } from "@flamingo/protocol";
 import type { CliIo } from "../cli-command.ts";
-import { lastLines, missingPackagesHint, spawnProjectCommand } from "./command.ts";
+import { lastLines, notInstalledHint, spawnProjectCommand } from "./command.ts";
 
 /** The frontend dev server that `dev.command` started. */
 export interface DevServer {
@@ -61,7 +61,7 @@ export async function startDevServer({ io, projectDir, command, upstream }: DevS
     if (isStopping) return new Promise<never>(() => {});
     throw new FlamingoError("INTERNAL_ERROR", `dev.command '${command}' ended with code ${code ?? "unknown"}.${lastLines(output)}`, {
       details: { command, exitCode: code },
-      hint: missingPackagesHint(projectDir) ?? "Fix what it printed, or start the server yourself and pass its address with --upstream.",
+      hint: notInstalledHint(projectDir, command, code) ?? "Fix what it printed, or start the server yourself and pass its address with --upstream.",
     });
   });
   // Whoever waits for it hears of it; nobody may be waiting yet.

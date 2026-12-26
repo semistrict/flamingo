@@ -1,17 +1,7 @@
-// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
 // Run locally: npx @semistrict/flamingo dev  |  Deploy via Git: npx @semistrict/flamingo deploy --create
 {
-  "schemaVersion": 1,
-  "name": "Workspace calendar",
+  "name": "Workspace Calendar",
   "description": "Your next seven days from Google Calendar.",
-  "rules": "flamingo.rules",
-  "site": {
-    "dir": "pages",
-    "theme": "inherit",
-    "routes": {
-      "/": { "title": "Workspace Calendar" }
-    }
-  },
   "apis": {
     "agenda": {
       "name": "Google Calendar",
@@ -25,5 +15,5 @@
         "tools": ["list_events"]
       }
     }
-  }
+  },
 }

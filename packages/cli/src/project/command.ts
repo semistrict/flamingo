@@ -33,10 +33,14 @@ function withPackagePrograms(projectDir: string, env: Env): Env {
   return { ...env, [name]: env[name] ? `${programs}${delimiter}${env[name]}` : programs };
 }
 
-/** What to do first when a command failed because the project's packages are not there; null when they are. */
-export function missingPackagesHint(projectDir: string): string | null {
+/** What to do first when `command` failed because pnpm or the project's packages are not there; null when they are. */
+export function notInstalledHint(projectDir: string, command: string, exitCode: unknown): string | null {
+  // How a shell says that there is no such program.
+  if (exitCode === 127 && command.startsWith("pnpm ")) {
+    return "pnpm is not installed: run 'npm install -g pnpm', then 'pnpm install'. Or name another package manager in flamingo.jsonc: site.build and dev.command.";
+  }
   const isMissing = existsSync(join(projectDir, "package.json")) && !existsSync(join(projectDir, "node_modules"));
-  return isMissing ? "The project's npm packages are not installed: run 'npm install' first." : null;
+  return isMissing ? "The project's packages are not installed: run 'pnpm install' first (or 'npm install', if the project uses npm)." : null;
 }
 
 /** The last lines a command printed, for its error. */

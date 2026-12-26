@@ -105,6 +105,15 @@ describe("pushing an app", () => {
     expect(isApp(await site.page(""))).toBe(true);
   });
 
+  it("is refused without a build when its pages are in pages/, which nothing has to say", async () => {
+    const site = await openSite("app");
+    const page = "export default () => <p>Tasks</p>;\n";
+    await expect(site.push({ "flamingo.rules": RULES, "pages/index.tsx": page })).rejects.toThrow(REFUSED);
+    // Of a project that has its page at the top, pages/ is something else.
+    await site.push({ "flamingo.rules": RULES, "index.html": "<h1>Plain</h1>", "pages/notes.md": "# Notes" });
+    expect((await site.page(""))[1]).toContain("Plain");
+  });
+
   it("is refused while contents of its build are missing", async () => {
     const site = await openSite("app-half-uploaded");
     await site.push(PLAIN);

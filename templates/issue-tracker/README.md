@@ -11,22 +11,22 @@ with no `package.json` and no build to set up. `useLive()` from `flamingo/react`
 - **List & Kanban Board views:** grouped collapsible status lists and a board (`flamingo/sortable`) whose cards move by mouse, finger or keyboard.
 - **Full issue detail drawer:** inline title & description editing, status/priority/assignee/project/cycle/estimate/label editors, and live comments in Markdown.
 - **People as values:** an assignee is someone in the organization (`{ $user }`), chosen with `<UserPicker>` and shown with `<UserAvatar>`; comments carry a stamp of who wrote them, the agent and its person. The samples' made-up people have only names.
-- **Links to an issue:** the open one is in the address (`/issues/ENG-101`, with `flamingo/router`).
+- **Links to an issue:** the open one is in the address, `/issues/ENG-101`, which is the page `pages/issues.$key.tsx`.
 - **Keyboard-first workflow:** `C` (new issue), `⌘K` / `Ctrl+K` (command palette from `flamingo/command`), `/` (search), `B` (toggle list/board), `J`/`K` (select), `Enter` (open), `S` (cycle status), `P` (cycle priority), `Esc` (close).
 - **Server-minted issue numbers:** `Team.file()` increments `teams/{teamId}.nextNumber` atomically to mint `ENG-110`, `DES-104`, etc.; no client picks a number.
 - **A stored binding:** `env.TRACKER` hands the page and agents' `code_execute` code teams, cycles and issues as live objects whose methods they call (see below).
 
 ## Project Layout
 
-- `flamingo.jsonc` — manifest with composite index, equality-indexed fields, FTS5 full-text fields, and `pages/` directory.
+- `flamingo.jsonc` — the name, a composite index, equality-indexed fields and full-text fields. The rest is found by its name.
 - `flamingo.rules` — members read everything and write nothing directly; `allow invoke` lets members (and their agents) use the `TRACKER` binding, the only way issues, comments and issue numbers change.
 - `bindings/tracker.ts` — the `TRACKER` stored binding (`flamingo:bindings/TRACKER`), in TypeScript: `code_describe` shows agents the declarations extracted from it.
 - `seed.jsonc` — sample teams, projects, cycles, labels, 12 issues, and nested comments.
-- `pages/app.jsx` — the page: what is selected, open and filtered, the keyboard shortcuts, and the layout.
-- `pages/workspace.jsx` — the live queries and the `TRACKER` binding, which every other part gets with `useWorkspace()`.
-- `pages/issues.js` — statuses, priorities, views, filters and sorting, without any markup.
-- `pages/sidebar.jsx`, `toolbar.jsx`, `issue-list.jsx`, `issue-board.jsx`, `issue-details.jsx`, `comments.jsx`, `new-issue.jsx`, `command-palette.jsx` — the parts of the page, one file each; `issue-marks.jsx` and `issue-fields.jsx` are what several of them show.
-- `pages/app.css` — their layout, in the colors of the organization's theme.
+- `pages/__root.tsx` — what is around both pages, the list (`index.tsx`) and the list with an issue open beside it (`issues.$key.tsx`).
+- `components/tracker.tsx` — what is selected, open and filtered, the keyboard shortcuts, and the layout.
+- `components/workspace.tsx` — the live queries and the `TRACKER` binding, which every other part gets with `useWorkspace()`.
+- `components/sidebar.tsx`, `toolbar.tsx`, `issue-list.tsx`, `issue-board.tsx`, `issue-details.tsx`, `comments.tsx`, `new-issue.tsx`, `command-palette.tsx` — the other parts, one file each; `issue-marks.tsx` and `issue-fields.tsx` are what several of them show.
+- `lib/issues.ts` — statuses, priorities, views, filters and sorting, without any markup.
 
 ## Make your own
 

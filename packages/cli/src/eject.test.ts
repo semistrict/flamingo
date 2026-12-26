@@ -4,13 +4,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseJsonc } from "@flamingo/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import cloudflare from "../../../apps/cloudflare/package.json" with { type: "json" };
 import client from "../../client/package.json" with { type: "json" };
 import react from "../../react/package.json" with { type: "json" };
 import cli from "../package.json" with { type: "json" };
 import { runCli } from "./cli.ts";
-import { MDX_VERSIONS, ROUTES_VERSIONS, TOOL_VERSIONS } from "@flamingo/site-build/project";
-import { TYPE_VERSIONS } from "./eject/files.ts";
 
 let project: string;
 
@@ -35,6 +32,13 @@ function commit(files: Record<string, string>): void {
   git("add", "-A");
   git("commit", "-m", "First");
 }
+
+/** What the ejected project installs to build itself. */
+const tools = () => Object.keys((JSON.parse(read("package.json")) as { devDependencies: object }).devDependencies);
+const VITE = ["@vitejs/plugin-react", "oxc-transform-react", "vite"];
+const PAGES = ["@tailwindcss/vite", "@tanstack/router-generator", "@tanstack/router-plugin", "tailwindcss"];
+const MDX = ["@mdx-js/rollup", "remark-frontmatter", "remark-gfm"];
+const TYPES = ["@types/react", "@types/react-dom", "typescript"];
 
 const read = (path: string) => readFileSync(join(project, path), "utf8");
 
@@ -68,7 +72,7 @@ describe("flamingo eject", () => {
       { path: "flamingo.jsonc", change: "edit" },
       { path: ".gitignore", change: "create" },
     ]);
-    expect(result.next[0]).toBe("npm install");
+    expect(result.next[0]).toBe("pnpm install");
 
     expect(git("diff", "--name-only").trim()).toBe("flamingo.jsonc");
     expect(git("ls-files", "--others", "--exclude-standard").trim().split("\n")).toEqual([
@@ -78,15 +82,16 @@ describe("flamingo eject", () => {
     expect(parseJsonc(read("flamingo.jsonc"))).toEqual({
       name: "Tasks & <more>",
       rules: "flamingo.rules",
-      site: { dir: "dist", build: "vite build --logLevel warn" },
-      dev: { command: "vite --port 5173 --strictPort", upstream: "http://localhost:5173" },
+      site: { dir: "dist", build: "pnpm build" },
+      dev: { command: "pnpm dev --port 5173 --strictPort", upstream: "http://localhost:5173" },
     });
     expect(JSON.parse(read("package.json"))).toMatchObject({
+      scripts: { dev: "vite", build: "vite build" },
       dependencies: { flamingo: `npm:@semistrict/flamingo-react@${cli.version}`, react: expect.stringMatching(/^19\.\d+\.\d+$/) },
-      devDependencies: TOOL_VERSIONS,
     });
+    expect(tools()).toEqual(VITE);
     expect(read(".gitignore")).toBe("node_modules/\ndist/\n");
-    expect(read("site/main.jsx")).toContain(`import App from "./app.jsx";`);
+    expect(read("site/main.jsx")).toContain(`import App from "./app";`);
     expect(read("site/index.html")).toContain("<title>Tasks &amp; &lt;more></title>");
     expect(read("site/index.html")).toContain(`href="/__flamingo/ui.css"`);
 
@@ -113,11 +118,11 @@ describe("flamingo eject", () => {
       "web/app/main.css": "",
     });
     expect((await eject()).code).toBe(0);
-    expect(parseJsonc(read("flamingo.jsonc"))).toMatchObject({ site: { dir: "dist-2", build: "vite build --logLevel warn" }, dev: { users: [], command: expect.any(String) } });
+    expect(parseJsonc(read("flamingo.jsonc"))).toMatchObject({ site: { dir: "dist-2", build: "pnpm build" }, dev: { users: [], command: expect.any(String) } });
     expect(read(".gitignore")).toBe("/node_modules\n*.log\ndist-2/\n");
     expect(read("web/app/index.html")).toContain(`src="/main-2.jsx"`);
     expect(read("web/app/main-2.jsx")).toContain("mount(App)");
-    expect(read("vite.config.js")).toContain(`const site = "web/app";\nconst out = "dist-2";`);
+    expect(read("vite.config.js")).toContain(`const site = join(project, "web/app");\nconst out = join(project, "dist-2");`);
   });
 
   it("gives a TypeScript project types from its packages, and keeps its own settings", async () => {
@@ -132,9 +137,11 @@ describe("flamingo eject", () => {
     expect((await eject()).code).toBe(0);
     expect(read("tsconfig.json")).toContain("// for now");
     const tsconfig = parseJsonc<{ compilerOptions: object }>(read("tsconfig.json"));
-    expect(tsconfig).toMatchObject({ compilerOptions: { strict: false, jsx: "react-jsx", types: ["vite/client"] }, include: ["site"] });
+    expect(tsconfig).toMatchObject({ compilerOptions: { strict: false, jsx: "react-jsx", types: ["vite/client", "flamingo/types"] }, exclude: ["node_modules", "dist", "bindings"] });
+    expect(tsconfig).toHaveProperty("compilerOptions.paths", { "@/*": ["./*"] });
     expect(tsconfig).not.toHaveProperty("extends");
-    expect(JSON.parse(read("package.json"))).toMatchObject({ devDependencies: TYPE_VERSIONS });
+    expect(JSON.parse(read("package.json"))).toMatchObject({ scripts: { build: "vite build && tsc --noEmit" } });
+    expect(tools()).toEqual([...TYPES, ...VITE].sort());
     expect(readdirSync(join(project, "site")).sort()).toEqual(["app.tsx", "index.html", "main.tsx"]);
     expect(existsSync(join(project, ".flamingo"))).toBe(false);
   });
@@ -144,16 +151,30 @@ describe("flamingo eject", () => {
     expect((await eject()).code).toBe(0);
     expect(read("site/main.jsx")).toContain("mount(documentPage(App));");
     expect(read("vite.config.js")).toMatch(/plugins: \[\s*documents\(\),[^\]]*react\(\{ compiler: true \}\)/);
-    expect(JSON.parse(read("package.json"))).toMatchObject({ devDependencies: MDX_VERSIONS });
+    expect(tools()).toEqual([...MDX, ...VITE].sort());
   });
 
-  it("has a site of nothing but routes make them itself", async () => {
-    commit({ "flamingo.jsonc": "{}", "site/routes/__root.jsx": "", "site/routes/index.jsx": "" });
+  it("puts what starts a site of pages beside them, in TypeScript and Tailwind", async () => {
+    commit({ "flamingo.jsonc": "{}", "pages/index.tsx": "", "components/words.mdx": "# Hi" });
     expect((await eject()).code).toBe(0);
-    expect(read("site/main.jsx")).toContain('import App from "./app.jsx";');
-    expect(read("site/app.jsx")).toContain('import { routeTree } from "./routeTree.gen";');
-    expect(read("vite.config.js")).toContain('fileRoutes({ site, routeTree: "site/routeTree.gen.ts" })');
-    expect(JSON.parse(read("package.json"))).toMatchObject({ devDependencies: ROUTES_VERSIONS });
+    expect(read("pages/index.html")).toContain('<script type="module">import "@/main.tsx";</script>');
+    expect(read("main.tsx")).toContain('import App from "./app";');
+    expect(read("app.tsx")).toContain('import { routeTree } from "./routeTree.gen";');
+    expect(read("app.tsx")).toContain("router: typeof router;");
+    expect(read("tailwind.css")).toContain('@import "flamingo/tailwind.css";');
+    expect(read("vite.config.js")).toContain('fileRoutes({ pages: site, routeTree: join(project, "routeTree.gen.ts") })');
+    expect(read("vite.config.js")).toContain('alias: { "@": project }');
+    expect(tools()).toEqual([...PAGES, ...MDX, ...TYPES, ...VITE].sort());
+    expect(parseJsonc(read("flamingo.jsonc"))).toMatchObject({ site: { dir: "dist", build: "pnpm build" } });
+    expect(readdirSync(join(project, "pages")).sort()).toEqual(["index.html", "index.tsx"]);
+  });
+
+  it("keeps the stylesheet that a site of pages has", async () => {
+    const own = '@import "flamingo/tailwind.css";\n@theme { --color-brand: hotpink; }\n';
+    commit({ "flamingo.jsonc": "{}", "pages/index.jsx": "", "tailwind.css": own });
+    expect((await eject()).code).toBe(0);
+    expect(read("tailwind.css")).toBe(own);
+    expect(tools()).toEqual([...PAGES, ...VITE].sort());
   });
 
   it.each<[why: string, files: Record<string, string>, message: string, hint: string]>([
@@ -161,9 +182,9 @@ describe("flamingo eject", () => {
     ["it has a build", { "flamingo.jsonc": `{ "site": { "dir": "out", "build": "make" } }` }, "'site.build' in flamingo.jsonc is 'make'", "nothing to eject from"],
     ["it has a package.json", { "package.json": "{}" }, "already has a package.json", "delete it"],
     ["it has a Vite config", { "vite.config.ts": "" }, "already has a vite.config.ts", "Delete it"],
-    ["there is no app", { "site/app.jsx": "", "site/index.html": "<p>" }, "there is no app.jsx, app.tsx, app.mdx or routes/__root.jsx in site/", "plain HTML"],
+    ["there is no app", { "site/app.jsx": "", "site/index.html": "<p>" }, "there is no index.tsx, index.jsx, app.tsx, app.jsx or app.mdx in site/", "plain HTML"],
     ["a page takes the app's place", { "site/index.html": "<p>" }, "has both site/index.html and site/app.jsx", "commit it"],
-    ["the site is the whole project", { "flamingo.jsonc": `{ "site": { "dir": "." } }`, "app.jsx": APP["site/app.jsx"] }, "a directory of its own", "site/"],
+    ["the site is the whole project", { "flamingo.jsonc": `{ "site": { "dir": "." } }`, "app.jsx": APP["site/app.jsx"] }, "a directory of its own", "pages/"],
     ["site.ignore would leave out the build", { "flamingo.jsonc": `{ "site": { "ignore": ["assets"] } }` }, "such as assets/index.js", "more exactly"],
   ])("refuses when %s", async (_why, files, message, hint) => {
     const wanted = Object.entries({ ...APP, ...files }).filter(([path, text]) => text !== "" || path === "vite.config.ts");
@@ -186,10 +207,8 @@ describe("flamingo eject", () => {
     expect(existsSync(join(project, "package.json"))).toBe(false);
   });
 
-  it("writes the versions this Flamingo is made with", () => {
+  it("is released with the packages it writes", () => {
     // `flamingo/react` and the client are released with the CLI, at its version.
     expect([react.version, client.version]).toEqual([cli.version, cli.version]);
-    expect(cloudflare.devDependencies).toMatchObject(TOOL_VERSIONS);
-    expect(react.devDependencies).toMatchObject(TYPE_VERSIONS);
   });
 });

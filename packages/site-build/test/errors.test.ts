@@ -36,9 +36,14 @@ describe("what is wrong with a site", () => {
     ["an icon by another name", 'import Trash from "flamingo/icons/Trash2";', {}, "cannot import", "flamingo/icons/trash-2"],
     ["a file that is not there", 'import "./gone.jsx";', {}, "There is no file 'site/gone.jsx'", "add the file"],
     ["a file in other letters", 'import "./Row.jsx";', { "row.jsx": "export {}" }, "There is no file 'site/Row.jsx'", "'./row.jsx'"],
-    ["a file outside the site", 'import "../secret.js";', {}, "is outside site/", "Move the file"],
+    ["a file beside the site in other letters", 'import "@/lib/Name.js";', { "@/lib/name.js": "export {}" }, "There is no file 'lib/Name.js'", "'@/lib/name.js'"],
+    ["a file outside the project", 'import "../../secret.js";', {}, "is outside the project", "Move the file"],
+    ["the project's settings", 'import "@/flamingo.jsonc?raw";', { "@/flamingo.jsonc": "{}" }, "for the project alone", "a file of its own"],
+    ["a binding from the root", 'import { Tasks } from "@/bindings/tasks.ts";', { "@/bindings/tasks.ts": "export {}" }, "is a binding", "useEnv()"],
+    ["a file from the root as others write it", 'import "~/lib/name.js";', {}, "cannot import '~/lib/name.js'", "'@/'"],
     ["a binding", 'import { Tasks } from "../bindings/tasks.ts";', {}, "is a binding", "useEnv()"],
     ["a file by its address", 'import "/row.jsx";', { "row.jsx": "export {}" }, "cannot import '/row.jsx'", "'./row.jsx'"],
+    ["one beside the site by its address", 'import "/lib/name.js";', { "@/lib/name.js": "export {}" }, "cannot import '/lib/name.js'", "'@/lib/name.js'"],
     ["Flamingo's client", 'import "/__flamingo/client.js";', {}, "cannot import", "useSite()"],
     ["plain Markdown", 'import "./notes.md";', { "notes.md": "# Notes" }, "plain Markdown", "notes.mdx"],
     ["a file of another kind", 'import "./table.csv";', { "table.csv": "a,b" }, "not a kind of file", "'./table.csv?raw'"],
@@ -59,17 +64,23 @@ describe("what is wrong with a site", () => {
     expect(await errorsOf({ "app.jsx": APP }, { spa: false })).toEqual([expect.objectContaining({ path: "flamingo.jsonc" })]);
   });
 
-  it("is a file in routes/ that makes no route, and two that make the same", async () => {
+  it("is pages at the top of the project, where other files are too", async () => {
+    expect(await errorsOf({ "index.jsx": APP }, { dir: "" })).toEqual([
+      { path: "index.jsx", message: expect.stringContaining("makes each file beside it a page"), hint: expect.stringContaining("Move the pages to pages/") },
+    ]);
+  });
+
+  it("is a file among the pages that makes none, and two that make the same", async () => {
     const root = 'import { createRootRoute } from "flamingo/router";\nexport const Route = createRootRoute();';
     const route = 'import { createFileRoute } from "flamingo/router";\nexport const Route = createFileRoute("/a/b")({ component: () => null });';
-    expect(await errorsOf({ "routes/__root.jsx": root, "routes/a.jsx": APP, "routes/-parts/row.jsx": APP })).toEqual([
-      { path: "site/routes/a.jsx", message: expect.stringContaining("'Route'"), hint: expect.stringContaining("createFileRoute") },
+    const errors = (files: Record<string, string>) => errorsOf({ "__root.jsx": root, ...files }, { dir: "pages" });
+    expect(await errors({ "a.jsx": APP, "-parts/row.jsx": APP, "a.css": "" })).toEqual([
+      { path: "pages/a.jsx", message: expect.stringContaining("'Route'"), hint: expect.stringContaining("components/") },
     ]);
-    expect(await errorsOf({ "routes/__root.jsx": root, "routes/a.b.jsx": route, "routes/a/b.jsx": route })).toEqual([
-      expect.objectContaining({ path: "site/routes/a.b.jsx", message: "This file and site/routes/a/b.jsx are the same route." }),
+    expect(await errors({ "a.b.jsx": route, "a/b.jsx": route })).toEqual([
+      expect.objectContaining({ path: "pages/a.b.jsx", message: "This file and pages/a/b.jsx are the same route." }),
     ]);
-    expect(await errorsOf({ "routes/__root.jsx": root, "routes/a.jsx": "export const Route = (" })).toEqual([
-      expect.objectContaining({ path: "site/routes/a.jsx", line: 1 }),
-    ]);
+    expect(await errors({ "a.jsx": "export const Route = (" })).toEqual([expect.objectContaining({ path: "pages/a.jsx", line: 1 })]);
+    expect((await errors({ "app.jsx": APP })).map(({ message }) => message)).toEqual([expect.stringContaining("both pages/__root.jsx and pages/app.jsx")]);
   });
 });

@@ -27,5 +27,11 @@ export const ICON_TYPES = { name: "flamingo-icon", source: "src/icons/icon.ts" }
 /** `flamingo/vite`, for the builds of ejected apps: only the npm package has it, since pages cannot import it. */
 export const VITE_PLUGIN = { name: "flamingo-vite", source: "src/vite/index.ts" } as const;
 
+/** `flamingo/tailwind.css`, for the same. */
+export const TAILWIND = "tailwind.css";
+
+/** `flamingo/types`: what is declared without an import, such as `BindingEnv`. */
+export const AMBIENT_TYPES = "flamingo-types.d.ts";
+
 /** `flamingo/charts` as the name of its files: `flamingo-charts`. */
 export const entryName = (specifier: string) => specifier.replace(/^@/, "").replaceAll("/", "-");

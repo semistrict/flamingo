@@ -31,7 +31,7 @@ export interface SiteAppPackages {
 
 /** Something that keeps a site from being built. */
 export interface SiteError {
-  /** The file at fault, from the project's root (`site/app.jsx`). */
+  /** The file at fault, from the project's root (`pages/index.tsx`). */
   path: string;
   /** Where in the file, from 1. A column counts characters. Absent when the whole file is at fault. */
   line?: number;
@@ -42,7 +42,7 @@ export interface SiteError {
   hint?: string;
 }
 
-/** `error` on one line: `site/app.jsx:2:23: message hint`. */
+/** `error` on one line: `pages/index.tsx:2:23: message hint`. */
 export function formatSiteError({ path, line, column, message, hint }: SiteError): string {
   const place = line === undefined ? path : `${path}:${line}:${column ?? 1}`;
   return `${place}: ${message}${hint ? ` ${hint}` : ""}`;

@@ -1,5 +1,0 @@
-.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
-.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 16px; }
-
-/* A share of the whole, as a bar. */
-.share { display: inline-block; width: 96px; height: 6px; margin-right: 8px; border-radius: 999px; vertical-align: middle; background: linear-gradient(var(--primary) 0 0) 0 / var(--share) 100% no-repeat var(--muted); }

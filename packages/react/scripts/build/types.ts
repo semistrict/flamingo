@@ -1,10 +1,12 @@
-import { resolve } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { bundleTypes } from "@flamingo/declarations";
-import { entryName, ICON_TYPES, KIT_ENTRIES, VITE_PLUGIN } from "./entries.ts";
+import { ENV_TYPES } from "@flamingo/protocol";
+import { AMBIENT_TYPES, entryName, ICON_TYPES, KIT_ENTRIES, VITE_PLUGIN } from "./entries.ts";
 
 /** The types of each of the kit's packages as one file, `<outdir>/flamingo-react.d.ts`, that needs no other package's than React's. */
-export function buildTypes(outdir: string): Promise<void> {
-  return bundleTypes(
+export async function buildTypes(outdir: string): Promise<void> {
+  await bundleTypes(
     {
       packageDir: resolve(import.meta.dirname, "../.."),
       entries: [...Object.entries(KIT_ENTRIES).map(([specifier, source]) => ({ name: entryName(specifier), source })), ICON_TYPES, VITE_PLUGIN],
@@ -15,4 +17,6 @@ export function buildTypes(outdir: string): Promise<void> {
     },
     outdir,
   );
+  const packageDir = resolve(import.meta.dirname, "../..");
+  writeFileSync(join(outdir, AMBIENT_TYPES), `${readFileSync(join(packageDir, "src/ambient.d.ts"), "utf8")}\n${ENV_TYPES}\n`);
 }

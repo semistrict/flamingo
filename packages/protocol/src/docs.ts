@@ -93,10 +93,10 @@ export const DOCS = [
   },
   {
     slug: "react",
-    title: "Sites in React (app.jsx)",
+    title: "Sites in React",
     section: "Core Building Blocks",
     description:
-      "Write a page as site/app.jsx with no package.json and no build to set up: hooks for live data and components in your organization's theme from flamingo/react, routes from the files in site/routes/, and flamingo eject for npm packages.",
+      "Write each page as a file in pages/, in TypeScript, with no package.json and no build to set up: hooks for live data and components in your organization's theme from flamingo/react, Tailwind, and flamingo eject for npm packages.",
   },
   {
     slug: "page-apis",

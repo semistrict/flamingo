@@ -9,7 +9,7 @@ A concise guide to the monorepo layout and recently decomposed modules so new hu
 | `packages/protocol` | Zero-runtime-dependency wire schemas, query AST, error envelopes, limits, provider catalog, and RPC types | `src/types.ts`, `src/errors.ts`, `src/provider-catalog.ts`, `src/apis.ts`, `src/site.ts`, `src/rpc.ts`, `src/docs.ts` |
 | `packages/core` | Runtime-agnostic engine: Security Rules parser/evaluator/audit, query matcher, index planner, HTML linter, CSV/tar, pure Web Crypto AWS SigV4/STS signer, and `CodeRuntime` seam | `src/rules/`, `src/query.ts`, `src/indexing.ts`, `src/html-lint.ts`, `src/aws-sigv4.ts`, `src/code/runner.ts` |
 | `packages/code-compiler` | Rust/WASM oxc TypeScript stripper & `isolatedDeclarations` extractor running in its own isolate (rebuilt by `build.ts` / Vite plugin) | `src/`, `build.ts`, `vite` plugin |
-| `packages/site-build` | Builds sites written in React with Vite, on the client: the project that `flamingo eject` writes, kept out of sight | `src/site.ts`, `src/project.ts`, `src/build.ts`, `src/tools.ts` |
+| `packages/site-build` | Builds sites written in React with Vite, on the client: the project that `flamingo eject` writes, kept out of sight | `src/site.ts`, `src/project/`, `src/build.ts`, `src/tools.ts` |
 | `packages/commands` | Single source of truth for every Flamingo command (name, Zod schema, scopes, annotations, handler) | `src/catalog/` |
 | `packages/mcp` | `/mcp` Streamable HTTP MCP server registering scope-permitted commands with progressive disclosure | `src/` |
 | `packages/client` | Zero-dependency universal TypeScript SDK (`FlamingoClient`, `live()`, `liveTree()`, Cap'n Web RPC) | `src/` |
@@ -109,7 +109,7 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
   - `project/templates.ts`: what `init --template` starts from: `packages/cli/starters/*` and each `templates/*` with a `flamingo.jsonc`, shipped in the npm package
   - `project/local-emulator.ts`: the project served locally, for `dev` and `dev preview`; `project/dev-server.ts` runs its `dev.command`
   - `project/edit-jsonc.ts`: changes to `flamingo.jsonc` that keep its comments
-- **`eject/`:** What `eject` checks (`checks.ts`), decides (`plan.ts`) and writes (`files.ts`, `tsconfig.ts`); the project itself is defined in `packages/site-build/src/project.ts`
+- **`eject/`:** What `eject` checks (`checks.ts`), and decides (`plan.ts`); the project that it writes is defined in `packages/site-build/src/project/`
 - **`commands/server-commands.ts` & `commands/discovery.ts`:** Auto-generates CLI subcommands from `FLAMINGO_COMMANDS` and live `/v1/commands` discovery schemas.
 - **`auth/`:** Serialized credential storage (`credential-store.ts`), token refresh (`credentials.ts`), OAuth 2.1 + temporary workspace login (`login.ts`, `oauth-provider.ts`), device login (`device-login.ts`).
 - **`commands/workflows/`:** Rich local & composite CLI workflows that extend or override raw server tools:

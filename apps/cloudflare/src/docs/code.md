@@ -57,7 +57,7 @@ await env.DB.query({ collection: "notes" });         // the viewer's database: S
 
 ## Stored Bindings (Deployed via Git)
 
-A stored binding is a TypeScript module in your site's Git repository (`bindings/*.ts`) declared under `"bindings"` in `flamingo.jsonc`, whose default export is a class. Site owners commit and push them (`npx @semistrict/flamingo deploy` or `git push`); each module must compile, load, and export a class with at least one method, or the Git push is rejected before activation.
+A stored binding is a TypeScript module in your site's Git repository (`bindings/*.ts`) whose default export is a class. Its name comes from the file (`bindings/guest-list.ts` is `env.GUEST_LIST`) and its description from the comment on the class: nothing has to be declared. Site owners commit and push them (`npx @semistrict/flamingo deploy` or `git push`); each module must compile, load, and export a class with at least one method, or the Git push is rejected before activation.
 
 ```ts
 // bindings/tasks.ts
@@ -103,13 +103,10 @@ export default class Tasks {
 }
 ```
 
-Declare each binding in `flamingo.jsonc`:
+What calls a binding without a page or an agent is declared in `flamingo.jsonc`:
 
 ```jsonc
 {
-  "bindings": {
-    "TASKS": { "description": "Tasks, as objects.", "source": "bindings/tasks.ts" },
-  },
   // Optional declarative cron schedules for binding methods (reconciled atomically on Git push)
   "schedules": [
     { "name": "close-overdue", "bindingName": "TASKS", "method": "sweep", "schedule": "0 3 * * *" },
@@ -132,7 +129,7 @@ Code reaches the class's methods, except those starting with `_`; of the objects
 | `this.env.CALLER` | Who the run is for, as above. |
 | `this.env.<NAME>` | Every other stored binding (`allow invoke` applies to callers, not to bindings). |
 
-Plain `fetch(url, init)` in a binding reaches the [outside APIs](page-apis.md) declared in `apis/*.jsonc`, with Flamingo adding the credential; anything else fails. Pass `{ headers: { "X-Flamingo-Api": "<apiId>" } }` to target a specific API explicitly (see the `cloudflare-ops` template's `bindings/CLOUDFLARE.ts` and `templates/aws-ops/bindings/AWS_OPS.ts`).
+Plain `fetch(url, init)` in a binding reaches the [outside APIs](page-apis.md) declared in `apis/*.jsonc`, with Flamingo adding the credential; anything else fails. Pass `{ headers: { "X-Flamingo-Api": "<apiId>" } }` to target a specific API explicitly (see the `cloudflare-ops` template's `bindings/cloudflare.ts` and `templates/aws-ops/bindings/aws-ops.ts`).
 
 | Field | Description |
 | :--- | :--- |

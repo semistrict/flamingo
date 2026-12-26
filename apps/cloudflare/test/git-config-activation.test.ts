@@ -118,6 +118,22 @@ describe("Wave 3B — Git-Only Config Activation (Rules, Indexes, APIs, Bindings
     expect(mainAfterBadBindings).toBe(initialPush.commitOid);
   });
 
+  it("takes each module in bindings/ for a binding that flamingo.jsonc need not name", async () => {
+    const { dbStub, ownerAuth } = await setupDatabase("by-convention");
+    await deployTestConfigDo(dbStub, ownerAuth, {
+      rules: "",
+      files: {
+        "bindings/guest-greeter.ts": `// Not what it is for.\nconst HI = "hi ";\n\n/**\n * Greets guests\n * by name.\n *\n * And more.\n */\n${VALID_GREETER}`,
+        "bindings/plain.ts": VALID_GREETER,
+        "bindings/plain.test.ts": "not a binding",
+      },
+    });
+    expect((await dbStub.listBindings(ownerAuth)).map(({ name, definition }) => [name, definition.description])).toEqual([
+      ["GUEST_GREETER", "Greets guests by name."],
+      ["PLAIN", "Stored binding PLAIN"],
+    ]);
+  });
+
   it("activates valid flamingo.rules + index specs, bumps accessResyncSeq, and rebuilds indexes", async () => {
     const { dbStub, ownerAuth } = await setupDatabase("activate-indexes");
 

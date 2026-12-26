@@ -13,7 +13,7 @@ stored binding is the only way to it, for the page and for agents alike.
 - **The page uses it as objects:** its components take `POLLS` from `useEnv()` and call
   `POLLS.open(question, choices, closesAt)`, `POLLS.poll(id).vote(choice)` and `POLLS.poll(id).close()`.
   Calls on a result it has not awaited are pipelined, so `poll(id).vote(choice)` is one round trip.
-- **Pushed, never polled:** `useWatch()` in `pages/app.jsx` hands `POLLS.watch(…)` a function, and
+- **Pushed, never polled:** `useWatch()` in `lib/polls.ts` hands `POLLS.watch(…)` a function, and
   POLLS calls it with the viewer's poll list now and after every change, whoever makes it (another
   member's vote in their page, an agent's in `code_execute`, a poll opened or closed). The binding
   follows `polls` and the viewer's ballots with `this.env.DB.watch`, a live query that Security
@@ -24,14 +24,13 @@ stored binding is the only way to it, for the page and for agents alike.
 
 ## Files
 
-- `flamingo.jsonc`: the project manifest (pages, the `POLLS` binding, an index on ballots'
-  `voter` and `poll`, the seed).
+- `flamingo.jsonc`: the project's name, and an index on ballots' `voter` and `poll`. Pages, binding, rules and seed are found by their names.
 - `flamingo.rules`: polls and ballots shut; pages readable by members; `allow invoke` on `POLLS`
   for members.
 - `bindings/polls.ts`: the `POLLS` binding, in TypeScript. `code_describe` shows agents the
   declarations extracted from it.
-- `pages/app.jsx`: the page, in React, with no build to set up. It
-  follows the polls, `poll.jsx` shows one, and `new-poll.jsx` opens one.
+- `pages/index.tsx`: every poll, at `/`. `pages/polls.$id.tsx`: one poll, at an address such as `/polls/offsite` to send to whoever should vote.
+- `components/`: `poll.tsx` shows a poll on both pages, and `new-poll.tsx` opens one.
 - `seed.jsonc`: two polls with no votes yet. The seed is written by whoever deploys (an owner, whom rules never stop), so it can fill the locked collections.
 
 ## Run it

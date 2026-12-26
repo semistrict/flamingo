@@ -1,6 +1,6 @@
 /**
- * Paths within a site (`parts/row.jsx`), and as people know them: from the project's root, the
- * site's directory first (`site/parts/row.jsx`).
+ * Paths within a site (`tasks.jsx`), and as people know them: from the project's root, the site's
+ * directory first (`pages/tasks.jsx`).
  */
 
 /** `site.dir` without `./` and slashes around it; empty when the site is the project's root. */
@@ -29,13 +29,25 @@ export function directoryOf(path: string): string {
   return path.slice(0, Math.max(path.lastIndexOf("/"), 0));
 }
 
-/** How the file at `importer` imports the file at `target`. */
-export function relativeSpecifier(importer: string, target: string): string {
-  const from = importer.split("/").slice(0, -1);
-  const to = target.split("/");
-  let shared = 0;
-  while (shared < from.length && shared < to.length - 1 && from[shared] === to[shared]) shared++;
-  return `${"../".repeat(from.length - shared) || "./"}${to.slice(shared).join("/")}`;
+/** What an import from the project's root starts with, wherever it is written. */
+const FROM_ROOT = "@/";
+
+/** Whether an import names a file of the project: by its path from the importing file, or from the root. */
+export function isImportOfProject(specifier: string): boolean {
+  return specifier.startsWith(FROM_ROOT) || /^\.\.?(?:\/|$)/.test(specifier);
+}
+
+/** Where such an import in the file at `importer` leads, as it is written; null when that is outside the project. */
+export function targetOf(specifier: string, importer: string): string | null {
+  const [path] = specifier.split("?") as [string];
+  return path.startsWith(FROM_ROOT) ? joinPath("", path.slice(FROM_ROOT.length)) : joinPath(directoryOf(importer), path);
+}
+
+/** How the file at `importer` is to import the file at `target`: by its name from beside or above it, or else from the root. */
+export function specifierOf(target: string, importer: string): string {
+  const here = directoryOf(importer);
+  if (here === "") return `./${target}`;
+  return target.startsWith(`${here}/`) ? `./${target.slice(here.length + 1)}` : FROM_ROOT + target;
 }
 
 /** `path` without its extension. */

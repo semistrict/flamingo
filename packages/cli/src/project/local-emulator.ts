@@ -8,7 +8,7 @@ import {
   type ProjectSeedDocument,
   type SiteProjectManifest,
 } from "@flamingo/protocol";
-import { listSiteErrors } from "@flamingo/site-build";
+import { listSiteErrors, siteDirOf } from "@flamingo/site-build";
 import type { CliIo } from "../cli-command.ts";
 import { readProjectManifestOnly, runProjectSiteBuild } from "./build.ts";
 import { startDevServer } from "./dev-server.ts";
@@ -109,7 +109,7 @@ async function startEmulatorOf(options: ProjectEmulatorOptions): Promise<Pick<Pr
   const upstream = options.upstream ?? manifest?.dev?.upstream;
   if (options.build && !upstream) await buildProjectSite(io, projectDir, manifest);
 
-  const candidate = options.siteDir ?? resolve(projectDir, manifest?.site?.dir ?? "site");
+  const candidate = options.siteDir ?? resolve(projectDir, await siteDirOf(projectDir, manifest?.site));
   const siteDir = !upstream && (await isDir(candidate)) ? candidate : undefined;
 
   const emulator: EmulatorHandle = await startEmulator({

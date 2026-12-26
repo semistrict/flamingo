@@ -23,7 +23,7 @@ async function pollsSite() {
     indexes: manifest.indexes ?? [],
     indexedFields: manifest.indexedFields ?? [],
     bindings: {
-      POLLS: { description: manifest.bindings!.POLLS!.description, source: POLLS_SOURCE },
+      POLLS: { source: POLLS_SOURCE },
     },
   });
   const operations: BatchOperation[] = parseSeedFile(SEED, "seed.jsonc").map((record) => ({ op: "create", ...record }));

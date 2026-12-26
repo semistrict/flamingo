@@ -54,6 +54,10 @@
   padding-left: 1.6em;
 }
 
+.fl-prose ul { list-style-type: disc; }
+.fl-prose :is(ul, ol) ul { list-style-type: circle; }
+.fl-prose ol { list-style-type: decimal; }
+
 .fl-prose li + li,
 .fl-prose li > :is(ul, ol) {
   margin-top: 0.25em;

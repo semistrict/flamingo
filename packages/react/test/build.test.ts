@@ -132,7 +132,7 @@ describe("the types", () => {
   it("add nothing to packages that editors do not have", () => {
     for (const file of readdirSync(new URL("types/", DIST)).filter((file) => file.endsWith(".d.ts"))) {
       const added = [...read(`types/${file}`).matchAll(/^declare module ["']([^"']+)/gm)].map((match) => match[1]);
-      expect(added.filter((name) => !/^react($|\/)/.test(name!)), file).toEqual([]);
+      expect(added.filter((name) => !/^react($|\/)/.test(name!)), file).toEqual(file === "flamingo-types.d.ts" ? ["*.mdx", "*.glb", "cloudflare:workers"] : []);
     }
   });
 
@@ -150,16 +150,17 @@ describe("the types", () => {
 });
 
 describe("the npm package", () => {
-  const pkg = JSON.parse(read("package.json", PACKAGE)) as { exports: Record<string, Record<string, string>>; dependencies?: object; peerDependencies: Record<string, string>; private?: boolean };
+  const pkg = JSON.parse(read("package.json", PACKAGE)) as { exports: Record<string, Record<string, string>>; dependencies?: object; peerDependencies: Record<string, string>; peerDependenciesMeta: Record<string, { optional: boolean }>; private?: boolean };
 
   it("needs React from the app, and nothing else", () => {
     expect(pkg.dependencies).toBeUndefined();
-    expect(Object.keys(pkg.peerDependencies)).toEqual(["react", "react-dom"]);
+    // What the build of a site of pages loads is for those who have one.
+    expect(Object.keys(pkg.peerDependencies).filter((name) => !pkg.peerDependenciesMeta[name]?.optional)).toEqual(["react", "react-dom"]);
     expect(pkg.private).toBeUndefined();
   });
 
   it("has every file it leads to", () => {
-    expect(Object.keys(pkg.exports).sort()).toEqual(["./3d", "./calendar", "./charts", "./combobox", "./command", "./csv", "./editor", "./icons/*", "./mdx", "./package.json", "./react", "./router", "./sortable", "./table", "./vite"]);
+    expect(Object.keys(pkg.exports).sort()).toEqual(["./3d", "./calendar", "./charts", "./combobox", "./command", "./csv", "./editor", "./icons/*", "./mdx", "./package.json", "./react", "./router", "./sortable", "./table", "./tailwind.css", "./types", "./vite"]);
     const visited = new Set<string>();
     const visit = (file: string) => {
       if (visited.has(file)) return;

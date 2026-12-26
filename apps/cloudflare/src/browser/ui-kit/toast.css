@@ -1,3 +1,4 @@
+/* Where versions of `flamingo/react` up to 0.11 show them, in apps with a build of their own. */
 .fl-toast-viewport {
   position: fixed;
   right: 16px;
@@ -20,7 +21,7 @@
   opacity: 0;
 }
 
-.fl-toast[data-limited] {
+.fl-toast-viewport .fl-toast[data-limited] {
   display: none;
 }
 
@@ -149,4 +150,101 @@
   to {
     transform: rotate(1turn);
   }
+}
+
+/*
+ * Where `flamingo/react` shows them: the newest in front, with the edges of the two before it above, and
+ * all of them below each other under the pointer or with the focus. Base UI measures them.
+ */
+.fl-toaster {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 1100;
+  width: min(380px, calc(100vw - 32px));
+  outline: none;
+}
+
+.fl-toaster .fl-toast {
+  --fl-toast-gap: 10px;
+  --fl-toast-scale: calc(1 - 0.05 * var(--toast-index));
+  --fl-toast-shown-height: var(--toast-frontmost-height, var(--toast-height));
+  --fl-toast-swiped: translate(var(--toast-swipe-movement-x, 0), var(--toast-swipe-movement-y, 0));
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: calc(100 - var(--toast-index));
+  display: block;
+  height: var(--fl-toast-shown-height);
+  padding: 0;
+  transform-origin: bottom center;
+  transform: var(--fl-toast-swiped) translateY(calc(-1 * var(--fl-toast-gap) * var(--toast-index) - (1 - var(--fl-toast-scale)) * var(--fl-toast-shown-height))) scale(var(--fl-toast-scale));
+  transition:
+    transform 400ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 300ms ease,
+    height 200ms ease;
+  animation: none;
+  user-select: none;
+  /* Several lie on each other. */
+  box-shadow: 0 6px 20px color-mix(in oklab, black 14%, transparent), 0 1px 3px color-mix(in oklab, black 12%, transparent);
+}
+
+.fl-toaster .fl-toast[data-expanded] {
+  height: var(--toast-height);
+  transform: var(--fl-toast-swiped) translateY(calc(-1 * var(--toast-offset-y) - var(--fl-toast-gap) * var(--toast-index)));
+}
+
+/* The pointer stays among them on its way from one to the next. */
+.fl-toaster .fl-toast::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: calc(var(--fl-toast-gap) + 2px);
+}
+
+.fl-toaster .fl-toast[data-swiping] {
+  transition: none;
+}
+
+.fl-toaster .fl-toast[data-starting-style] {
+  opacity: 0;
+  transform: translateY(110%);
+}
+
+.fl-toaster .fl-toast[data-ending-style] {
+  opacity: 0;
+}
+
+.fl-toaster .fl-toast[data-ending-style]:not([data-swipe-direction]) {
+  transform: translateY(60%) scale(0.96);
+}
+
+.fl-toaster .fl-toast[data-ending-style][data-swipe-direction="right"] {
+  transform: translateX(calc(100% + 32px));
+}
+
+.fl-toaster .fl-toast[data-ending-style][data-swipe-direction="down"] {
+  transform: translateY(calc(100% + 32px));
+}
+
+.fl-toaster .fl-toast[data-limited] {
+  display: block;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fl-toast-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  transition: opacity 200ms ease;
+}
+
+.fl-toast-row[data-behind]:not([data-expanded]) {
+  opacity: 0;
+}
+
+.fl-toast-row > .fl-btn {
+  align-self: center;
 }

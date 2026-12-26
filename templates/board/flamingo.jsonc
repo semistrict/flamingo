@@ -1,10 +1,7 @@
-// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
 // Its bindings need a deployed site: npx @semistrict/flamingo deploy --create --seed
 {
-  "schemaVersion": 1,
-  "name": "board",
+  "name": "Board",
   "description": "A message board for people and agents: threads, labels, tasks to claim, inboxes and scheduled posts.",
-  "rules": "flamingo.rules",
   // Messages in order, however many there are: a query reads only the page it returns.
   "indexes": [
     { "name": "latest", "collection": "messages", "fields": [{ "field": "sort" }] },
@@ -20,25 +17,10 @@
     { "match": "schedules/{schedule}", "fields": ["state", "uid"] },
     { "match": "schemas/{schema}", "fields": ["name"] },
   ],
-  "site": {
-    "dir": "pages",
-    "theme": "inherit",
-    "routes": {
-      "/": { "title": "Board" },
-    },
-  },
-  // Stored bindings: env.BOARD, for the page (db.env()) and for agents (code_execute).
-  "bindings": {
-    "BOARD": {
-      "description": "The team's message board as objects: post and reply in channels, react, label, wait for messages, claim and finish tasks, read your inbox, schedule posts. Start with env.BOARD.me(), or .as(\"reviewer\") for a profile of yours.",
-      "source": "bindings/board.ts",
-    },
-  },
   // Calls to the binding at the time a document names: a post's when it is due, a task's when its
   // holder stopped renewing it.
   "triggers": [
     { "name": "scheduled-posts", "match": "schedules/{schedule}", "at": "nextAt", "bindingName": "BOARD", "method": "onPostDue" },
     { "name": "lapsed-leases", "match": "tasks/{task}", "at": "leaseUntil", "bindingName": "BOARD", "method": "onLeaseOver" },
   ],
-  "seed": "seed.jsonc",
 }

@@ -80,7 +80,7 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
 ## Site Builds
 
 Git holds a site's source and configuration.
-What a site serves is either the files on its `main` branch (without one, the branch `HEAD` names) or a **build**: a stored set of files, made on somebody's machine from an [`app.jsx`](#sites-written-in-react) or by `site.build`. The server builds nothing.
+What a site serves is either the files on its `main` branch (without one, the branch `HEAD` names) or a **build**: a stored set of files, made on somebody's machine from [pages in React](#sites-written-in-react) or by `site.build`. The server builds nothing.
 How builds look to users is in [hosted-sites.md](../apps/cloudflare/src/docs/hosted-sites.md#builds); the wire contract and its limits are in `packages/protocol/src/site-builds.ts`.
 
 **What is live.** The deploy record (`dos/site-deploys.ts`, rows of `_git_meta`) says what is live: a build, or a branch's files. It is the only place that does.
@@ -128,18 +128,21 @@ Nothing outside that module may use the ref.
 
 ## Sites Written in React
 
-A site with an `app.jsx`, an `app.tsx` or a `routes/__root` in `site.dir` is an app: React, with no `package.json` and no build of its own.
+A site is an app, React with no `package.json` and no build of its own, when its directory has an `index.tsx` (or `index.jsx`, or a `__root`): each file there is then a page. Or it has the whole app in one file, `app.jsx`, `app.tsx` or `app.mdx`. `findSiteAppEntry()` in `packages/core/src/site-app/entry.ts` decides, for the Worker as for the CLI.
+
+**Convention over configuration.** The site's directory is `site/`, or else `pages/` if an app is in it (`defaultSiteDir()`); each module in `bindings/` is a binding (`packages/protocol/src/binding-files.ts`); `flamingo.rules`, `apis/` and `seed.jsonc` have their names. `flamingo.jsonc` is for what files cannot say. `eject` is where the configuration of the build becomes visible.
+
 What authors see is in [react.md](../apps/cloudflare/src/docs/react.md).
 
-**A build is an eject that nobody sees.** `packages/site-build/` has the one definition of the project that builds a site: its Vite configuration, its plugins and their versions (`src/project.ts`).
-`flamingo eject` writes that project out; every other build makes it in a directory of its own, runs Vite's production build there and takes the directory away again. So ejecting changes who owns the build and not what it makes.
-Vite, its plugins and React's compiler are not dependencies of the CLI, which most commands need none of: `src/tools.ts` installs them from a lock file the first time a site is built, once for each version of the CLI, into `~/.cache/flamingo/build-tools/` (or `FLAMINGO_BUILD_TOOLS_DIR`). Coding agents run in sandboxes that may write only to their project and the temp directory: builds only read the tools, and if they cannot be installed in the cache, a directory of the user's own in the temp directory takes its place.
+**A build is an eject that nobody sees.** `packages/site-build/` has the one definition of the project that builds a site: its Vite configuration, its plugins and their versions, its `tsconfig.json`, and Tailwind's stylesheet (`src/project/`).
+`flamingo eject` writes that project out; every other build makes it in a directory of its own, runs Vite's production build and TypeScript there, as the `pnpm build` of an ejected project does, and takes the directory away again. So ejecting changes who owns the build and not what it makes.
+Vite, its plugins, TypeScript, Tailwind and React's compiler are not dependencies of the CLI, which most commands need none of: `src/tools.ts` installs them from a lock file the first time a site is built, once for each version of the CLI, into `~/.cache/flamingo/build-tools/` (or `FLAMINGO_BUILD_TOOLS_DIR`). Coding agents run in sandboxes that may write only to their project and the temp directory: builds only read the tools, and if they cannot be installed in the cache, a directory of the user's own in the temp directory takes its place.
 
 **Who builds.** Always the client, never the Worker:
 
 - `flamingo deploy`: the project's directory, which may hold nothing uncommitted without `--allow-dirty`.
 - The `pre-push` hook: the commit that is pushed, from a checkout of it, whatever the directory holds by then.
-- `flamingo dev`, when a page is asked for after a file changed (`packages/emulator/src/site/`).
+- `flamingo dev`, when a page is asked for after a file changed (`packages/emulator/src/site/`). It alone does not check types, so that a page shows at once.
 - Flamingo's own build, for the [templates](#templates-in-every-organization), whose builds the Worker carries along with their sources.
 
 If an app cannot be built, every error is listed with its file and line (`SiteError`), and nothing is uploaded or pushed.
@@ -147,7 +150,9 @@ If an app cannot be built, every error is listed with its file and line (`SiteEr
 **What Vite leaves out.** `react`, `react-dom` and the packages of `flamingo/…` stay imports (`src/imports.ts`), which the page's import map answers. What an app may import, and which icons and packages there are, is decided in `packages/core/src/site-app/`.
 A build has a descriptor (`src/descriptor.ts`, `packages/protocol/src/site-app.ts`): the module to start at, its stylesheets, and what to preload.
 
-**Routes from files.** `functionsRunLater()` and `fileRoutes()` are plugins of `flamingo/vite` (`packages/react/src/vite/`). The second runs TanStack's router plugin over `site/routes/`, if there is one. The route tree that it writes is part of the hidden project, and never lands among the author's files.
+**Pages from files.** `functionsRunLater()` and `fileRoutes()` are plugins of `flamingo/vite` (`packages/react/src/vite/`). The second runs TanStack's router plugin over the site's directory, with a root of its own when there is no `__root`. The route tree that it writes is part of the hidden project, and never lands among the author's files.
+
+**Tailwind** is `flamingo/tailwind.css` (`packages/react/src/tailwind.css`): the theme's colors as utilities, the animations, and a base layer that `/__flamingo/ui.css`, which is in no layer, wins over. The utilities are important, so that they win over components.
 
 **React Compiler** compiles every component, so authors write no `useMemo`, `useCallback` or `memo`. One that it cannot compile is served as it is written; in the builds of `flamingo/react` and the Console, that is an error.
 It takes the functions that hooks are given to run at once, and would read `open.id` of `useAction(() => remove(open.id))` while rendering, when `open` may be null: `functionsRunLater()` keeps it from that, in all of these builds.

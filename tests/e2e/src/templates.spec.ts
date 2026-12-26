@@ -189,7 +189,7 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   const { site, errors } = await openSite(page, org, siteId);
 
   // The seeded issues, live.
-  const row = (identifier: string) => site.locator(".issue-row", { has: site.locator(".issue-id", { hasText: identifier }) });
+  const row = (identifier: string) => site.getByRole("article", { name: identifier, exact: true });
   await expect(row("ENG-101")).toBeVisible();
   await expect(row("ENG-104")).toBeVisible();
 
@@ -203,13 +203,13 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   await choose(site.getByRole("dialog", { name: "New Issue" }), "Team", "Engineering");
   await site.getByRole("button", { name: "Create Issue" }).click();
   const drawer = site.getByRole("complementary", { name: "Issue details" });
-  await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
+  await expect(drawer.getByText("ENG-110", { exact: true })).toBeVisible();
   await expect(row("ENG-110")).toContainText("Page files through TRACKER");
 
   // Its address leads to it.
   await expect(page).toHaveURL(/\/issues\/ENG-110$/);
   await page.goto(`${page.url()}?viewAs=member`);
-  await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
+  await expect(drawer.getByText("ENG-110", { exact: true })).toBeVisible();
 
   // Edit it in the drawer: status and priority go through Issue.edit().
   const status = drawer.getByRole("combobox", { name: "Status" });
@@ -236,7 +236,7 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   await expect(comment.locator(".fl-user-name")).toHaveText("Owner");
 
   // Moving from the row's status button advances it (in progress → in review).
-  await row("ENG-110").locator(".status-btn").click();
+  await row("ENG-110").getByTitle(/click to advance/).click();
   await expect(status).toContainText("In Review");
 
   // On the board, moving its card to the column before does the same, here by keyboard.
@@ -253,19 +253,19 @@ test("templates/issue-tracker: deployed by the CLI, its page files, edits, moves
   // Closing someone else's issue is the binding's call: it refuses (the viewer is no lead), and the
   // page shows why.
   await row("ENG-102").click();
-  await expect(drawer.locator(".issue-id")).toHaveText("ENG-102");
+  await expect(drawer.getByText("ENG-102", { exact: true })).toBeVisible();
   await choose(drawer, "Status", "Done");
   await expect(site.locator(".fl-toast-error")).toHaveText("ENG-102 is assigned to Maya Chen: only they or a lead may close it");
   await row("ENG-110").click();
-  await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
+  await expect(drawer.getByText("ENG-110", { exact: true })).toBeVisible();
 
   // The palette finds issues by their words.
   await site.getByRole("button", { name: /^Find a command/ }).click();
   await site.getByPlaceholder(/^Type a command/).fill("contrast ratios");
   await page.keyboard.press("Enter");
-  await expect(drawer.locator(".issue-id")).toHaveText("DES-102");
+  await expect(drawer.getByText("DES-102", { exact: true })).toBeVisible();
   await row("ENG-110").click();
-  await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
+  await expect(drawer.getByText("ENG-110", { exact: true })).toBeVisible();
 
   // Delete it, its comment with it (it was filed here, so deleting is allowed).
   await drawer.getByRole("button", { name: "Delete" }).click();
@@ -344,7 +344,10 @@ test("templates/charts: a CSV file imported on the page changes every chart, and
     await expect(list.getByRole("row")).toHaveCount(2);
     // The one that is chosen is named on the globe.
     await list.getByRole("row", { name: /Chile/ }).click();
-    await expect(site.getByText("4.4 · Chile")).toBeVisible();
+    await expect(site.getByText("4.4 · Chile", { exact: true })).toBeVisible();
+    // It has an address, where there is more about it.
+    await expect(page).toHaveURL(/\/earthquakes\/c$/);
+    await expect(site.getByRole("region", { name: "Chosen earthquake" })).toContainText("20 km deep");
     // What changes in the feed shows when it is asked again.
     strongest = 6.3;
     await site.getByRole("button", { name: "Reload from USGS" }).click();

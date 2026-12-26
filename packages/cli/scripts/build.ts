@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "esbuild";
 import pkg from "../package.json" with { type: "json" };
@@ -41,7 +41,10 @@ for (const [name, dir] of await templateDirs()) cpSync(dir, join("dist/templates
 for (const dir of ["dist/react", "dist/build-tools", "dist/wasm"]) rmSync(dir, { recursive: true, force: true });
 cpSync("../emulator/generated/react", "dist/react", { recursive: true });
 cpSync("../site-build/tools", "dist/build-tools", { recursive: true });
-copyFileSync("../react/dist-package/flamingo-vite.js", "dist/build-tools/flamingo-vite.js");
+// Of the package that ejected sites have, all but what pages load.
+const isForBuilds = (file: string) => file === "package.json" || file === "flamingo-vite.js" || /\.(css|d\.ts)$/.test(file);
+mkdirSync("dist/build-tools/flamingo");
+for (const file of readdirSync("../react/dist-package").filter(isForBuilds)) copyFileSync(join("../react/dist-package", file), join("dist/build-tools/flamingo", file));
 
 const manifest = {
   name: "@semistrict/flamingo",

@@ -26,7 +26,7 @@ beforeEach(async () => {
 afterEach(() => rm(join(siteDir, ".."), { recursive: true, force: true }));
 
 const save = (text: string) => writeFile(join(siteDir, "app.jsx"), text);
-const build = (builder: LocalAppBuilder) => builder.build({ siteDir, ignore: [] }, { dir: "site", spa: true });
+const build = (builder: LocalAppBuilder) => builder.build({ siteDir, ignore: [] }, { projectDir: join(siteDir, ".."), dir: "site", spa: true });
 
 it("builds again when a file was saved during a build, for all who wait for it", async () => {
   await save("");

@@ -14,7 +14,7 @@ import { REPO_DIR } from "./support/worker-process.ts";
 
 /**
  * From a site in built-in React to one with npm packages and a Vite build, as a user does it:
- * `flamingo init`, `eject`, `npm install`, `dev`, `deploy`. Its packages come from the npm registry,
+ * `flamingo init`, `eject`, `pnpm add`, `dev`, `deploy`. Its packages come from the npm registry,
  * but for `flamingo/react`, which is this checkout's (`packages/react/dist-package`). What eject
  * writes and refuses in every case: `packages/cli/src/eject.test.ts`.
  */
@@ -189,7 +189,7 @@ const inTempDir = test.extend<{ root: string }>({
 });
 
 inTempDir("an ejected site uses npm packages, in flamingo dev and once deployed", async ({ page, flamingo, root }) => {
-  // `npm install` from the registry takes longer than the rest together, how much depends on the network.
+  // Installing from the registry takes longer than the rest together, how much depends on the network.
   test.setTimeout(120_000);
   const org = await bootstrapOrg(flamingo.url, "Eject");
   const dir = join(root, "items");
@@ -202,10 +202,12 @@ inTempDir("an ejected site uses npm packages, in flamingo dev and once deployed"
 
   await test.step("init, then eject", async () => {
     await runCli(["init", dir], env);
+    // This app is one file in site/, with a router of its own, in place of the pages of a new project.
+    for (const own of ["pages", "components", "lib"]) await rm(join(dir, own), { recursive: true });
     await write(dir, SITE);
     await commit("In built-in React");
     expect(JSON.parse(await runCli(["eject", dir], env))).toMatchObject({ ejected: true });
-    expect((await git("diff", "--name-only")).trim()).toBe("flamingo.jsonc");
+    expect((await git("diff", "--name-only")).trim().split("\n")).toEqual(["flamingo.jsonc", "tsconfig.json"]);
   });
 
   await test.step("install its packages, and another one", async () => {
@@ -213,7 +215,7 @@ inTempDir("an ejected site uses npm packages, in flamingo dev and once deployed"
     const [{ filename }] = JSON.parse(packed.stdout) as [{ filename: string }];
     // Not on npm before the release that this checkout becomes.
     await edit(join(dir, "package.json"), (text) => text.replace(/npm:@semistrict\/flamingo-react@[^"]+/, `file:../${filename}`));
-    await run("npm", ["install", "--no-audit", "--no-fund", "zustand@^5.0.0"], { cwd: dir });
+    await run("pnpm", ["add", "zustand@^5.0.0"], { cwd: dir });
     await edit(join(dir, "site/app.jsx"), (text) =>
       text
         .replace(`import logo`, `import { create } from "zustand";\nimport logo`)

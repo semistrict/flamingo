@@ -1,10 +1,7 @@
-// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
 // Its bindings need a deployed site: npx @semistrict/flamingo deploy --create --seed
 {
-  "schemaVersion": 1,
-  "name": "cloudflare-ops",
+  "name": "Cloudflare Ops",
   "description": "A Cloudflare dashboard: zones, Workers, errors, D1, R2 and a day of traffic.",
-  "rules": "flamingo.rules",
   "indexedFields": [
     { "match": "cf_zones/{zoneId}", "fields": ["accountId", "status"] },
     { "match": "cf_workers/{workerId}", "fields": ["accountId"] },
@@ -12,13 +9,6 @@
     { "match": "cf_r2/{bucketId}", "fields": ["accountId"] },
     { "match": "cf_telemetry/{entryId}", "fields": ["accountId"] },
   ],
-  "site": {
-    "dir": "pages",
-    "theme": "inherit",
-    "routes": {
-      "/": { "title": "Cloudflare Ops" },
-    },
-  },
   "apis": {
     "cloudflare": {
       "name": "Cloudflare API",
@@ -26,11 +16,4 @@
       "auth": { "type": "connection", "name": "cloudflare" },
     },
   },
-  "bindings": {
-    "CLOUDFLARE": {
-      "description": "Cloudflare Ops controller: inspect cached status and account summaries, and sync live accounts, zones, Workers, D1, R2, and 24h Analytics snapshots.",
-      "source": "bindings/CLOUDFLARE.ts",
-    },
-  },
-  "seed": "seed.jsonc",
 }

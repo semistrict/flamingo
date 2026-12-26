@@ -1,11 +1,15 @@
 import { access, readdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import {
+  bindingDescriptionOf,
+  bindingNameOf,
   DEFAULT_APIS_DIR,
+  DEFAULT_BINDINGS_DIR,
   DEFAULT_RULES_FILENAME,
   DEFAULT_SEED_FILENAMES,
   DEFAULT_SITE_DIR,
   FlamingoError,
+  isBindingFile,
   MAX_DOCUMENT_BYTES,
   parseBindingDefinition,
   parseCollectionPath,
@@ -21,6 +25,7 @@ import {
   type ProjectSeedDocument,
   type SiteProjectManifest,
 } from "@flamingo/protocol";
+import { siteDirOf } from "@flamingo/site-build";
 import type { LoadedProject } from "./types.ts";
 
 export async function fileExists(path: string): Promise<boolean> {
@@ -91,12 +96,12 @@ async function loadProjectSiteDir(root: string, manifest: SiteProjectManifest): 
     }
     return siteDir;
   }
-  const candidate = join(root, DEFAULT_SITE_DIR);
+  const candidate = join(root, await siteDirOf(root, manifest.site));
   if (await isDirectory(candidate)) return candidate;
   if (manifest.site) {
     throw new FlamingoError(
       "NOT_FOUND",
-      `Manifest configures 'site' but directory '${DEFAULT_SITE_DIR}/' does not exist. Set site.dir or create '${DEFAULT_SITE_DIR}/'.`,
+      `Manifest configures 'site' but directory '${DEFAULT_SITE_DIR}/' does not exist. Create it, or pages/ with an index.tsx, or set site.dir.`,
     );
   }
   return undefined;
@@ -156,12 +161,22 @@ async function loadProjectBindings(
   manifest: SiteProjectManifest,
 ): Promise<Record<string, BindingDefinition>> {
   const bindings: Record<string, BindingDefinition> = {};
+  const declared = new Set<string>();
   for (const [name, spec] of Object.entries(manifest.bindings ?? {})) {
     const abs = resolveProjectPath(root, spec.source, `bindings.${name}.source`);
     if (!(await fileExists(abs))) {
       throw new FlamingoError("NOT_FOUND", `Binding '${name}' source file '${spec.source}' not found at '${abs}'.`);
     }
     bindings[name] = parseBindingDefinition(name, { description: spec.description, source: await readFile(abs, "utf8") });
+    declared.add(abs);
+  }
+  // The rest of `bindings/`, as the site's Git server finds it.
+  const dir = join(root, DEFAULT_BINDINGS_DIR);
+  for (const file of (await readdir(dir).catch(() => [])).filter(isBindingFile).sort()) {
+    const name = bindingNameOf(file);
+    if (declared.has(join(dir, file)) || name in bindings) continue;
+    const source = await readFile(join(dir, file), "utf8");
+    bindings[name] = parseBindingDefinition(name, { description: bindingDescriptionOf(source, name), source });
   }
   return bindings;
 }

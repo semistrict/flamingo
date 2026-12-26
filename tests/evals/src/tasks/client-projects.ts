@@ -37,7 +37,7 @@ import { createFileRoute, Link } from "flamingo/router";
 export const Route = createFileRoute("/")({ component: Projects });
 
 function Projects() {
-  const { records } = useLive("projects", { orderBy: [{ field: "name", dir: "asc" }] });
+  const { records } = useLive<{ name: string }>("projects", { orderBy: [{ field: "name", dir: "asc" }] });
   return (
     <Stack>
       <h1>Projects</h1>
@@ -54,8 +54,8 @@ export const Route = createFileRoute("/projects/$id")({ component: Project });
 
 function Project() {
   const { id } = Route.useParams();
-  const { byId } = useLive("projects");
-  const updates = useLive("updates", { where: { projectId: id } });
+  const { byId } = useLive<{ name: string; client: string }>("projects");
+  const updates = useLive<{ text: string }>("updates", { where: { projectId: id } });
   const project = byId.get(id)?.data;
   return (
     <Stack>
@@ -73,7 +73,7 @@ import { createFileRoute } from "flamingo/router";
 export const Route = createFileRoute("/clients")({ component: Clients });
 
 function Clients() {
-  const { records } = useLive("projects", { orderBy: [{ field: "client", dir: "asc" }] });
+  const { records } = useLive<{ client: string }>("projects", { orderBy: [{ field: "client", dir: "asc" }] });
   return <Stack><h1>Clients</h1>{records.map(({ id, data }) => <p key={id}>{data.client}</p>)}</Stack>;
 }
 `;
@@ -127,11 +127,11 @@ export const clientProjects: EvalTask = {
 
   async solve(world) {
     await world.deploy("Client projects", {
-      "flamingo.jsonc": JSON.stringify({ schemaVersion: 1, name: "client-projects", site: { dir: "site" } }),
-      "site/routes/__root.jsx": LAYOUT,
-      "site/routes/index.jsx": PROJECTS,
-      "site/routes/projects.$id.jsx": PROJECT,
-      "site/routes/clients.jsx": CLIENTS,
+      "flamingo.jsonc": JSON.stringify({ name: "client-projects" }),
+      "pages/__root.tsx": LAYOUT,
+      "pages/index.tsx": PROJECTS,
+      "pages/projects.$id.tsx": PROJECT,
+      "pages/clients.tsx": CLIENTS,
     });
     return "The three pages are live.";
   },

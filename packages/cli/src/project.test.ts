@@ -118,7 +118,7 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
     const initJson = JSON.parse(initRes.stdout) as { files: string[]; gitInitialized: boolean; next: string[] };
     expect(initJson.files).toContain("flamingo.jsonc");
     expect(initJson.files).toContain("flamingo.rules");
-    expect(initJson.files).toContain("site/app.jsx");
+    expect(initJson.files).toContain("pages/index.tsx");
     expect(initJson.gitInitialized).toBe(true);
     expect(await readFile(join(projectDir, ".git/hooks/pre-push"), "utf8")).toContain("@semistrict/flamingo git pre-push");
     const next = initJson.next.join("\n");
@@ -127,14 +127,13 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
     await expect(access(join(projectDir, ".git"))).resolves.toBeUndefined();
 
     const rawManifest = await readFile(join(projectDir, "flamingo.jsonc"), "utf8");
-    expect(rawManifest).toContain("// Flamingo site project manifest");
-    expect(parseJsonc<{ schemaVersion: number }>(rawManifest)).toMatchObject({
-      schemaVersion: 1,
-    });
+    expect(rawManifest).toContain("// Run locally: npx @semistrict/flamingo dev");
+    // The rest is where Flamingo looks for it.
+    expect(parseJsonc(rawManifest)).toEqual({ name: "my-board" });
 
     const validation = await validateProjectOffline(projectDir);
     expect(validation.rules).toMatchObject({ valid: true });
-    expect(validation.site).toMatchObject({ app: "app.jsx" });
+    expect(validation.site).toMatchObject({ app: "index.tsx" });
   });
 
   it("supports `flamingo seed` with idempotency and offline --dry-run", async () => {
@@ -204,6 +203,14 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
     await expect(validateProjectOffline(missingBindingDir)).rejects.toThrow(
       "Binding 'GONE' source file 'bindings/gone.ts' not found",
     );
+  });
+
+  it("finds a binding in bindings/ that flamingo.jsonc does not name", async () => {
+    const dir = join(tmpDir, "conventional-app");
+    await mkdir(join(dir, "bindings"), { recursive: true });
+    await writeFile(join(dir, "flamingo.jsonc"), "{}");
+    await writeFile(join(dir, "bindings/team-tasks.ts"), "/** The team's tasks. */\nexport default class TeamTasks {\n  list() { return []; }\n}\n");
+    expect((await validateProjectOffline(dir)).bindings).toEqual({ count: 1, names: ["TEAM_TASKS"] });
   });
 
   it("derives project database names from both POSIX and Windows paths (L4)", () => {

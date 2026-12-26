@@ -104,17 +104,13 @@ Let your agent propose risky actions (sending emails, issuing refunds, deploying
 
 ## 4. White-Label Live UI Hosting (Optional)
 
-If you don't want to host a separate frontend for your end users, commit your app under `site/` and set **`hideChrome: true`** under `"site"` in `flamingo.jsonc`, then deploy with `npx @semistrict/flamingo deploy`:
+If you don't want to host a separate frontend for your end users, commit your app in `pages/` and set **`hideChrome: true`** under `"site"` in `flamingo.jsonc`, then deploy with `npx @semistrict/flamingo deploy`:
 
 ```jsonc
 // flamingo.jsonc
 {
-  "schemaVersion": 1,
   "name": "customer-portal",
-  "rules": "flamingo.rules",
   "site": {
-    "dir": "site",
-    "spa": true,
     "hideChrome": true
   }
 }

@@ -3,12 +3,16 @@ import type { Generator } from "@tanstack/router-generator";
 const ROUTER = "flamingo/router";
 /** What TanStack's own tools call the router. */
 const TANSTACK_ROUTER = "@tanstack/react-router";
+/** The page around all others. */
+const ROOT = /^__root\.[jt]sx?$/;
+/** How the generator has a route tree import it. */
+const ROOT_IMPORT = /^import \{ Route as rootRouteImport \} from .+$/m;
 /** The module an app gets its routes from, whose file is generated. */
 const ROUTE_TREE = /^(?:\.{1,2}\/)+routeTree\.gen(?:\.[jt]s)?$/;
 
 export interface FileRoutesOptions {
-  /** The site's directory, whose `routes/` holds a file for each route. */
-  site: string;
+  /** The directory that holds a file for each page. */
+  pages: string;
   /** The file to write the route tree to, which the app imports as `./routeTree.gen`. */
   routeTree: string;
 }
@@ -24,39 +28,62 @@ export interface FileRoutes {
 }
 
 /**
- * Routes from the names of the files in `routes/`, as TanStack Router has it. Its generator and code
+ * Routes from the names of the files in `pages`, as TanStack Router has it. Its generator and code
  * splitter do the work; this has them know the router as `flamingo/router`, leave the project's own
- * files as they are, and fail the build where they would only print what is wrong.
+ * files as they are, do without a root route, and fail the build where they would only print what is wrong.
  */
-export async function fileRoutes({ site, routeTree }: FileRoutesOptions): Promise<object[]> {
-  const [{ Generator, getConfig }, { tanStackRouterCodeSplitter }, { resolve }, { readFile, writeFile }] = await Promise.all([
+export async function fileRoutes({ pages, routeTree }: FileRoutesOptions): Promise<object[]> {
+  const [{ Generator, getConfig }, { tanStackRouterCodeSplitter }, { join, resolve }, { readdir, readFile, writeFile }] = await Promise.all([
     import("@tanstack/router-generator"),
     import("@tanstack/router-plugin/vite"),
     import("node:path"),
     import("node:fs/promises"),
   ]);
+  const directory = resolve(pages);
   const tree = resolve(routeTree);
   const options = {
     target: "react",
-    routesDirectory: resolve(site, "routes"),
+    routesDirectory: directory,
     generatedRouteTree: tree,
     autoCodeSplitting: true,
     disableLogging: true,
     enableRouteTreeFormatting: false,
   } as const;
   const context = { routesByFile: new Map() } as { routesByFile: ReturnType<Generator["getRoutesByFileMap"]> };
-  const generator = new Generator({ config: getConfig(options, resolve(site)), root: resolve(site), writeRouteFiles: false });
+
+  const withRoot = () => new Generator({ config: getConfig(options, directory), root: directory, writeRouteFiles: false });
+  /** For pages with nothing around them: the generator has to read a root route, so it reads one that no file has. */
+  const withoutRoot = async () => {
+    const root = join(directory, "__root.tsx");
+    const virtualRouteConfig = { type: "root" as const, file: "__root.tsx", children: [{ type: "physical" as const, directory: ".", pathPrefix: "" }] };
+    return new Generator({
+      config: getConfig({ ...options, virtualRouteConfig }, directory),
+      root: directory,
+      writeRouteFiles: false,
+      fs: await filesWith(root, "export const Route = createRootRoute();"),
+    });
+  };
+  const hasRoot = async () => (await readdir(directory)).some((name) => ROOT.test(name));
+  let current: { hasRoot: boolean; generator: Generator } | undefined;
 
   const generate = async (change?: Parameters<Generator["run"]>[0]) => {
+    const isWithRoot = await hasRoot();
+    if (current?.hasRoot !== isWithRoot) {
+      current = { hasRoot: isWithRoot, generator: isWithRoot ? withRoot() : await withoutRoot() };
+      // It has read nothing yet.
+      change = undefined;
+    }
+    const { generator } = current;
     await generator.run(change).catch((err: Error) => {
       throw routeError(err);
     });
     context.routesByFile = generator.getRoutesByFileMap();
-    const without = await filesWithoutRoute(options.routesDirectory, context.routesByFile);
+    const without = await filesWithoutRoute(directory, context.routesByFile);
     if (without.length > 0) throw new AggregateError(without, without[0]!.message);
     const text = await readFile(tree, "utf8");
     // Its types belong to the module that the app imports the router from.
-    const named = text.replaceAll(`'${TANSTACK_ROUTER}'`, `'${ROUTER}'`);
+    let named = text.replaceAll(`'${TANSTACK_ROUTER}'`, `'${ROUTER}'`);
+    if (!isWithRoot) named = named.replace(ROOT_IMPORT, `import { createRootRoute } from '${ROUTER}'\n\nconst rootRouteImport = createRootRoute()`);
     if (named !== text) await writeFile(tree, named);
   };
   const routes: FileRoutes = {
@@ -68,6 +95,35 @@ export async function fileRoutes({ site, routeTree }: FileRoutesOptions): Promis
     resolveId: (id) => (ROUTE_TREE.test(id) ? tree : null),
   };
   return [routes, tanStackRouterCodeSplitter(options, context)];
+}
+
+type GeneratorFiles = NonNullable<ConstructorParameters<typeof Generator>[0]["fs"]>;
+
+/** The files on disk, and at `path` one that is not there, which reads as `content`. */
+async function filesWith(path: string, content: string): Promise<GeneratorFiles> {
+  const { chmod, chown, readFile, rename, stat, writeFile } = await import("node:fs/promises");
+  const NEVER_CHANGES = { mtimeMs: 0n, mode: 0o444, uid: 0, gid: 0 };
+  const statOf: GeneratorFiles["stat"] = async (file) => {
+    if (file === path) return NEVER_CHANGES;
+    const { mtimeMs, mode, uid, gid } = await stat(file, { bigint: true });
+    return { mtimeMs, mode: Number(mode), uid: Number(uid), gid: Number(gid) };
+  };
+  return {
+    stat: statOf,
+    chmod,
+    chown,
+    rename,
+    writeFile,
+    async readFile(file) {
+      if (file === path) return { stat: NEVER_CHANGES, fileContent: content };
+      try {
+        return { stat: await statOf(file), fileContent: await readFile(file, "utf8") };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return "file-not-existing";
+        throw err;
+      }
+    },
+  };
 }
 
 /** An error about a file, as Vite and Rolldown have them: `loc` counts columns from 0. */
@@ -89,7 +145,7 @@ function routeError(err: Error): FileError {
   return Object.assign(new Error(`This file and ${second} are the same route.`, { cause: err }), { id: first, hint: "Delete or rename one of them." });
 }
 
-/** The files in `routes/` that would make no route, without anything saying so. */
+/** The files in `directory` that would make no route, without anything saying so. */
 async function filesWithoutRoute(directory: string, routes: { has(file: string): boolean }): Promise<FileError[]> {
   const [{ readdir }, { join, sep }] = await Promise.all([import("node:fs/promises"), import("node:path")]);
   const files = (await readdir(directory, { recursive: true })).filter(
@@ -99,9 +155,9 @@ async function filesWithoutRoute(directory: string, routes: { has(file: string):
     .map((file) => join(directory, file))
     .filter((file) => !routes.has(file))
     .map((file) =>
-      Object.assign(new Error("This file makes no route: it does not export one named 'Route'."), {
+      Object.assign(new Error("This file is among the pages and makes none: it does not export one named 'Route'."), {
         id: file,
-        hint: "Write 'export const Route = createFileRoute(\"/path\")({ component: Page })'. Start the name of a file that is no route with '-', or move it out of routes/.",
+        hint: "Write 'export const Route = createFileRoute(\"/path\")({ component: Page })'. Move a file that is no page to another directory, such as components/, and import it as '@/components/<name>'.",
       }),
     );
 }

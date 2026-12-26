@@ -1,16 +1,14 @@
 import { mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { reactRuntimeDir } from "@flamingo/emulator";
-import { ASSET_EXTENSIONS, findSiteAppEntry, isRootRoute } from "@flamingo/core";
-import { DEFAULT_SITE_DIR, isIgnoredSiteFile, type SiteProjectManifest } from "@flamingo/protocol";
-import { TYPED_ROUTES_APP } from "@flamingo/site-build/project";
+import { ASSET_EXTENSIONS, findSiteAppEntry, isSiteOfPages } from "@flamingo/core";
+import type { SiteProjectManifest } from "@flamingo/protocol";
+import { importableFiles, siteDirOf } from "@flamingo/site-build";
+import { COMPILER_OPTIONS, EDITOR_TSCONFIG, NOT_FOR_PAGES, routesApp } from "@flamingo/site-build/project";
 import { fileExists, filesIn } from "./load.ts";
 
 /** Where a project has the types of built-in React: beside its files, and never in Git. */
 export const EDITOR_DIR = ".flamingo";
-
-/** What a TypeScript project's own `tsconfig.json` extends. */
-export const EDITOR_TSCONFIG = `./${EDITOR_DIR}/tsconfig.json`;
 
 /** The packages a site can import, and the files that declare them. */
 const PACKAGE_TYPES = {
@@ -42,21 +40,20 @@ const PACKAGE_TYPES = {
 export async function writeEditorTypes(projectDir: string, manifest: SiteProjectManifest | undefined): Promise<string[]> {
   if (manifest?.site?.build) return [];
   const root = resolve(projectDir);
-  const siteDir = resolve(root, manifest?.site?.dir ?? DEFAULT_SITE_DIR);
+  const siteDir = resolve(root, await siteDirOf(root, manifest?.site));
   const paths = await filesIn(siteDir);
   const entry = findSiteAppEntry(paths);
   if (entry === null) return [];
 
   const editorDir = join(root, EDITOR_DIR);
   const types = join(reactRuntimeDir(), "types");
-  const include = relative(editorDir, siteDir).split(sep).join("/");
   await writeChanged(join(editorDir, ".gitignore"), "*\n");
-  await writeChanged(join(editorDir, "tsconfig.json"), `${JSON.stringify(tsconfig(include), null, 2)}\n`);
+  await writeChanged(join(editorDir, "tsconfig.json"), `${JSON.stringify(TSCONFIG, null, 2)}\n`);
   await writeChanged(join(editorDir, "types", "files.d.ts"), FILE_TYPES);
   // The app that Flamingo makes of a site's routes, for links to know them.
-  const routesApp = join(editorDir, "site", "app.tsx");
-  if (isRootRoute(entry)) await writeChanged(routesApp, TYPED_ROUTES_APP);
-  else await rm(routesApp, { force: true });
+  const app = join(editorDir, "site", "app.tsx");
+  if (isSiteOfPages(entry)) await writeChanged(app, routesApp({ isTypeScript: true }));
+  else await rm(app, { force: true });
   for (const entry of await readdir(types, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const file = join(entry.parentPath, entry.name);
@@ -64,7 +61,8 @@ export async function writeEditorTypes(projectDir: string, manifest: SiteProject
   }
 
   const own = join(root, "tsconfig.json");
-  if ((await fileExists(own)) || !hasTypeScript(paths, { isProjectDir: root === siteDir, ignore: manifest?.site?.ignore })) return [];
+  const files = await importableFiles(root, { dir: relative(root, siteDir).split(sep).join("/"), paths });
+  if ((await fileExists(own)) || ![...files].some((path) => /\.tsx?$/.test(path) && !path.startsWith("."))) return [];
   await writeFile(own, `{ "extends": "${EDITOR_TSCONFIG}" }\n`);
   return ["tsconfig.json"];
 }
@@ -79,47 +77,26 @@ export async function removeEditorTypes(projectDir: string): Promise<void> {
   await rmdir(editorDir).catch(() => {});
 }
 
-/** As sites are built: each module by itself, imports named by their files. */
-export const COMPILER_OPTIONS = {
-  target: "es2023",
-  lib: ["es2023", "dom", "dom.iterable"],
-  module: "esnext",
-  moduleResolution: "bundler",
-  jsx: "react-jsx",
-  strict: true,
-  noEmit: true,
-  allowJs: true,
-  allowImportingTsExtensions: true,
-  isolatedModules: true,
-  skipLibCheck: true,
+const TSCONFIG = {
+  compilerOptions: {
+    ...COMPILER_OPTIONS,
+    types: [],
+    paths: { "@/*": ["../*"], ...Object.fromEntries(Object.entries(PACKAGE_TYPES).map(([name, file]) => [name, [`./types/${file}`]])) },
+  },
+  // `site/` here holds what is generated of the site's files (`flamingo dev` writes its routes there).
+  include: ["../**/*", "./site", "./types/files.d.ts", "./types/flamingo-types.d.ts"],
+  exclude: ["../node_modules", ...NOT_FOR_PAGES.map((directory) => `../${directory}`)],
 };
-
-function tsconfig(site: string) {
-  return {
-    compilerOptions: {
-      ...COMPILER_OPTIONS,
-      types: [],
-      // `site/` here holds what is generated of the site's files (`flamingo dev` writes its routes there).
-      rootDirs: [site, "./site"],
-      paths: Object.fromEntries(Object.entries(PACKAGE_TYPES).map(([name, file]) => [name, [`./types/${file}`]])),
-    },
-    include: [site, "./site", "./types/files.d.ts"],
-  };
-}
 
 const FILE_TYPES = [
   'declare module "*.css" {}',
   'declare module "*.module.css" { const classes: Readonly<Record<string, string>>; export default classes; }',
   'declare module "*?raw" { const text: string; export default text; }',
   'declare module "*?url" { const url: string; export default url; }',
-  'declare module "*.mdx" { const Document: import("react").ComponentType<{ components?: import("flamingo/mdx").MdxComponents }>; export default Document; }',
-  ...ASSET_EXTENSIONS.map((extension) => `declare module "*.${extension}" { const url: string; export default url; }`),
+  // The package's own types have what else it reads.
+  ...ASSET_EXTENSIONS.filter((extension) => extension !== "glb").map((extension) => `declare module "*.${extension}" { const url: string; export default url; }`),
   "",
 ].join("\n");
-
-function hasTypeScript(paths: ReadonlySet<string>, { isProjectDir, ignore = [] }: { isProjectDir: boolean; ignore?: readonly string[] }): boolean {
-  return [...paths].some((path) => /\.tsx?$/.test(path) && !isIgnoredSiteFile(path, ignore, { isProjectDir }));
-}
 
 /** An editor reads a file again whenever it is written, and most times there is nothing new in it. */
 async function writeChanged(path: string, text: string): Promise<void> {

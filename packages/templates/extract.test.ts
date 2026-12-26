@@ -31,7 +31,7 @@ describe("extractTemplates", () => {
     mkdirSync(repo);
     git(repo, "init", "-q", "-b", "main");
     write("README.md", "the monorepo");
-    write("templates/one/flamingo.jsonc", `{ "name": "one", "site": { "routes": { "/": { "title": "Number One" } } } } // the first`);
+    write("templates/one/flamingo.jsonc", `{ "name": "Number One" } // the first`);
     write("templates/two/flamingo.jsonc", `{ "name": "two", "description": "The second" }`);
     commit("Add two templates");
   });

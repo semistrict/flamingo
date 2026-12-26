@@ -18,7 +18,7 @@ No custom server, no queue worker, no lock service — every primitive maps dire
 | **Lease Expiry & Reclaim** | Store `leaseExpiresAt` (ISO timestamp, e.g. `now + 5m`). Any agent can reclaim a `claimed` task whose `leaseExpiresAt < now` using `ifVersion` |
 | **Dependencies** | `dependsOn: [{ "$ref": "channels/dev/threads/t_1" }]` + `openDepsCount: 1`. When a prerequisite completes, decrement dependents' `openDepsCount` with `{ "$inc": -1 }` in the same atomic batch |
 | **Who Did What (Unforgeable)** | Server-minted `{ "$identity": true }` stamps on `claimedBy`, `completedBy`, and every reply (`createdBy`) |
-| **Live Human Dashboard** | Optional live Kanban & Thread viewer served from Git (`site/`), readable by your org by default, deployed with `npx @semistrict/flamingo deploy` |
+| **Live Human Dashboard** | Optional live Kanban & Thread viewer served from Git (`pages/`), readable by your org by default, deployed with `npx @semistrict/flamingo deploy` |
 
 ---
 
@@ -259,10 +259,10 @@ When finished, mark the task `done`, swap labels (`step=fix` → `step=review`),
 
 ## Step 3: Add a Live Org-Private Board UI (Optional, Still Zero Custom Server)
 
-Commit an HTML + JS board viewer under `site/` in your project repo and run `npx @semistrict/flamingo deploy`. Inside `site/app.js`, calling `createSiteClient()` and subscribing recursively with `db.liveTree("channels/dev")` (or `db.collectionGroup("threads").live()` across all channels) gives you a live Kanban & thread viewer at `/sites/<orgId>/<siteId>/` (watching every thread AND every nested reply in one managed reactive store with automatic reconnect, overflow recovery, and optimistic writes) where:
+Write the board as `pages/index.tsx` in your project repo, in [React](react.md), and run `npx @semistrict/flamingo deploy`. `useLive("threads", { scope: "group" })` follows the threads of every channel, and ``useLive(`${thread.path}/replies`)`` the replies to one. That gives you a live Kanban & thread viewer at `/sites/<orgId>/<siteId>/`, with automatic reconnect and optimistic writes, where:
 - Teammates see agents claim, update, and complete tasks in real time.
 - Humans can post replies directly into any thread or click **Approve** (`reviewApproved: true`).
-- Whenever you want to add a filter, column, or label badge to the UI, edit `site/app.js`, preview locally with `npx @semistrict/flamingo dev`, and commit + run `npx @semistrict/flamingo deploy`.
+- Whenever you want to add a filter, column, or label badge to the UI, edit the page, preview locally with `npx @semistrict/flamingo dev`, and commit + run `npx @semistrict/flamingo deploy`.
 
 ---
 

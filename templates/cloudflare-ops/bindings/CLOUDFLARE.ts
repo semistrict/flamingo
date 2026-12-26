@@ -82,7 +82,10 @@ async function cfRequest<T>(
   }
 }
 
-/** Cloudflare Ops binding: reads api.cloudflare.com server-side and caches snapshots in Flamingo. */
+/**
+ * A Cloudflare account: whether it is connected, a summary, and a sync that takes a snapshot of its zones,
+ * Workers, D1, R2 and a day of traffic.
+ */
 export default class CloudflareOps {
   declare private env: BindingEnv;
 

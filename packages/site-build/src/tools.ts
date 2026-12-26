@@ -1,21 +1,21 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlamingoError } from "@flamingo/protocol";
 
-/** Vite and its plugins. */
+/** Vite with its plugins, and TypeScript. */
 export interface BuildTools {
   /** The directory whose `node_modules` has them. A build only reads it. */
   dir: string;
 }
 
-/** The files the CLI brings along: `package.json`, its lock file, and `flamingo/vite`. */
+/** The files the CLI brings along: `package.json` with what pnpm needs, and in `flamingo/` what builds need of that package. */
 const BUNDLED = join(import.meta.dirname, "build-tools");
 const SOURCE = join(import.meta.dirname, "..");
-const isSource = existsSync(join(SOURCE, "tools", "package-lock.json"));
+const isSource = existsSync(join(SOURCE, "tools", "pnpm-lock.yaml"));
 
 let installing: Promise<BuildTools> | undefined;
 
@@ -44,12 +44,9 @@ async function install(): Promise<BuildTools> {
   const dir = join(cache, name);
   try {
     console.error("Installing Vite and React's compiler to build sites with. This happens once for each version of the CLI.");
-    for (const file of ["package.json", "package-lock.json"]) await copyFile(join(BUNDLED, file), join(unfinished, file));
-    await npmInstall(unfinished);
-    const flamingo = join(unfinished, "node_modules", "flamingo");
-    await mkdir(flamingo, { recursive: true });
-    await copyFile(join(BUNDLED, "flamingo-vite.js"), join(flamingo, "vite.js"));
-    await writeFile(join(flamingo, "package.json"), JSON.stringify({ name: "flamingo", type: "module", exports: { "./vite": "./vite.js" } }));
+    await cp(BUNDLED, unfinished, { recursive: true });
+    await pnpmInstall(unfinished, cache === caches[0] ? null : join(cache, "pnpm"));
+    await rename(join(unfinished, "flamingo"), join(unfinished, "node_modules", "flamingo"));
     await rename(unfinished, dir).catch((err: unknown) => {
       if (!existsSync(dir)) throw err;
     });
@@ -87,30 +84,38 @@ async function isOurs(dir: string): Promise<boolean> {
   return uid === process.getuid() && (mode & 0o022) === 0;
 }
 
-/** Changes with any version among the tools, and with Flamingo's own plugins for them. */
+/** Changes with any version among the tools, and with what Flamingo adds to them. */
 async function revisionOf(dir: string): Promise<string> {
   const hash = createHash("sha256");
-  for (const file of ["package-lock.json", "flamingo-vite.js"]) hash.update(await readFile(join(dir, file)));
+  const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+  for (const file of files.sort()) hash.update(await readFile(file));
   return hash.digest("hex").slice(0, 16);
 }
 
-function npmInstall(cwd: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const failed = (reason: string) =>
-      reject(
-        new FlamingoError("UPSTREAM_UNAVAILABLE", `Could not install what builds sites with npm: ${reason}`, {
-          hint: "This happens once for each version of the CLI. It needs npm, which comes with Node.js, and a connection to the npm registry.",
-        }),
-      );
-    // Only the packages of the lock file, by their checksums, and no script of theirs runs.
-    const npm = spawn("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], {
-      cwd,
-      stdio: ["ignore", "ignore", "pipe"],
-      shell: process.platform === "win32",
-    });
+/** For whoever has no pnpm, or one from before it kept its settings in `pnpm-workspace.yaml`. */
+const PNPM_VERSION = "10.34.0";
+
+/** Installs the packages of the lock file, by their checksums, and lets no script of theirs run. */
+async function pnpmInstall(cwd: string, store: string | null): Promise<void> {
+  const own = await run("pnpm", ["--version"], { cwd });
+  const [command, ...args] = own.ok && Number.parseInt(own.output, 10) >= 10 ? ["pnpm"] : ["npx", "--yes", `pnpm@${PNPM_VERSION}`];
+  const { ok, output } = await run(command!, [...args, "install", "--frozen-lockfile", "--ignore-scripts", ...(store ? ["--store-dir", store] : [])], {
+    cwd,
+    // Where the store has to be elsewhere, npm's cache does too.
+    env: { ...process.env, CI: "true", ...(store ? { npm_config_cache: `${store}-npx` } : {}) },
+  });
+  if (ok) return;
+  throw new FlamingoError("UPSTREAM_UNAVAILABLE", `Could not install what builds sites with pnpm: ${output.trim().slice(-2_000)}`, {
+    hint: "This happens once for each version of the CLI. It needs a connection to the npm registry, and pnpm, or npm (which comes with Node.js) to get it with.",
+  });
+}
+
+function run(command: string, args: string[], options: { cwd: string; env?: NodeJS.ProcessEnv }): Promise<{ ok: boolean; output: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32" });
     let output = "";
-    npm.stderr.on("data", (chunk) => (output += String(chunk)));
-    npm.once("error", (err) => failed(err.message));
-    npm.once("close", (code) => (code === 0 ? resolve() : failed(output.trim().slice(-2_000) || `it exited with ${code}`)));
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (output += String(chunk)));
+    child.once("error", (err) => resolve({ ok: false, output: err.message }));
+    child.once("close", (code) => resolve({ ok: code === 0, output: output || `it exited with ${code}` }));
   });
 }

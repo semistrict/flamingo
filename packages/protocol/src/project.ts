@@ -31,13 +31,9 @@ export const PROJECT_MANIFEST_FILENAME = "flamingo.jsonc";
 export const PROJECT_MANIFEST_FILENAMES = ["flamingo.jsonc", "flamingo.json"] as const;
 export const DEFAULT_RULES_FILENAME = "flamingo.rules";
 export const DEFAULT_SITE_DIR = "site";
+/** Where the pages of an app are, a file for each: the site's directory when there is no `site/`. */
+export const DEFAULT_PAGES_DIR = "pages";
 export const DEFAULT_APIS_DIR = "apis";
-/** Directory containing stored bindings' modules in a site repository. */
-export const DEFAULT_BINDINGS_DIR = "bindings";
-/** Path for binding `name`'s module: `ISSUE_QUEUE` → `bindings/issue-queue.ts`. */
-export function bindingSourceFile(name: string): string {
-  return `${DEFAULT_BINDINGS_DIR}/${name.toLowerCase().replaceAll("_", "-")}.ts`;
-}
 export const DEFAULT_SEED_FILENAMES = ["seed.jsonc", "seed.json"] as const;
 
 /* ----------------------------- JSONC Parser ----------------------------- */
@@ -290,7 +286,7 @@ export const ProjectSiteRedirectsSchema = z.union([
 
 export const ProjectSiteConfigSchema = z
   .object({
-    /** Directory relative to the project root containing site files (default: `"site"`). */
+    /** Directory relative to the project root containing site files (default: `"site"`, or `"pages"` when there is no `site/`). */
     dir: z.string().min(1).optional(),
     /** Optional shell command that writes `site.dir`, run before `deploy`, `dev` and a push. Sites in built-in React need none. */
     build: z.string().trim().min(1).max(1000).optional(),
@@ -308,13 +304,11 @@ export const ProjectSiteConfigSchema = z
     cacheControl: z.string().min(1).optional(),
     /** Declarative route redirects (map `{ "/old": "/new" }` or array `[{ from, to }]`). */
     redirects: ProjectSiteRedirectsSchema.optional(),
-    /** Validate and lint HTML files before deploying (default: `true`; set `false` to override). */
+    /** Not used any more, as `alwaysAsset` and `routes`. Older projects have them. */
     lint: z.boolean().optional(),
-    /** Store all files as R2 assets instead of inlining small text files. */
     alwaysAsset: z.boolean().optional(),
     /** Extra ignore patterns (filenames, relative prefixes, or `*.ext`). */
     ignore: z.array(z.string().min(1)).optional(),
-    /** Optional per-route metadata overrides (keys like `"/embed.html"` or `"/index.html"`). */
     routes: z.record(z.string().startsWith("/"), ProjectSiteRouteOverrideSchema).optional(),
   })
   .strict();
@@ -385,7 +379,10 @@ export const SiteProjectManifestSchema = z
      * files (default `"apis"` if present), or an inline map `{ "<id>": { ... } }`.
      */
     apis: z.union([z.string().min(1), z.record(z.string().min(1), ProjectApiSpecSchema)]).optional(),
-    /** Stored bindings (`flamingo:bindings`), by name: `{ "ISSUES": { description, source } }`. */
+    /**
+     * Stored bindings (`flamingo:bindings`) that are not as the convention has it, by name:
+     * `{ "ISSUES": { description, source } }`. The others in `bindings/` need no entry.
+     */
     bindings: z.record(BindingNameSchema, ProjectBindingSpecSchema).optional(),
     /** Optional declarative cron schedules for stored bindings (reconciled on Git push). */
     schedules: z.array(BindingScheduleCreateSchema).optional(),

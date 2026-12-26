@@ -353,6 +353,7 @@ describe("toast and confirm", () => {
     expect(shown.querySelector(".fl-toast-description")!.textContent).toBe("Try again");
     await userEvent.setup().click(shown.querySelector(".fl-btn")!);
     expect(undo).toHaveBeenCalledOnce();
+    await waitFor(() => expect(document.querySelector(".fl-toast")).toBeNull());
   });
 
   it("one toast follows something that takes a moment", async () => {

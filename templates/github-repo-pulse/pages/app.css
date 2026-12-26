@@ -1,6 +1,0 @@
-.repository { width: min(280px, 60vw); }
-.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
-.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 16px; }
-.title { color: inherit; font-weight: 500; text-decoration: none; }
-.title:hover { color: var(--primary); text-decoration: underline; }
-.labels { display: inline-flex; flex-wrap: wrap; gap: 4px; }

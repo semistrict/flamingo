@@ -12,8 +12,8 @@ npx @semistrict/flamingo login --server https://flamingo.semistrict.com
 npx @semistrict/flamingo deploy --create
 ```
 
-`init` starts you with `site/app.jsx`, a page in React with live data. React comes with Flamingo: there is nothing
-to install and no build to set up. Save the file, and `dev` reloads the page.
+`init` starts you with `pages/index.tsx`, a page in React with live data. React, TypeScript and Tailwind come with
+Flamingo: there is nothing to install and no build to set up. Save a file, and `dev` reloads the page.
 `npx @semistrict/flamingo init --list-templates` lists what else a project can start from.
 `npx @semistrict/flamingo status` says when a newer version of the CLI is out.
 
@@ -24,11 +24,12 @@ When you need an npm package, run this once in the project:
 
 ```sh
 npx @semistrict/flamingo eject
-npm install
+pnpm install
 npx @semistrict/flamingo dev
 ```
 
-`eject` gives the project a `package.json`, a Vite build and an `index.html` of its own.
+`eject` gives the project a `package.json`, a Vite build and an `index.html` of its own: the same that every
+other build makes in a temporary directory.
 Your code stays as it is, and `dev` and `deploy` stay the commands.
 There is no command to go back, so commit first: `eject` refuses to run with uncommitted changes.
 `eject --dry-run` lists the files it would write.

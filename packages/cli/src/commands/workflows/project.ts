@@ -1,20 +1,21 @@
 import { relative, resolve } from "node:path";
-import { FlamingoError, SITE_AUTHORING_HINT, type SiteProjectManifest } from "@flamingo/protocol";
+import { FlamingoError, SITE_AUTHORING_HINT } from "@flamingo/protocol";
 import { printJson, requireSiteId, type CliArgs, type CliCommand } from "../../cli-command.ts";
 import {
   initProject,
   listTemplates,
+  loadProject,
   findSeedFile,
   loadSeedDocuments,
   NO_SITE_TEMPLATE,
   seedProject,
 } from "../../project.ts";
-import { readProjectManifestOnly } from "../../project/build.ts";
+import type { LoadedProject } from "../../project/types.ts";
 
 /** From a new project to a deployed site. */
-function nextSteps(dir: string, manifest: SiteProjectManifest | undefined): string[] {
-  const seed = manifest?.seed === undefined ? "" : " --seed";
-  const bound = Object.keys(manifest?.bindings ?? {}).length > 0;
+function nextSteps(dir: string, project: LoadedProject): string[] {
+  const seed = project.seedPath === undefined ? "" : " --seed";
+  const bound = Object.keys(project.bindings).length > 0;
   return [
     ...(dir ? [`cd ${dir}`] : []),
     `npx @semistrict/flamingo dev${seed}  (${
@@ -66,11 +67,11 @@ const initCommand: CliCommand = {
       template: templateOption(options),
       force: options.force === true,
     });
-    const manifest = (await readProjectManifestOnly(targetDir))?.manifest;
+    const project = await loadProject(targetDir);
     printJson(ctx.io, {
       ...result,
-      ...(manifest?.site ? { siteAuthoring: { guide: SITE_AUTHORING_HINT } } : {}),
-      next: nextSteps(relative(ctx.cwd, targetDir), manifest),
+      ...(project.siteDir ? { siteAuthoring: { guide: SITE_AUTHORING_HINT } } : {}),
+      next: nextSteps(relative(ctx.cwd, targetDir), project),
     });
   },
 };

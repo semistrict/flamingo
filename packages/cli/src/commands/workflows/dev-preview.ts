@@ -134,7 +134,7 @@ export const devPreviewCommand: CliCommand = {
   options: {
     ...previewOptions,
     "data-dir": { type: "string", valueName: "dir", description: "The --data-dir that `flamingo dev` was started with" },
-    "site-dir": { type: "string", valueName: "dir", description: "Static site directory (default: site.dir in flamingo.jsonc or site/)" },
+    "site-dir": { type: "string", valueName: "dir", description: "Static site directory (default: site.dir in flamingo.jsonc, or site/, or pages/)" },
     upstream: { type: "string", valueName: "url", description: "Local dev server to render from (e.g. http://localhost:5173)" },
     "no-build": { type: "boolean", description: "Skip running site.build from flamingo.jsonc first" },
     seed: { type: "boolean", description: "Insert missing records from seed.jsonc / seed.json first" },

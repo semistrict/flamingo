@@ -23,7 +23,7 @@ const devCommand: CliCommand = {
   category: CATEGORY,
   summary: "Run a local SQLite Flamingo emulator serving your project directory directly with multi-user testing and optional HMR proxy",
   description:
-    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves site.dir straight from disk, compiling an app.jsx or app.tsx in memory (or proxies --upstream http://localhost:5173 for HMR, a server that dev.command in flamingo.jsonc can start), and loads flamingo.rules / flamingo.jsonc / apis/* in-process. Saving a file of the site reloads the pages that are open, and saving rules or APIs loads them again. What does not compile is listed here and on the page, with its file and line. `flamingo dev preview` takes a screenshot of a page with the Chrome on this machine. The emulator cannot run code: stored bindings, schedules and code_execute need a deployed site. When the page looks right, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
+    "Starts an in-process local Flamingo emulator (exact same Durable Objects, Security Rules, LiveQuery WebSockets, Cap'n Web /rpc, /mcp, and sandboxed /sites/* shell) persisting data in ~/.flamingo/emulator/<project>/. Serves site.dir straight from disk, building a site in React in memory (or proxies --upstream http://localhost:5173 for HMR, a server that dev.command in flamingo.jsonc can start), and loads flamingo.rules / flamingo.jsonc / apis/* in-process. Saving a file of the site reloads the pages that are open, and saving rules or APIs loads them again. What does not compile is listed here and on the page, with its file and line. `flamingo dev preview` takes a screenshot of a page with the Chrome on this machine. The emulator cannot run code: stored bindings, schedules and code_execute need a deployed site. When the page looks right, run `npx @semistrict/flamingo deploy` (or `git push`) to deploy to production.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     port: { type: "string", valueName: "port", description: "Port to listen on (default: 8787; use 0 for any free port)" },
@@ -38,7 +38,7 @@ const devCommand: CliCommand = {
     "site-dir": {
       type: "string",
       valueName: "dir",
-      description: "Override static site directory served from disk (default: site.dir in flamingo.jsonc or site/)",
+      description: "Override static site directory served from disk (default: site.dir in flamingo.jsonc, or site/, or pages/)",
     },
     "no-build": { type: "boolean", description: "Skip running site.build from flamingo.jsonc on startup" },
     seed: { type: "boolean", description: "Insert missing records from seed.jsonc / seed.json on startup" },

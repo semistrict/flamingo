@@ -167,7 +167,7 @@ describe("planSiteBuild", () => {
   });
 
   it("leaves the project's own files out of a site.dir of '.', in Git and in a build", async () => {
-    await write({ "flamingo.jsonc": manifest({ dir: "." }), "flamingo.rules": "", "bindings/a.ts": "", "index.html": "hi", "docs/flamingo.jsonc": "{}" });
+    await write({ "flamingo.jsonc": manifest({ dir: "." }), "flamingo.rules": "", "bindings/a.ts": "export default class A {}", "index.html": "hi", "docs/flamingo.jsonc": "{}" });
     await commitAll();
     expect(await plan()).toBeNull();
     expect(await plan({ pushRef: null })).toMatchObject({ files: [{ path: "docs/flamingo.jsonc" }, { path: "index.html" }] });

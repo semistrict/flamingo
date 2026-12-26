@@ -1,10 +1,7 @@
-// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
 // Its bindings need a deployed site: npx @semistrict/flamingo deploy --create --seed
 {
-  "schemaVersion": 1,
-  "name": "issue-tracker",
+  "name": "Issue Tracker",
   "description": "A keyboard-first issue tracker whose writes all go through a stored binding.",
-  "rules": "flamingo.rules",
   // The latest issues by number, read a page at a time however many there are.
   "indexes": [{ "name": "issues_number", "collection": "issues", "fields": [{ "field": "number", "dir": "desc" }] }],
   // Equality filters on these fields are index-served (nothing is indexed unless declared).
@@ -16,20 +13,4 @@
   "fullTextFields": [
     { "match": "issues/{issueId}", "fields": ["title", "description", "identifier"], "unencrypted": true },
   ],
-  "site": {
-    "dir": "pages",
-    "theme": "inherit",
-    // Optional per-route titles (non-root pages also turn `title` into a unique changeable `slug` with 308 redirects).
-    "routes": {
-      "/": { "title": "Issue Tracker" },
-    },
-  },
-  // Stored bindings: what the page (db.env()) and agents' code_execute use as env.TRACKER, as live objects.
-  "bindings": {
-    "TRACKER": {
-      "description": "The issue tracker as objects: teams, cycles and issues whose methods you call (file, edit, move, assign, comment, delete, carry over a cycle).",
-      "source": "bindings/tracker.ts",
-    },
-  },
-  "seed": "seed.jsonc",
 }

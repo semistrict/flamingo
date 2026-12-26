@@ -1,0 +1,4 @@
+# The plugins for Vite can also have those for other bundlers, which nobody needs here.
+autoInstallPeers: false
+# No links: the CLI moves the directory once everything is in it.
+nodeLinker: hoisted

@@ -150,11 +150,13 @@ Every Flamingo Site has a built-in Git Smart HTTP repository. All site code and 
 
 ```text
 my-app/
-├── flamingo.jsonc      # Portable JSONC manifest (comments + trailing commas allowed)
+├── flamingo.jsonc      # The site's name, and what the files do not say (comments + trailing commas allowed)
 ├── flamingo.rules      # Plain-text Flamingo Security Rules
-├── site/               # The site's page (or custom site.dir / build output)
-│   ├── app.jsx         # The page, in React (or index.html)
-│   └── app.css
+├── pages/              # Each file is a page, in React
+│   ├── index.tsx       # /
+│   └── tasks.$id.tsx   # /tasks/42
+├── components/         # What the pages import, as "@/components/task-row"
+├── lib/
 ├── apis/               # Optional: one <id>.jsonc file per outside API -> matched as flamingo:apis/<id>
 │   └── github.jsonc
 ├── bindings/           # Optional: stored bindings' TypeScript modules -> matched as flamingo:bindings/<NAME>
@@ -163,13 +165,17 @@ my-app/
 └── .flamingo.json      # Local target binding ({ server, org, site }) — git-excluded automatically
 ```
 
-Example `flamingo.jsonc`:
+**Everything in its usual place needs no configuration.** Flamingo finds `pages/` (or `site/`, for plain HTML and other files), `flamingo.rules`, `apis/`, `seed.jsonc`, and each binding in `bindings/`: `guest-list.ts` is `env.GUEST_LIST`, described by the comment on its class. So a whole manifest is often this:
+
+```jsonc
+{ "name": "agent-board", "description": "What our agents are working on." }
+```
+
+What else it can say:
 
 ```jsonc
 {
-  "schemaVersion": 1,
   "name": "agent-board",
-  "rules": "flamingo.rules",
   // Ordered indexes: with one, a list of any length is read only a page at a time.
   "indexes": [
     { "name": "latest", "collection": "channels/{channelId}/threads", "fields": [{ "field": "createdAt", "dir": "desc" }] },
@@ -183,24 +189,16 @@ Example `flamingo.jsonc`:
     { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title"] },
   ],
   "site": {
-    "dir": "site",
-    // Optional command that generates `dir`, run by `deploy` (and `dev` without `--upstream`)
+    // Only with a build of your own: the command that `deploy` runs, and the directory it writes to
     // "build": "pnpm build",
-    "spa": true,
+    // "dir": "dist",
     "hideChrome": false,
     "theme": "inherit", // "inherit" | "flamingo" | "none"
-  },
-  // Either a directory ("apis") of <id>.jsonc files or an inline { "<id>": { ... } } map
-  "apis": "apis",
-  // Stored bindings: env.<NAME> in code_execute and db.env() (see code.md)
-  "bindings": {
-    "TASKS": { "description": "Tasks, as objects.", "source": "bindings/tasks.ts" },
   },
   // Optional declarative cron schedules for stored bindings
   // "schedules": [{ "name": "nightly", "bindingName": "TASKS", "method": "sweep", "schedule": "0 3 * * *" }],
   // Optional calls to stored bindings when documents are written, or when a time they hold comes
   // "triggers": [{ "name": "reminders", "match": "tasks/{task}", "at": "remindAt", "bindingName": "TASKS", "method": "onReminder" }],
-  "seed": "seed.jsonc",
   // Optional local dev overrides (ignored by production `deploy`)
   "dev": {
     // A dev server that serves the pages, and the command that starts it (`dev` also stops it)
@@ -271,15 +269,15 @@ npx @semistrict/flamingo seed ./my-app [--dry-run]
 
 ### Using npm packages: `eject`
 
-A site in built-in React (`site/app.jsx` or `site/routes/`) can import its own files and the [packages Flamingo has](react.md#charts-and-icons).
-Each `dev` and `deploy` builds it with a project that you do not see.
-When it needs an npm package, `eject` writes that project out:
+A site in built-in React can import its own files and the [packages Flamingo has](react.md#more-built-in-packages).
+Each `dev` and `deploy` writes out a whole Vite project in a temporary directory, builds it, and takes it away again.
+When the site needs an npm package, `eject` writes the same project into your directory, to keep:
 
 ```sh
 npx @semistrict/flamingo eject --dry-run   # list what it would write
 npx @semistrict/flamingo eject
-npm install
-npm install date-fns                       # any package you like
+pnpm install
+pnpm add date-fns                          # any package you like
 npx @semistrict/flamingo dev               # starts Vite too
 git add -A && git commit -m "Eject"
 npx @semistrict/flamingo deploy            # runs that build from now on
@@ -287,8 +285,9 @@ npx @semistrict/flamingo deploy            # runs that build from now on
 
 - **There is no way back but Git.** `eject` refuses to run with uncommitted changes, without an app, and when the project already has a `package.json` or a `site.build`.
 - **Your code stays as it is.** `flamingo/react` is now an npm package, with the same imports.
-- **What it writes:** `package.json`, `vite.config.js`, `site/index.html`, and `site/main.jsx`, which mounts the app. With documents in MDX or with `routes/`, Vite gets a plugin for them. It sets `site.dir`, `site.build` and `dev` in `flamingo.jsonc`, and adds `node_modules/` and `dist/` to `.gitignore`. It installs and commits nothing.
-- **Other files in `site/`** keep their addresses: images, and pages of plain HTML such as `site/report.html`.
+- **What it writes:** `package.json`, `vite.config.js`, `tsconfig.json`, `tailwind.css`, an `index.html`, and `app.tsx` and `main.tsx`, which start the app. `pnpm dev` and `pnpm build` (Vite, then TypeScript) are its scripts. It sets `site.dir`, `site.build` and `dev` in `flamingo.jsonc`, and adds `node_modules/` and `dist/` to `.gitignore`. It installs and commits nothing.
+- **Other package managers** work too: change `site.build` and `dev.command` in `flamingo.jsonc`.
+- **Other files in `pages/` or `site/`** keep their addresses: images, and pages of plain HTML such as `pages/report.html`.
 - **Plain `git push`** still builds first, in your working directory: it has to hold the commit as it is.
 - **Updates are yours now.** The project keeps its versions of React and `flamingo/react` until you change them in `package.json`.
 - **Vite's port** is 5173. If something else uses it, change it in both `dev.command` and `dev.upstream`.

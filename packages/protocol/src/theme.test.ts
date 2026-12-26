@@ -34,7 +34,7 @@ describe("org theme UI kit discovery", () => {
 
   it("guides coding agents toward React and its components, and has classes for plain HTML", () => {
     for (const text of [SITE_AUTHORING_HINT, SITE_THEME_GUIDE]) {
-      for (const token of ["site/app.jsx", "flamingo/react", "`Select`", "`Dialog`", "`Code`", "`confirm()`", "/__flamingo/ui.css"]) {
+      for (const token of ["`pages/", "flamingo/react", "`Select`", "`Dialog`", "`Code`", "`confirm()`", "/__flamingo/ui.css"]) {
         expect(text).toContain(token);
       }
       expect(text).not.toMatch(/<fl-|ui\.js|\/npm\//);

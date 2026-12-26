@@ -10,16 +10,13 @@ let projectDir: string;
 let events: SiteCompileEvent[];
 let site: LocalSite;
 
+const siteIn = (dir: string) =>
+  new LocalSite({ siteDir: join(projectDir, dir), projectDir, siteName: "tasks", reloads: true, onCompile: (event) => events.push(event) });
+
 beforeEach(async () => {
   projectDir = await mkdtemp(join(tmpdir(), "flamingo-local-site-"));
   events = [];
-  site = new LocalSite({
-    siteDir: join(projectDir, "site"),
-    projectDir,
-    siteName: "tasks",
-    reloads: true,
-    onCompile: (event) => events.push(event),
-  });
+  site = siteIn("site");
 });
 afterEach(() => rm(projectDir, { recursive: true, force: true }));
 
@@ -67,18 +64,19 @@ describe("an app's files", () => {
     expect((await get("/"))!.app!.entry).not.toBe(before!.app!.entry);
   });
 
-  it("can be nothing but routes, whose types an editor finds beside the project", async () => {
+  it("are its pages, whose types an editor finds beside the project", async () => {
+    site = siteIn("pages");
     await write({
-      "flamingo.jsonc": APP["flamingo.jsonc"],
-      "site/routes/__root.jsx": `import { createRootRoute } from "flamingo/router";\nexport const Route = createRootRoute();\n`,
-      "site/routes/tasks.$id.jsx": `import { createFileRoute } from "flamingo/router";\nexport const Route = createFileRoute("/tasks/$id")({ component: () => null });\n`,
+      "flamingo.jsonc": `{ "site": { "dir": "pages" } }`,
+      "pages/__root.jsx": `import { createRootRoute } from "flamingo/router";\nexport const Route = createRootRoute();\n`,
+      "pages/tasks.$id.jsx": `import { createFileRoute } from "flamingo/router";\nexport const Route = createFileRoute("/tasks/$id")({ component: () => null });\n`,
     });
     expect(await get("/tasks/42")).toHaveProperty("app");
     // Nothing lands in a project whose editor has nothing yet.
     expect(existsSync(join(projectDir, ".flamingo"))).toBe(false);
-    await write({ ".flamingo/.gitignore": "*", "site/routes/index.jsx": `import { createFileRoute } from "flamingo/router";\nexport const Route = createFileRoute("/")({ component: () => null });\n` });
+    await write({ ".flamingo/.gitignore": "*", "pages/index.jsx": `import { createFileRoute } from "flamingo/router";\nexport const Route = createFileRoute("/")({ component: () => null });\n` });
     expect(await get("/")).toHaveProperty("app");
-    expect(await readFile(join(projectDir, ".flamingo/site/routeTree.gen.ts"), "utf8")).toContain("../../site/routes/tasks.$id");
+    expect(await readFile(join(projectDir, ".flamingo/site/routeTree.gen.ts"), "utf8")).toContain("../../pages/tasks.$id");
   });
 
   it("leaves what site.build writes as it is", async () => {
@@ -144,6 +142,9 @@ describe("a file that is being saved", () => {
   });
 });
 
+/** What waits for builds, which take more than the usual second when other tests run beside them. */
+const eventually = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 15_000 });
+
 describe("watching", () => {
   let seen: string[];
   let watcher: ChangeWatcher;
@@ -158,7 +159,31 @@ describe("watching", () => {
   };
   afterEach(() => watcher.close());
   /** The watcher has seen the files as they are now. */
-  const settled = () => vi.waitFor(async () => expect(watcher.revision).toBe((await site.watched()).revision));
+  const settled = () => eventually(async () => expect(watcher.revision).toBe((await site.watched()).revision));
+
+  it("follows the files beside the site that its app uses, from when it uses them", async () => {
+    const card = (text: string) => `export default () => <p>${text}</p>;\n`;
+    await write({ "flamingo.jsonc": "{}", "README.md": "", "components/card.jsx": card("one"), "site/app.jsx": card("alone") });
+    await site.build();
+    await watch();
+    await write({ "components/card.jsx": card("two!") });
+    await settled();
+    expect(seen).toEqual([]);
+
+    await write({ "site/app.jsx": `import Card from "@/components/card";\nimport { NAME } from "@/lib/name";\nexport default () => <Card>{NAME}</Card>;\n` });
+    await eventually(() => expect(events).toMatchObject([{ ok: false, errors: [{ message: "There is no file 'lib/name'." }] }]));
+    await write({ "lib/name.js": `export const NAME = "one";\n` });
+    await eventually(() => expect(events.at(-1)).toEqual({ ok: true }));
+    await settled();
+    const before = await get("/");
+    const count = seen.length;
+    await write({ "components/card.jsx": card("three") });
+    await eventually(() => expect(seen).toHaveLength(count + 1));
+    expect((await get("/"))!.app!.entry).not.toBe(before!.app!.entry);
+    await write({ "README.md": "Not the site's" });
+    await settled();
+    expect(seen).toHaveLength(count + 1);
+  });
 
   it("announces each change of the site and its settings once, whatever the kind of site", async () => {
     await write({ "flamingo.jsonc": "{}", "site/index.html": "one" });
@@ -166,9 +191,9 @@ describe("watching", () => {
     expect(seen).toEqual([]);
 
     await write({ "site/index.html": "two!" });
-    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    await eventually(() => expect(seen).toHaveLength(1));
     await write({ "flamingo.jsonc": `{ "site": { "hideChrome": true } }` });
-    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await eventually(() => expect(seen).toHaveLength(2));
     // In a directory that was not there before.
     await write({ "site/deep/er/page.html": "new" });
     await settled();
@@ -183,7 +208,7 @@ describe("watching", () => {
     await watch();
     await write({ "site/node_modules/a.js": "changed", "notes.txt": "changed", "site/.index.html.swp": "x" });
     await write({ "site/index.html": "two!" });
-    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    await eventually(() => expect(seen).toHaveLength(1));
     await settled();
     expect(seen).toHaveLength(1);
   });
@@ -192,7 +217,7 @@ describe("watching", () => {
     await write({ "flamingo.jsonc": `{ "site": { "build": "true" } }`, "site/index.html": "one" });
     await watch();
     await rm(join(projectDir, "site"), { recursive: true });
-    await vi.waitFor(async () => expect((await site.watched()).revision).toBeNull());
+    await eventually(async () => expect((await site.watched()).revision).toBeNull());
     await write({ "site/index.html": "two!" });
     await settled();
     await write({ "site/index.html": "three" });

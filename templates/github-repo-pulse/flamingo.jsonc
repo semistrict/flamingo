@@ -1,17 +1,7 @@
-// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
 // Run locally: npx @semistrict/flamingo dev --seed  |  Deploy via Git: npx @semistrict/flamingo deploy --create --seed
 {
-  "schemaVersion": 1,
-  "name": "github-repo-pulse",
+  "name": "GitHub Repo Pulse",
   "description": "Pull requests, issues and releases of a GitHub repository, as the person looking at it.",
-  "rules": "flamingo.rules",
-  "site": {
-    "dir": "pages",
-    "theme": "inherit",
-    "routes": {
-      "/": { "title": "GitHub Repo Pulse" },
-    },
-  },
   "apis": {
     "github": {
       "name": "GitHub",
@@ -19,5 +9,4 @@
       "auth": { "type": "connection", "name": "github", "scopes": ["repo", "read:user"] },
     },
   },
-  "seed": "seed.jsonc",
 }

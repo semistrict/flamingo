@@ -50,8 +50,8 @@ export interface StartEmulatorOptions {
   projectDir?: string;
   /**
    * Optional local directory of the site's files, served straight from disk (zero DB/Git upload on save).
-   * With an `app.jsx` or `app.tsx` in it, and no `site.build` in `projectDir`, it is an app in built-in
-   * React, built when a page is asked for.
+   * With an `index.tsx` or an `app.jsx` in it, and no `site.build` in `projectDir`, it is an app in
+   * built-in React, built when a page is asked for.
    */
   siteDir?: string;
   /** Reload open pages whenever a file of `siteDir` is saved. */
@@ -355,7 +355,6 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       ? new ChangeWatcher(
           () => localSite.watched(),
           async (revision) => {
-            await localSite.build();
             for (const shell of waitingShells) shell.send(revision);
           },
         )

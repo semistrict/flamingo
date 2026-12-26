@@ -25,7 +25,7 @@ async function board({ seed = false } = {}) {
     rules: RULES,
     indexes: manifest.indexes ?? [],
     indexedFields: manifest.indexedFields ?? [],
-    bindings: { BOARD: { description: manifest.bindings!.BOARD!.description, source: BOARD_SOURCE } },
+    bindings: { BOARD: { source: BOARD_SOURCE } },
     triggers: manifest.triggers ?? [],
   });
   if (seed) {

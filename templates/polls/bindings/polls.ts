@@ -16,7 +16,7 @@
 import { RpcTarget } from "cloudflare:workers";
 
 /** A poll at a glance, as the caller sees it. */
-interface PollSummary {
+export interface PollSummary {
   id: string;
   question: string;
   choices: string[];
@@ -213,7 +213,7 @@ class Following extends RpcTarget {
   }
 }
 
-/** Polls: open one, vote once each (changing your vote is fine), see the totals. Nobody reads the ballots. */
+/** Polls as objects: open one, vote once each (voting again changes your vote), see the totals, close your own. Nobody reads the ballots. */
 export default class Polls {
   declare private env: BindingEnv;
 

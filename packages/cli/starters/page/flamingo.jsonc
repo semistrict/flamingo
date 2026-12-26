@@ -1,12 +1,5 @@
-// Flamingo site project manifest (JSONC — comments and trailing commas are supported).
 // Run locally: npx @semistrict/flamingo dev  |  Deploy via Git: npx @semistrict/flamingo deploy --create
 {
-  "schemaVersion": 1,
   "name": "page",
   "description": "One page that stores nothing: a document, a report or an explanation.",
-  "rules": "flamingo.rules",
-  "site": {
-    "dir": "site",
-    "theme": "inherit", // "inherit" | "flamingo" | "none"
-  },
 }

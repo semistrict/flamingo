@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
-import { entryName, ICON_TYPES, KIT_SPECIFIERS, VITE_PLUGIN, type KitSpecifier } from "./entries.ts";
+import { AMBIENT_TYPES, entryName, ICON_TYPES, KIT_SPECIFIERS, TAILWIND, VITE_PLUGIN, type KitSpecifier } from "./entries.ts";
 import type { ModeManifest, RuntimeManifest } from "./manifest.ts";
 
 const REPOSITORY = resolve(import.meta.dirname, "../../../..");
@@ -20,11 +20,17 @@ export async function writeNpmPackage(outdir: string, dist: string, manifest: Ru
   cpSync(join(dist, icons), join(outdir, icons), { recursive: true });
   for (const name of [...KIT_SPECIFIERS.map(entryName), ICON_TYPES.name, VITE_PLUGIN.name]) cpSync(join(dist, "types", `${name}.d.ts`), join(outdir, `${name}.d.ts`));
   await build({ entryPoints: { [VITE_PLUGIN.name]: VITE_PLUGIN.source }, outdir, bundle: true, format: "esm", platform: "node", target: "node22", external: ["@tanstack/*"] });
+  cpSync(join(dist, "types", AMBIENT_TYPES), join(outdir, AMBIENT_TYPES));
+  cpSync(join("src", TAILWIND), join(outdir, TAILWIND));
   cpSync(join(REPOSITORY, "LICENSE"), join(outdir, "LICENSE"));
   cpSync("README.md", join(outdir, "README.md"));
   writeFileSync(join(outdir, "THIRD_PARTY_NOTICES.txt"), noticesOf(metafiles));
   writeFileSync(join(outdir, "package.json"), `${JSON.stringify(packageJson(manifest), null, 2)}\n`);
 }
+
+/** What `flamingo/vite` and `flamingo/tailwind.css` load, which only a project of pages has. */
+const { "@tanstack/router-generator": generator, "@tanstack/router-plugin": routerPlugin, tailwindcss } = pkg.devDependencies;
+const BUILD_PEERS = { "@tanstack/router-generator": generator, "@tanstack/router-plugin": routerPlugin, tailwindcss };
 
 const fileOf = ({ imports, packages }: ModeManifest, specifier: KitSpecifier) => `./${imports[specifier] ?? packages[specifier]!.file}`;
 
@@ -37,7 +43,7 @@ function packageJson({ production, development }: RuntimeManifest) {
     homepage: "https://flamingo.semistrict.com/docs",
     repository: { type: "git", url: "git+https://github.com/semistrict/flamingo.git", directory: "packages/react" },
     type: "module",
-    sideEffects: false,
+    sideEffects: ["*.css"],
     exports: {
       ...Object.fromEntries(
         KIT_SPECIFIERS.map((specifier) => [
@@ -47,9 +53,12 @@ function packageJson({ production, development }: RuntimeManifest) {
       ),
       "./icons/*": { types: `./${ICON_TYPES.name}.d.ts`, default: `./${production.icons.dir}/*.js` },
       "./vite": { types: `./${VITE_PLUGIN.name}.d.ts`, default: `./${VITE_PLUGIN.name}.js` },
+      "./tailwind.css": `./${TAILWIND}`,
+      "./types": { types: `./${AMBIENT_TYPES}` },
       "./package.json": "./package.json",
     },
-    peerDependencies: pkg.peerDependencies,
+    peerDependencies: { ...pkg.peerDependencies, ...BUILD_PEERS },
+    peerDependenciesMeta: Object.fromEntries(Object.keys(BUILD_PEERS).map((name) => [name, { optional: true }])),
   };
 }
 

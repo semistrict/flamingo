@@ -37,11 +37,11 @@ export interface ExtractOptions {
   cacheDir: string;
 }
 
-/** What `flamingo.jsonc` says of the template. The first page's title names the sites made from it. */
+/** What `flamingo.jsonc` says of the template. Its name is that of the sites made from it. */
 function describeTemplate(name: string, manifest: SiteProjectManifest): SiteTemplate {
   return {
     name,
-    title: manifest.site?.routes?.["/"]?.title ?? manifest.name ?? name,
+    title: manifest.name ?? name,
     description: manifest.description ?? "",
   };
 }

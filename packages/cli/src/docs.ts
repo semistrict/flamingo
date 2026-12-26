@@ -213,11 +213,11 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 
 ## 4. Git-Backed Site Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps
 
-Every Flamingo Site has a built-in Git repository, a sandboxed live web app, and an isolated Database (\`site.db\` / \`env.DB\`). Define your site in a Git-friendly JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`site/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`):
+Every Flamingo Site has a built-in Git repository, a sandboxed live web app, and an isolated Database (\`site.db\` / \`env.DB\`). Define your site in a Git-friendly JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`pages/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`). Each is found by its name: \`flamingo.jsonc\` needs only a \`name\`, and says nothing of pages or bindings:
 
-- \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and \`site/app.jsx\`, a page in React. For a document or report that stores nothing, add \`--template page\`; \`init --list-templates\` lists the rest
+- \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and \`pages/\`, two pages in React and TypeScript. For a document or report that stores nothing, add \`--template page\`; \`init --list-templates\` lists the rest
 - \`npx @semistrict/flamingo clone <site> ./my-app\` — clone a live site's Git repository and link \`.flamingo.json\`
-- \`npx @semistrict/flamingo dev [dir]\` — run the local SQLite Flamingo emulator serving \`site/\` straight from disk with multi-user testing
+- \`npx @semistrict/flamingo dev [dir]\` — run the local SQLite Flamingo emulator, which shows the site straight from disk with multi-user testing
 - \`npx @semistrict/flamingo dev preview [dir] --out page.png\` — screenshot a local page with the Chrome on this machine (\`--route\`, \`--device mobile\`, \`--color-scheme light\`, \`--actions\`)
 - **Look before you deploy:** use \`dev\` and \`dev preview\` until the page is right, on desktop and mobile. Deploying puts it in front of the whole organization.
 - \`npx @semistrict/flamingo deploy [dir]\` — push Git source (activating rules/indexes/APIs/bindings/schedules/triggers), then run \`site.build\` if there is one, store its output as a build and make it live (\`--create\`, \`--seed\`, \`--dry-run\`)
@@ -236,14 +236,15 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
   - \`npx @semistrict/flamingo site preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
   - Preview unsaved draft HTML before writing: \`npx @semistrict/flamingo site preview --html '<!doctype html>...' --out draft.png\` (with \`--site\` to run inside that site's sandbox, or standalone without \`--site\`)
 - **Give the site its preview image** on the Console's home page, after each deploy that changes how it looks: \`npx @semistrict/flamingo dev preview --out preview.png\`, look at it, then \`npx @semistrict/flamingo site set-preview preview.png\`. Everyone who can open the site sees it, so show no private data.
-- **Local dev & Git deploy:** Edit \`site/\`, \`flamingo.rules\`, \`flamingo.jsonc\`, \`apis/*.jsonc\`, and \`bindings/*.ts\` locally, test against the SQLite emulator with \`npx @semistrict/flamingo dev\`, and commit + run \`npx @semistrict/flamingo deploy\`, which builds the site, pushes, and activates both atomically. A plain \`git push\` of a site in React needs the hook that \`init\`, \`clone\` and \`deploy\` install; \`npx @semistrict/flamingo git install-hook\` adds it to any other clone.
+- **Local dev & Git deploy:** Edit \`pages/\`, \`flamingo.rules\`, \`flamingo.jsonc\`, \`apis/*.jsonc\`, and \`bindings/*.ts\` locally, test against the SQLite emulator with \`npx @semistrict/flamingo dev\`, and commit + run \`npx @semistrict/flamingo deploy\`, which builds the site, pushes, and activates both atomically. A plain \`git push\` of a site in React needs the hook that \`init\`, \`clone\` and \`deploy\` install; \`npx @semistrict/flamingo git install-hook\` adds it to any other clone.
 - **Media & large binaries belong in \`$asset\`, never Git:** Git enforces a **2 MiB per-file limit** (source code, HTML/CSS/JS, config, and small static UI assets only). Upload videos, audio, PDFs, large images, and user files with \`npx @semistrict/flamingo assets put\` (or \`assets_write\` / \`Asset.fromFile()\`), store \`{ "$asset": "ast_..." }\` on a record, and pass the expanded \`record.data.<field>.url\` directly to \`<video src>\`, \`<audio src>\`, or \`<img src>\` — download URLs live on Flamingo's own origin (\`/v1/assets/get/...\`, allowed by sandbox CSP \`'self'\`) and support full HTTP \`Range\` (\`206\`) scrubbing up to 5 GiB.
 - Inside a hosted page:
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
-  - **Write it in React** as \`site/app.jsx\` (or \`app.tsx\`): no \`package.json\`, nothing to install, no build to set up. It may import \`react\`, \`flamingo/react\`, \`flamingo/charts\`, \`flamingo/icons/<name>\`, the other packages below, and its own files. \`dev\` and \`deploy\` build it, on this machine, and report mistakes with file and line; \`deploy\` then pushes nothing. See \`npx @semistrict/flamingo docs react\`.
+  - **Write it in React and TypeScript** as \`pages/index.tsx\`, with what it is made of in \`components/\` and \`lib/\`, imported as \`@/components/task-row\`: no \`package.json\`, nothing to install, no build to set up. It may import \`react\`, \`flamingo/react\`, \`flamingo/charts\`, \`flamingo/icons/<name>\`, the other packages below, and its own files. \`dev\` and \`deploy\` build it, on this machine, and report mistakes with file and line. \`deploy\` also checks the types, and pushes nothing if something is wrong. See \`npx @semistrict/flamingo docs react\`.
   - \`useSite()\` gives \`db\` and \`site\` as the current viewer; \`useLive("tasks", { orderBy, limit })\` gives records that stay up to date; \`useAction(fn)\` runs a write and shows its failure.
-  - Use the components of \`flamingo/react\` (\`Page\`, \`Stack\`, \`Card\`, \`Button\`, \`Field\`, \`Input\`, \`Select\`, \`Dialog\`, \`DropdownMenu\`, \`Tabs\`, \`Table\`, \`Badge\`, \`Markdown\`, \`Code\`, \`Diagram\`, \`toast()\`, \`confirm()\`) before writing your own. Their parts and props are those of shadcn/ui's Base UI components (\`CardHeader\`, \`DialogContent\`, \`onValueChange\`, \`render={<Button />}\`), without Tailwind.
-  - An app with several pages has a file for each in \`site/routes/\`, with \`flamingo/router\` (TanStack Router): \`__root.jsx\` (\`export const Route = createRootRoute({ component: Layout })\`, whose \`Layout\` renders \`<Outlet />\`) is around them all and takes the place of \`app.jsx\`; \`index.jsx\` is \`/\`; \`tasks.$id.jsx\` (\`export const Route = createFileRoute("/tasks/$id")({ component: Task })\`) is \`/tasks/42\`. Link with \`<Link to="/tasks/$id" params={{ id }}>\`. Nothing has to be registered or generated. One page that keeps a choice in its address needs only \`useLocation()\`.
+  - Use the components of \`flamingo/react\` (\`Page\`, \`Stack\`, \`Card\`, \`Button\`, \`Field\`, \`Input\`, \`Select\`, \`Dialog\`, \`DropdownMenu\`, \`Tabs\`, \`Table\`, \`Badge\`, \`Markdown\`, \`Code\`, \`Diagram\`, \`toast()\`, \`confirm()\`) before writing your own. Their parts and props are those of shadcn/ui's Base UI components (\`CardHeader\`, \`DialogContent\`, \`onValueChange\`, \`render={<Button />}\`).
+  - For layout and looks of your own, use Tailwind's utilities (\`className="grid gap-3 sm:grid-cols-2"\`), with the theme's colors (\`bg-card\`, \`text-muted-foreground\`, \`bg-primary\`). They work without any setup: write no stylesheet. \`animate-rise\` (with \`stagger\` in a list), \`animate-pop\` and \`animate-fade\` are for what appears, sparingly.
+  - Each file in \`pages/\` is a page, with \`flamingo/router\` (TanStack Router): \`index.tsx\` is \`/\`, and \`tasks.$id.tsx\` (\`export const Route = createFileRoute("/tasks/$id")({ component: Task })\`, which reads \`Route.useParams()\`) is \`/tasks/42\`. Link with \`<Link to="/tasks/$id" params={{ id }}>\`. Nothing has to be registered or generated. Only pages that share something, such as a sidebar, need a \`__root.tsx\` (\`createRootRoute({ component: Layout })\`, whose \`Layout\` renders \`<Outlet />\`).
   - People: \`<UserPicker value={task.data.assignee} onValueChange={(assignee) => save({ assignee })} />\` from \`flamingo/combobox\` chooses someone of the organization. From \`flamingo/react\`, \`<User of={task.data.assignee} none="Unassigned" />\` shows them, \`<WhoIsHere />\` who else has the page open, and \`usePeople()\` lists them. Comments are \`<Comment by={data.author} at={createdAt}>{data.body}</Comment>\` and \`<CommentForm onSend={(body) => …} />\`.
   - Also there: \`PageHeader\`, \`Alert\`, \`<LiveStatus of={tasks} />\`, \`Sidebar\` (a panel on phones), \`useApi("github")\` with \`<ConnectApi api={github} />\` for outside APIs, and the class \`fl-muted\` for secondary text.
   - Charts come from \`flamingo/charts\` (\`<Chart type="line" data={rows} x="month" y="total" series="team" aria-label="…" />\`; also \`bar\`, \`area\`, \`donut\`, \`Sparkline\`), and icons from \`flamingo/icons/<name>\` (\`import Rocket from "flamingo/icons/rocket"\`, named as on lucide.dev/icons). Do not draw either by hand.
@@ -252,7 +253,7 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
   - Text that people format is written in \`<Editor value={notes} onChange={setNotes} />\` from \`flamingo/editor\`. It takes and gives Markdown: store that, and show it with \`<Markdown>\`. Plain text needs only \`Textarea\`.
   - What people drag is \`flamingo/sortable\`: \`<Board columns items columnOf onMove>\` for cards in columns, \`<SortableList items onMove>\` for a list, and \`rankBetween(previous?.data.rank, next?.data.rank)\` for the field to store and to sort by. Do not write drag and drop yourself.
   - 3D is \`flamingo/3d\`: \`<Scene aria-label="…"><Model src={chair} /></Scene>\` with \`import chair from "./chair.glb"\` (or \`src={record.data.model}\` for an \`$asset\`), or shapes such as \`<mesh>\` in place of \`<Model>\`. Light, camera and turning are built in.
-  - A guide, a report or another long text is a document: \`site/app.mdx\` instead of \`app.jsx\`, Markdown with your components in it (\`import { OnCall } from "./on-call"\`, then \`<OnCall />\`). An app can import one too (\`import Rules from "./rules.mdx"\`). \`flamingo/mdx\` gives documents their look by itself.
+  - A guide, a report or another long text is a document in MDX, Markdown with your components in it: \`guide.mdx\` beside \`pages/\`, which a page imports (\`import Guide from "@/guide.mdx"\`, then \`<Guide />\`). \`flamingo/mdx\` gives documents their look by itself.
   - A static page can be plain \`index.html\` with \`/__flamingo/ui.css\` and its \`fl-\` classes. A script there connects with \`import { createSiteClient } from "/__flamingo/client.js"; const { db, site } = await createSiteClient();\`
   - For other npm packages, \`npx @semistrict/flamingo eject\` turns the site into a Vite project; the code stays as it is.
   - Outside React, prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs. All queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
@@ -333,21 +334,25 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
 
 ## Sandbox Rules Inside Pages
 - Pages run in an opaque-origin, network-less sandbox (no \`fetch()\`, no cookies, no \`localStorage\`/\`IndexedDB\`).
-- Write the page in React as \`site/app.jsx\`: no \`package.json\`, no build to set up. It reads and writes the database as the viewer, and live queries show changes at once:
-  \`\`\`jsx
+- Write pages in React, TypeScript and Tailwind, each a file in \`pages/\`: no \`package.json\`, no build to set up. They read and write the database as the viewer, and live queries show changes at once:
+  \`\`\`tsx
+  // pages/index.tsx, the page at /
   import { Button, Card, CardAction, CardHeader, CardTitle, Page, useAction, useLive, useSite } from "flamingo/react";
+  import { createFileRoute, Link } from "flamingo/router";
 
-  export default function App() {
+  export const Route = createFileRoute("/")({ component: Tasks });
+
+  function Tasks() {
     const { db } = useSite();
-    const tasks = useLive("tasks", { orderBy: [{ field: "createdAt", dir: "desc" }] });
-    const finish = useAction((id) => db.collection("tasks").update(id, { done: true }));
+    const tasks = useLive<{ title: string; done?: boolean }>("tasks", { orderBy: [{ field: "createdAt", dir: "desc" }] });
+    const finish = useAction((id: string) => db.collection("tasks").update(id, { done: true }));
     return (
-      <Page>
+      <Page className="flex max-w-176 flex-col gap-3">
         <title>Tasks</title>
         {tasks.records.map((task) => (
-          <Card key={task.id}>
+          <Card key={task.id} className="animate-rise">
             <CardHeader>
-              <CardTitle>{task.data.title}</CardTitle>
+              <CardTitle><Link to="/tasks/$id" params={{ id: task.id }}>{task.data.title}</Link></CardTitle>
               <CardAction><Button onClick={() => finish.run(task.id)}>Finish</Button></CardAction>
             </CardHeader>
           </Card>
@@ -356,9 +361,10 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
     );
   }
   \`\`\`
+- \`pages/tasks.$id.tsx\` is then \`/tasks/42\`, with \`createFileRoute("/tasks/$id")\` and \`Route.useParams()\`. What pages are made of goes in \`components/\` and \`lib/\`: \`import { TaskRow } from "@/components/task-row"\`.
 - It may import \`react\`, \`flamingo/react\`, \`flamingo/router\` for several pages (TanStack Router), \`flamingo/charts\` for charts, \`flamingo/icons/<name>\` for icons (named as on lucide.dev/icons), \`flamingo/table\` for records to sort, search and export, \`flamingo/csv\`, \`flamingo/command\` (command palette), \`flamingo/combobox\`, \`flamingo/calendar\` (\`DatePicker\`), \`flamingo/editor\` (formatted text, as Markdown), \`flamingo/sortable\` (boards and lists to drag), \`flamingo/3d\` (\`Scene\`, \`Model\`), and the site's own files. For other npm packages, run \`npx @semistrict/flamingo eject\`. All hooks and components: \`npx @semistrict/flamingo docs react\`.
 - React Compiler compiles the page: write plain values, and inline objects and functions, never \`useMemo\`, \`useCallback\` or \`memo\`.
-- Write a guide, a report or another long text as a document in MDX, \`site/app.mdx\` in place of \`app.jsx\`: Markdown with your components in it. An app can import one too: \`import Rules from "./rules.mdx"\`. \`flamingo/mdx\` gives them their look by itself.
+- Write a guide, a report or another long text as a document in MDX, Markdown with your components in it: \`guide.mdx\` beside \`pages/\`, which a page imports (\`import Guide from "@/guide.mdx"\`). \`flamingo/mdx\` gives it its look by itself.
 - Load Google Fonts from \`/fonts/css2?family=Inter:wght@400;700&display=swap\`.
 - Always use relative links (\`./app.js\`, \`./styles.css\`). Trigger file downloads with \`site.download(data, filename)\`.
 - Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.

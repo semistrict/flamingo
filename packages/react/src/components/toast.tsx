@@ -11,7 +11,7 @@ export interface ToastOptions {
   description?: ReactNode;
   /** How long it stays, in milliseconds. `Infinity` keeps it until the viewer closes it. */
   duration?: number;
-  /** A button in it, such as Undo. */
+  /** A button in it, such as Undo. A click also closes the toast. */
   action?: { label: ReactNode; onClick(): void };
   /** That of a toast to change, in place of showing another. */
   id?: string;
@@ -32,13 +32,18 @@ function show(kind: Kind, title: ReactNode, { description, duration = kind === "
   if (typeof title === "object" && title !== null && "title" in title && !isValidElement(title)) {
     throw authorError('toast() takes the message first: toast.success("Saved", { description: "Everyone sees it now" }).');
   }
+  const press = action && (() => {
+    action.onClick();
+    manager.close(shownId);
+  });
+  let shownId = id;
   const toast = {
     title,
     description,
     timeout: Number.isFinite(duration) ? duration : 0,
     // An error interrupts what a screen reader is saying.
     priority: kind === "error" ? ("high" as const) : ("low" as const),
-    actionProps: action && { children: action.label, onClick: action.onClick },
+    actionProps: action && { children: action.label, onClick: press },
     data: { kind },
   };
   if (id !== undefined && showing.has(id)) {
@@ -46,6 +51,7 @@ function show(kind: Kind, title: ReactNode, { description, duration = kind === "
     return id;
   }
   const added: string = manager.add({ ...toast, id, onRemove: () => void showing.delete(added) });
+  shownId = added;
   showing.add(added);
   return added;
 }
@@ -90,7 +96,7 @@ export const toast: Toaster = Object.assign(showAs("default"), {
   dismiss: (id?: string) => manager.close(id),
 });
 
-/** Where toasts show. `mount()` renders it. */
+/** Where toasts show: the newest in front of the ones before, which come apart under the pointer. `mount()` renders it. */
 export function ToastHost() {
   useEffect(() => {
     shown = true;
@@ -101,7 +107,7 @@ export function ToastHost() {
   return (
     <Toast.Provider toastManager={manager} limit={5}>
       <Toast.Portal>
-        <Toast.Viewport className="fl-toast-viewport">
+        <Toast.Viewport className="fl-toaster">
           <Toasts />
         </Toast.Viewport>
       </Toast.Portal>
@@ -115,15 +121,17 @@ function Toasts() {
     const kind = item.data?.kind ?? "default";
     return (
       <Toast.Root key={item.id} toast={item} swipeDirection={["right", "down"]} className={classNames("fl-toast", `fl-toast-${kind}`)}>
-        <span className="fl-toast-icon">{kind === "loading" ? <span className="fl-spinner" /> : <Icon name={ICONS[kind]} />}</span>
-        <Toast.Content className="fl-toast-content">
-          <Toast.Title className="fl-toast-title" render={<div />} />
-          <Toast.Description className="fl-toast-description" render={<div />} />
+        <Toast.Content className="fl-toast-row">
+          <span className="fl-toast-icon">{kind === "loading" ? <span className="fl-spinner" /> : <Icon name={ICONS[kind]} />}</span>
+          <div className="fl-toast-content">
+            <Toast.Title className="fl-toast-title" render={<div />} />
+            <Toast.Description className="fl-toast-description" render={<div />} />
+          </div>
+          {item.actionProps ? <Toast.Action className="fl-btn fl-btn-sm" /> : null}
+          <Toast.Close className="fl-toast-close" aria-label="Dismiss notification">
+            <Icon name="close" size={13} />
+          </Toast.Close>
         </Toast.Content>
-        {item.actionProps ? <Toast.Action className="fl-btn fl-btn-sm" /> : null}
-        <Toast.Close className="fl-toast-close" aria-label="Dismiss notification">
-          <Icon name="close" size={13} />
-        </Toast.Close>
       </Toast.Root>
     );
   });

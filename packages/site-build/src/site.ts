@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { findSiteAppEntry, isCompiledSiteFile } from "@flamingo/core";
-import { DEFAULT_SITE_DIR, FlamingoError, formatSiteError, type SiteBuildSettings, type SiteError, type SiteProjectManifest } from "@flamingo/protocol";
+import { FlamingoError, formatSiteError, type SiteBuildSettings, type SiteError, type SiteProjectManifest } from "@flamingo/protocol";
 import { buildSiteApp } from "./build.ts";
 import { collectSiteFiles, type SiteFile } from "./files.ts";
+import { siteDirOf } from "./site-dir.ts";
 import { buildTools } from "./tools.ts";
 
 export interface SiteProjectDirectory {
@@ -26,7 +27,7 @@ export interface BuiltSite {
  * again, whatever its files are called.
  */
 export async function buildSite({ dir, site = {} }: SiteProjectDirectory): Promise<BuiltSite> {
-  const siteDirName = site.dir ?? DEFAULT_SITE_DIR;
+  const siteDirName = await siteDirOf(dir, site);
   const siteDir = join(dir, siteDirName);
   // A project may have no site at all, only rules and bindings.
   const files = existsSync(siteDir) ? await collectSiteFiles({ dir, siteDir, ignore: site.ignore }) : [];
@@ -35,7 +36,7 @@ export async function buildSite({ dir, site = {} }: SiteProjectDirectory): Promi
   const entry = site.build ? null : findSiteAppEntry(paths);
   if (!entry) return { files, settings, entry: null };
 
-  const built = await buildSiteApp({ siteDir, paths, tools: await buildTools(), dir: siteDirName, spa: site.spa });
+  const built = await buildSiteApp({ projectDir: dir, dir: siteDirName, paths, tools: await buildTools(), spa: site.spa, checksTypes: true });
   if (!built.ok) throw cannotBeBuilt(built.errors);
   // Nobody asks for source by its address.
   const others = files.filter(({ path }) => !isCompiledSiteFile(path) && !built.files.has(path));

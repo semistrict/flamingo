@@ -23,7 +23,7 @@ With Node.js 22 or newer, scaffold, run locally with the built-in SQLite emulato
 ```sh
 npx @semistrict/flamingo init my-app
 cd my-app
-npx @semistrict/flamingo dev          # Local SQLite emulator, serves site/ from disk with multi-user testing
+npx @semistrict/flamingo dev          # Local SQLite emulator, shows the site from disk with multi-user testing
 npx @semistrict/flamingo dev preview  # A screenshot of the page from the Chrome on your machine
 
 # Sign in and deploy to a live site
@@ -62,7 +62,7 @@ Your agent discovers OAuth 2.1 metadata automatically (`/.well-known/oauth-prote
 ### 3. Give Your Agent a Skill or Prompt
 Instead of provisioning databases, writing API routes, and deploying a frontend separately, give your agent a goal:
 
-> *"Initialize a Git-backed Flamingo site called `engineering-board`, write `flamingo.rules` and a live dashboard in `site/`, look at it locally with `flamingo dev` and `flamingo dev preview`, deploy with `flamingo deploy --create`, and verify permissions with `rules_inspect(audit)` and `site_preview`."*
+> *"Initialize a Git-backed Flamingo site called `engineering-board`, write `flamingo.rules` and a live dashboard in `pages/`, look at it locally with `flamingo dev` and `flamingo dev preview`, deploy with `flamingo deploy --create`, and verify permissions with `rules_inspect(audit)` and `site_preview`."*
 
 Your agent uses Git (`flamingo init` / `flamingo clone` / `flamingo dev` / `flamingo deploy`) for site code, rules, APIs, and bindings alongside Flamingo's MCP tools (`site_manage`, `rules_inspect`, `records_mutate`, `assets_write`, `site_preview`) to stand up, visually verify (desktop & mobile screenshots + console checks), and iterate on the entire system in seconds.
 
