@@ -95,7 +95,7 @@ function checkWithoutCache(dir: string): void {
   assert.ok(readdirSync(temp).some((name) => name.startsWith("flamingo-build-tools-")));
 }
 
-/** Serve the app in `dir` with the package's `flamingo dev`, and load everything its page starts with. */
+/** Serve the app in `dir` with the package's `flamingo dev`, and load everything its page starts with, and the pages in files of their own. */
 async function checkApp(dir: string): Promise<void> {
   const cli = join(cwd, "node_modules/@semistrict/flamingo/flamingo.js");
   const dev = spawn(process.execPath, [cli, "dev", dir, "--port", "0", "--data-dir", join(cwd, "data")], {
@@ -119,7 +119,11 @@ async function checkApp(dir: string): Promise<void> {
     const html = await load(page);
     const modules = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)"/g)].map(([, path]) => path!);
     assert.ok(modules.some((path) => path.startsWith("/__flamingo/react/")), html);
-    const sources = await Promise.all(modules.map(load));
+    /** The pages that a file of the site's loads once somebody opens them. */
+    const pagesOf = async (path: string) =>
+      [...(await load(path)).matchAll(/import\(["'`]([^"'`]+)["'`]\)/g)].map(([, page]) => new URL(page!, new URL(path, url)).pathname);
+    const pages = await Promise.all(modules.filter((path) => !path.startsWith("/__flamingo/")).map(pagesOf));
+    const sources = await Promise.all([...modules, ...pages.flat()].map(load));
     assert.ok(sources.some((source) => source.includes("Add the first one above.")));
   } finally {
     dev.kill("SIGINT");
