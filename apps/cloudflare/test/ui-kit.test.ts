@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { handleBundleRequest, UI_CSS_URL, UI_JS_URL } from "../src/sites/bundles.ts";
+import { handleBundleRequest, UI_CSS_URL } from "../src/sites/bundles.ts";
 
-describe("hosted-page UI kit bundles (/__flamingo/ui.css & /__flamingo/ui.js)", () => {
+describe("hosted-page UI kit stylesheet (/__flamingo/ui.css)", () => {
   it("serves /__flamingo/ui.css with theme tokens, primitives, CORS headers, ETag, and immutable versioned caching", async () => {
     const unpinnedUrl = new URL("https://flamingo.test/__flamingo/ui.css");
     const res = handleBundleRequest(new Request(unpinnedUrl), unpinnedUrl);
@@ -86,36 +86,5 @@ describe("hosted-page UI kit bundles (/__flamingo/ui.css & /__flamingo/ui.js)", 
     expect(pinnedRes?.status).toBe(200);
     expect(pinnedRes?.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
     expect(await pinnedRes!.text()).toBe("");
-  });
-
-  it("serves /__flamingo/ui.js with all custom elements and imperative helpers", async () => {
-    const url = new URL(`https://flamingo.test${UI_JS_URL}`);
-    const res = handleBundleRequest(new Request(url), url);
-    expect(res).not.toBeNull();
-    expect(res!.status).toBe(200);
-    expect(res!.headers.get("Content-Type")).toBe("text/javascript; charset=utf-8");
-    expect(res!.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
-    expect(res!.headers.get("ETag")).toMatch(/^"[a-z0-9]+"$/);
-
-    const js = await res!.text();
-    for (const tag of [
-      "fl-select",
-      "fl-option",
-      "fl-menu",
-      "fl-menu-item",
-      "fl-separator",
-      "fl-dialog",
-      "fl-popover",
-      "fl-tabs",
-      "fl-tab",
-      "fl-tab-panel",
-      "fl-switch",
-      "fl-checkbox",
-      "fl-tooltip",
-    ]) {
-      expect(js).toContain(tag);
-    }
-    expect(js).toContain("flConfirm");
-    expect(js).toContain("flToast");
   });
 });

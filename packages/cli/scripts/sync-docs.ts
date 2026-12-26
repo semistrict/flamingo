@@ -1,7 +1,8 @@
 /**
  * Syncs all Flamingo user/agent guides from `apps/cloudflare/src/docs/*.md` into
  * `packages/cli/src/docs/embedded.json` so the `flamingo` CLI
- * carries every guide offline with zero runtime filesystem or network dependency.
+ * carries every guide offline with zero runtime filesystem or network dependency. The file is not
+ * committed: this package's `build`, `typecheck` and `test` write it first.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,7 +18,7 @@ const cliRoot = fileURLToPath(new URL("..", import.meta.url));
 const docsSourceDir = join(cliRoot, "..", "..", "apps", "cloudflare", "src", "docs");
 const outputPath = join(cliRoot, "src", "docs", "embedded.json");
 
-export function buildEmbeddedDocsJson(): string {
+function buildEmbeddedDocsJson(): string {
   const entries: EmbeddedDocEntry[] = DOCS.map((doc) => ({
     ...doc,
     markdown: readFileSync(join(docsSourceDir, `${doc.slug}.md`), "utf8"),

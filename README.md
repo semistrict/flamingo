@@ -103,7 +103,7 @@ second node with live failover, and running the image without Compose.
 | Path | Package | Purpose |
 | --- | --- | --- |
 | `packages/protocol` | `@flamingo/protocol` | Wire schemas, query AST, error envelopes, IDs, limits |
-| `packages/core` | `@flamingo/core` | Runtime-agnostic engine: Security Rules, query matching, assets, secrets, code running, adapter interfaces |
+| `packages/core` | `@flamingo/core` | Runtime-agnostic engine: Security Rules, query matching, assets, secrets, code running, the `AssetStore` and `CodeRuntime` interfaces |
 | `packages/code-compiler` | `@flamingo/code-compiler` | The compiler isolate's modules: oxc (Rust, built to wasm) turns `code_execute` code and stored bindings into JavaScript; `/node` runs it in Node.js |
 | `packages/site-build` | `@flamingo/site-build` | Builds sites written in React, on the client: the Vite project that `flamingo eject` writes, kept out of sight |
 | `packages/commands` | `@flamingo/commands` | Every Flamingo command, defined once (input schema, scopes, annotations) |
@@ -120,8 +120,7 @@ second node with live failover, and running the image without Compose.
 | `tests/evals` | `@flamingo/evals` | Agent evals: real coding agents doing real jobs with Flamingo |
 | `templates/*` | — | Whole apps to start from, as `flamingo init --template`, the New site dialog and every organization's Templates folder offer them (Agent Board, issue tracker, polls, and more) |
 
-`@flamingo/core` stays runtime-agnostic behind `StorageAdapter`, `RealtimeBus`, `AssetStore`,
-`MeterSink`, and `CodeRuntime` so a Node + Postgres runtime can plug in later.
+`@flamingo/core` uses no Cloudflare APIs: it reaches object storage through `AssetStore` and code sandboxes through `CodeRuntime`.
 
 ## Development
 
@@ -151,7 +150,7 @@ development to vouch for its users, name it: `TRUSTED_ISSUERS=http://localhost:8
   [auth and sessions](docs/auth-and-sessions.md), [assets](docs/assets.md),
   [realtime](docs/realtime.md), [accounting](docs/accounting.md), [MCP](docs/mcp.md),
   [client SDK](docs/client-sdk.md), [errors](docs/errors.md)
-- Agent index: [`llms.txt`](llms.txt); contributor guidance for coding agents: [`AGENTS.md`](AGENTS.md)
+- Agent index: [`llms.md`](apps/cloudflare/src/docs/llms.md), served at `/llms.txt`; contributor guidance for coding agents: [`AGENTS.md`](AGENTS.md)
 
 ## Security
 

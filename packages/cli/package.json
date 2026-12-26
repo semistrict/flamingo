@@ -13,8 +13,8 @@
     "./push-hook": "./src/git/push-hook.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "pnpm --filter @flamingo/emulator run build:runtime && vitest run",
+    "typecheck": "pnpm run sync:docs && tsc --noEmit",
+    "test": "pnpm run sync:docs && pnpm --filter @flamingo/emulator run build:runtime && vitest run",
     "test:package": "node scripts/test-package.ts",
     "sync:docs": "node scripts/sync-docs.ts",
     "build": "node scripts/build.ts && pnpm --dir dist pack --out flamingo.tgz"

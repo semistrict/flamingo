@@ -2,7 +2,6 @@ import SHELL_JS from "../../dist-browser/shell.js?raw";
 import EMBED_JS from "../../dist-browser/embed.js?raw";
 import CLIENT_JS from "../../dist-browser/client.js?raw";
 import PAGE_BRIDGE_JS from "../../dist-browser/page-bridge.js?raw";
-import UI_JS from "../../dist-browser/ui.js?raw";
 import UI_CSS from "../../dist-browser/ui.css.txt?raw";
 import { SANDBOX_RESOURCE_HEADERS } from "./security.ts";
 
@@ -29,7 +28,6 @@ const SHELL_VERSION = contentVersion(SHELL_JS);
 const EMBED_VERSION = contentVersion(EMBED_JS);
 const CLIENT_VERSION = contentVersion(CLIENT_JS);
 const PAGE_BRIDGE_VERSION = contentVersion(PAGE_BRIDGE_JS);
-const UI_JS_VERSION = contentVersion(UI_JS);
 const UI_CSS_VERSION = contentVersion(UI_CSS);
 
 /**
@@ -39,14 +37,12 @@ const UI_CSS_VERSION = contentVersion(UI_CSS);
  * - `/__flamingo/client.js`: the client SDK hosted pages import (`createSiteClient()`).
  * - `/__flamingo/page-bridge.js`: generic Cap'n Web Page Bridge (shared views, comments highlights/pins, scroll).
  * - `/__flamingo/ui.css`: theme-integrated hosted-page CSS primitives.
- * - `/__flamingo/ui.js`: accessible Top Layer custom elements + `flToast` / `flConfirm`.
  */
 const BUNDLES: Readonly<Record<string, ServedBundle>> = {
   "/__flamingo/shell.js": { source: SHELL_JS, contentType: JS_TYPE, version: SHELL_VERSION },
   "/__flamingo/embed.js": { source: EMBED_JS, contentType: JS_TYPE, version: EMBED_VERSION },
   "/__flamingo/client.js": { source: CLIENT_JS, contentType: JS_TYPE, version: CLIENT_VERSION },
   "/__flamingo/page-bridge.js": { source: PAGE_BRIDGE_JS, contentType: JS_TYPE, version: PAGE_BRIDGE_VERSION },
-  "/__flamingo/ui.js": { source: UI_JS, contentType: JS_TYPE, version: UI_JS_VERSION },
   "/__flamingo/ui.css": { source: UI_CSS, contentType: CSS_TYPE, version: UI_CSS_VERSION },
 };
 
@@ -54,7 +50,6 @@ const BUNDLES: Readonly<Record<string, ServedBundle>> = {
 export const SHELL_SCRIPT_URL = `/__flamingo/shell.js?v=${SHELL_VERSION}`;
 export const EMBED_SCRIPT_URL = `/__flamingo/embed.js?v=${EMBED_VERSION}`;
 export const PAGE_BRIDGE_SCRIPT_URL = `/__flamingo/page-bridge.js?v=${PAGE_BRIDGE_VERSION}`;
-export const UI_JS_URL = `/__flamingo/ui.js?v=${UI_JS_VERSION}`;
 export const UI_CSS_URL = `/__flamingo/ui.css?v=${UI_CSS_VERSION}`;
 
 export function handleBundleRequest(request: Request, url: URL): Response | null {

@@ -17,5 +17,6 @@ test-results/
 .cloudflare/
 apps/cloudflare/public/__flamingo/
 packages/emulator/generated/
+packages/cli/src/docs/embedded.json
 tests/evals/results/
 tests/e2e/build.log
