@@ -114,6 +114,7 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
   const scrollCollapse = createScrollCollapseController();
   const nowMs = (): number => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
   let lastReportedCollapsed = false;
+  /** 0 until the frame has a size: this script may run before, and the browser then tells of no `resize`. */
   let lastViewportHeight = window.innerHeight || 0;
   let ignoreResizeUntil = 0;
   let scrollRaf: number | null = null;
@@ -160,7 +161,7 @@ export function initSandboxBootstrap(config: SandboxBootstrapConfig): void {
     const effectiveTop =
       metrics.scrollTop > 0 && metrics.maxScroll > 0 ? Math.min(metrics.scrollTop, metrics.maxScroll) : metrics.scrollTop;
     const vh = window.innerHeight || 0;
-    const viewportResized = vh !== lastViewportHeight;
+    const viewportResized = lastViewportHeight !== 0 && vh !== lastViewportHeight;
     lastViewportHeight = vh;
     if ((viewportResized || nowMs() < ignoreResizeUntil) && effectiveTop > 0) {
       scrollCollapse.sync(effectiveTop, metrics.target);

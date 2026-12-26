@@ -126,7 +126,7 @@ test("hosted pages support live cursors, cursor chat, reactions, selection highl
     await toggle.click();
     await pageB.keyboard.press("Escape");
 
-    // 7. Follow / Spotlight mode: B follows A, mirrors A's scroll and route navigation, and exits on Escape
+    // 7. Follow / Spotlight mode: B follows A, mirrors A's scroll and route navigation, and exits on a click
     await pageB.locator("flamingo-chrome .presence-btn").click();
     const followBtn = pageB.locator("flamingo-chrome .pop-follow-btn").first();
     await expect(followBtn).toBeVisible();
@@ -140,9 +140,10 @@ test("hosted pages support live cursors, cursor chat, reactions, selection highl
       .poll(async () => frameB.locator("body").evaluate(() => Math.round(window.scrollY)), { timeout: 5_000 })
       .toBeGreaterThan(500);
 
-    // Scrolling back up slides the site bar open again, which moves the page down. A clicks once it is still.
+    // Scrolling down has slid the site bar away, though it is the page's first scroll and a single jump.
     const barA = pageA.locator("flamingo-chrome .bar");
     await expect(barA).toHaveClass(/collapsed/);
+    // Scrolling back up slides it open again, which moves the page down. A clicks once the page is still.
     await frameA.locator("body").evaluate(() => window.scrollTo(0, 0));
     await expect(barA).not.toHaveClass(/collapsed/);
     await pageA.locator("#flamingo-site").evaluate((frame) => Promise.all(frame.getAnimations().map((slide) => slide.finished)));
@@ -152,7 +153,8 @@ test("hosted pages support live cursors, cursor chat, reactions, selection highl
     await expect(frameA.locator("#second-heading")).toBeVisible();
     await expect(frameB.locator("#second-heading")).toBeVisible();
 
-    // Pressing Escape on B exits Follow mode cleanly
+    // Clicking in B's new page, once it knows that it follows A, exits Follow mode cleanly
+    await expect(frameB.locator("flamingo-page-bridge .collab-follow-pill.active")).toBeVisible();
     await frameB.locator("#second-heading").click();
     await expect(pageB.locator("flamingo-chrome .following-pill.active")).toHaveCount(0);
   } finally {
