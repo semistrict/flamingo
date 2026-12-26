@@ -46,6 +46,8 @@ for (const [i, { entry, fileName, format, name, alias }] of entries.entries()) {
   const config: InlineConfig = {
     configFile: false,
     logLevel: "warn",
+    // The Worker's static assets are no part of these bundles, and another build may be replacing them right now.
+    publicDir: false,
     resolve: { tsconfigPaths: true, ...(alias ? { alias } : {}) },
     build: {
       outDir,
