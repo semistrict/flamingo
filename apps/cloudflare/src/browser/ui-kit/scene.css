@@ -2,6 +2,8 @@
 
 .fl-scene {
   position: relative;
+  /* As wide as there is room, which its canvas, a number of pixels wide, says nothing about: else a page that gets narrower cannot. */
+  contain: inline-size;
   height: 380px;
   overflow: hidden;
   border-radius: var(--radius);

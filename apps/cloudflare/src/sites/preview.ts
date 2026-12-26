@@ -372,6 +372,8 @@ export async function previewPage(
     }
     await setPreviewViewport(page, device);
     await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: input.colorScheme }]);
+    // A screenshot shows the next page, not how one fades into the other. In a sandboxed frame it also crashes Chromium's headless shell.
+    await page.evaluateOnNewDocument("delete Document.prototype.startViewTransition");
 
     if (prepared.previewCookieToken) {
       await page.setCookie({

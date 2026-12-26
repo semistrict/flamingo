@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -219,6 +219,19 @@ describe("watching", () => {
     await rm(join(projectDir, "site"), { recursive: true });
     await eventually(async () => expect((await site.watched()).revision).toBeNull());
     await write({ "site/index.html": "two!" });
+    await settled();
+    await write({ "site/index.html": "three" });
+    await settled();
+    expect((await get("/"))!.body).toBe("three");
+  });
+
+  it("follows a directory that is another one before anybody could look, which Linux may give the same inode", async () => {
+    await write({ "flamingo.jsonc": `{ "site": { "build": "true" } }`, "site/index.html": "one" });
+    await watch();
+    const directory = join(projectDir, "site");
+    rmSync(directory, { recursive: true });
+    mkdirSync(directory);
+    writeFileSync(join(directory, "index.html"), "two!");
     await settled();
     await write({ "site/index.html": "three" });
     await settled();

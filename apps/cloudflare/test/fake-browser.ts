@@ -95,6 +95,7 @@ export function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
       emulateMediaFeatures: async (features: Array<{ name: string; value: string }>) => {
         mediaFeatures.push(features);
       },
+      evaluateOnNewDocument: async () => {},
       setCookie: async (...items: Array<Record<string, unknown>>) => {
         cookies.push(...items);
       },

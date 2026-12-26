@@ -20,7 +20,7 @@ export function Poll({ poll }: { poll: PollSummary }) {
 
   return (
     // Its name is the same on both pages: between them, the card moves from the one place to the other.
-    <Card className={poll.open ? "" : "opacity-80"} style={{ viewTransitionName: `poll-${poll.id}` }}>
+    <Card role="article" aria-label={poll.question} className={poll.open ? "" : "opacity-80"} style={{ viewTransitionName: `poll-${poll.id}` }}>
       <CardHeader>
         <CardTitle>
           <Link to="/polls/$id" params={{ id: poll.id }}>

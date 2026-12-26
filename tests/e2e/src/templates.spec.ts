@@ -21,7 +21,7 @@ test("templates/polls: deployed by the CLI, its page opens, votes, changes a vot
   const { site, errors } = await openSite(page, org, siteId);
 
   // The seeded polls, listed by POLLS.list() (the collections themselves are shut).
-  const offsite = site.locator("article", { has: site.getByRole("heading", { name: "Where should the team offsite be?" }) });
+  const offsite = site.getByRole("article", { name: "Where should the team offsite be?" });
   await expect(offsite).toBeVisible();
   await expect(site.getByRole("heading", { name: "Move standup to 10:00?" })).toBeVisible();
   await expect(offsite).toContainText("0 votes");
@@ -47,7 +47,7 @@ test("templates/polls: deployed by the CLI, its page opens, votes, changes a vot
   await expect(site.getByRole("dialog", { name: "No end" })).toBeVisible();
   await page.keyboard.press("Enter");
   await site.getByRole("button", { name: "Open poll" }).click();
-  const friday = site.locator("article", { has: site.getByRole("heading", { name: "Ship on Friday?" }) });
+  const friday = site.getByRole("article", { name: "Ship on Friday?" });
   await expect(friday).toBeVisible();
   await expect(site.getByLabel("Question")).toHaveValue("");
   await expect(friday).toContainText(/closes .*11:59/);

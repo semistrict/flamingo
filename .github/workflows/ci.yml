@@ -105,7 +105,7 @@ jobs:
       - uses: ./.github/actions/code-compiler
 
       - name: Install Chromium
-        run: pnpm --filter @flamingo/e2e exec playwright install --with-deps --only-shell chromium
+        run: pnpm --filter @flamingo/e2e exec playwright install --with-deps --no-shell chromium
 
       - name: End-to-end tests
         run: pnpm test:e2e

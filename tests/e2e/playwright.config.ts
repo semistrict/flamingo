@@ -15,6 +15,8 @@ export default defineConfig({
   workers: process.env.FLAMINGO_E2E_WORKERS ? Number(process.env.FLAMINGO_E2E_WORKERS) : 2,
   reporter: [["list"]],
   use: {
+    // All of Chromium, as people have it. Without this, it is a headless shell, which crashes where a page in a sandboxed frame fades into another.
+    channel: "chromium",
     headless: true,
   },
 });
