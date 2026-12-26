@@ -500,8 +500,12 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(built.code, built.stderr).toBe(0);
     expect(built.stderr).toContain("Flamingo: built app.jsx and uploaded");
     expect(await liveApp()).toContain("Second");
+  });
 
-    // What the site has a build of is not built again.
+  it("has a plain `git push` build nothing that the site has a build of, with the hook", async () => {
+    const { project, cliJson, installHook, push, liveApp } = await changedApp();
+    await installHook();
+    await cliJson(["deploy"], project);
     const back = await push("--force", "HEAD~1:main");
     expect(back.code, back.stderr).toBe(0);
     expect(back.stderr).toMatch(/Flamingo: the site has a build of \w+ already/);

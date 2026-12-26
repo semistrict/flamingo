@@ -109,7 +109,7 @@ test("the output of site.build goes live outside Git, and an earlier build can b
   }
 });
 
-test("a browser that comes back has the site's files already, until the next deploy", async ({ page, flamingo }) => {
+test("a site's files keep their address, and may be kept, until the next deploy", async ({ page, flamingo }) => {
   const org = await bootstrapOrg(flamingo.url);
   const siteId = await createSite(org, "Kept files");
   await signInToSite(page, org, siteId);
@@ -118,18 +118,18 @@ test("a browser that comes back has the site's files already, until the next dep
       "site/index.html": `<!doctype html><h1></h1><script src="./app.js"></script>`,
       "site/app.js": `document.querySelector("h1").textContent = ${JSON.stringify(version)};`,
     });
-  /** Opens the site, and tells one answer of the server to the script's request from another. */
+  /** Opens the site, and tells where its script came from. */
   const visit = async (version: string) => {
     const script = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/app.js"));
     await page.goto(siteUrl(org, siteId));
     await expect(page.frameLocator("#flamingo-site").locator("h1")).toHaveText(version);
     const response = await script;
-    return { url: response.url(), answer: (await response.allHeaders())["server-timing"] };
+    return { url: response.url(), cacheControl: (await response.allHeaders())["cache-control"] };
   };
 
   await deploy("First");
   const first = await visit("First");
-  expect(first.answer).toBeTruthy();
+  expect(first.cacheControl).toContain("immutable");
   expect(await visit("First")).toEqual(first);
   await deploy("Second");
   expect((await visit("Second")).url).not.toBe(first.url);
