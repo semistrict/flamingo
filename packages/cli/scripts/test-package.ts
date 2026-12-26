@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import pkg from "../package.json" with { type: "json" };
@@ -44,6 +44,7 @@ try {
   assert.ok(existsSync(join(cwd, "my-app/.flamingo/types/react/index.d.ts")));
   await checkApp(join(cwd, "my-app"));
   checkRoutes(join(cwd, "my-routes"));
+  checkWithoutCache(join(cwd, "my-routes"));
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }
@@ -66,6 +67,33 @@ function checkRoutes(dir: string): void {
   git("commit", "--quiet", "--no-gpg-sign", "-m", "routes");
   const { validation } = JSON.parse(run("deploy", dir, "--create", "--dry-run")) as { validation: { site: { app: string } } };
   assert.equal(validation.site.app, "routes/__root.jsx");
+}
+
+/** Build where the user's cache can only be read, as in the sandbox of a coding agent: with the tools in it, and without. */
+function checkWithoutCache(dir: string): void {
+  const cli = join(cwd, "node_modules/@semistrict/flamingo/flamingo.js");
+  const temp = join(cwd, "temp");
+  mkdirSync(temp);
+  const build = (HOME: string) =>
+    execFileSync(process.execPath, [cli, "deploy", dir, "--create", "--dry-run"], {
+      env: { PATH: process.env.PATH, HOME, TMPDIR: temp, FLAMINGO_CONFIG_DIR: join(cwd, "config"), npm_config_cache: join(cwd, ".npm") },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+  const cache = join(cwd, ".cache/flamingo/build-tools");
+  const [tools] = readdirSync(cache);
+  const readOnly = [join(cache, tools!, "node_modules"), join(cache, tools!), cache];
+  for (const path of readOnly) chmodSync(path, 0o555);
+  try {
+    build(cwd);
+    assert.deepEqual(readdirSync(temp), []);
+  } finally {
+    for (const path of readOnly) chmodSync(path, 0o755);
+  }
+
+  const home = join(cwd, "read-only");
+  mkdirSync(home, { mode: 0o555 });
+  build(home);
+  assert.ok(readdirSync(temp).some((name) => name.startsWith("flamingo-build-tools-")));
 }
 
 /** Serve the app in `dir` with the package's `flamingo dev`, and load everything its page starts with. */

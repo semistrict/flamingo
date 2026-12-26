@@ -11,6 +11,9 @@ import { E2E_SECRETS, type Org } from "./flamingo.ts";
 
 const execFileAsync = promisify(execFile);
 
+/** What makes a site an app, which has to be built. */
+const APP_ENTRIES = ["site/app.jsx", "site/routes/__root.jsx"];
+
 /**
  * Open a site (`/sites/:orgId/:siteId/`) as a signed-in organization member, with a single-site
  * preview cookie sealed under the Worker's `SESSION_SECRET` (real Bouncer sign-in is covered by
@@ -97,7 +100,7 @@ export async function deploySiteFiles(
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, content);
     }
-    if (existsSync(join(dir, "site/app.jsx"))) await installPushHook({ cwd: dir }, `"${process.execPath}" "${CLI}" git pre-push "$@"`);
+    if (APP_ENTRIES.some((entry) => existsSync(join(dir, entry)))) await installPushHook({ cwd: dir }, `"${process.execPath}" "${CLI}" git pre-push "$@"`);
     await git(["add", "-A"]);
     await git(["commit", "--allow-empty", "-m", message]);
     await git(["push", "origin", `HEAD:refs/heads/${branch}`]);

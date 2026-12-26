@@ -1,5 +1,6 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { APP_ENTRY_NAMES, entryConflicts, findSiteAppEntry, hasFileRoutes, isDocument, isRootRoute, normalizeSiteDir, projectPath } from "@flamingo/core";
@@ -52,13 +53,14 @@ export async function buildSiteApp({ siteDir, paths, tools, dir: siteDirName = "
   if (spa === false) conflicts.push(SPA_IS_ALWAYS_ON);
   if (conflicts.length > 0) return { ok: false, errors: conflicts };
 
-  await mkdir(tools.workDir, { recursive: true });
-  const work = await mkdtemp(join(await realpath(tools.workDir), "build-"));
+  // Not beside the tools: a coding agent's sandbox may let it read those, and write only here.
+  const work = await mkdtemp(join(await realpath(tmpdir()), "flamingo-build-"));
   try {
+    await symlink(join(tools.dir, "node_modules"), join(work, "node_modules"), "junction");
     // Rolldown names files by where they really are.
     const site = await realpath(siteDir);
     const input = join(work, "app.jsx");
-    const config = join(work, "vite.config.js");
+    const config = join(work, "vite.config.mjs");
     // A project's own is for editors, and extends types that are not in Git.
     const tsconfig = join(work, "tsconfig.json");
     const tree = hasFileRoutes(paths) ? await placeForRoutes(routeTree ?? join(work, "routeTree.gen.ts")) : null;
@@ -72,6 +74,8 @@ export async function buildSiteApp({ siteDir, paths, tools, dir: siteDirName = "
       const { build } = await loadVite(tools);
       const settings: InlineConfig = {
         configFile: config,
+        // The other ways write a copy of it among the tools first.
+        configLoader: "native",
         logLevel: "silent",
         tsconfig,
         envDir: false,

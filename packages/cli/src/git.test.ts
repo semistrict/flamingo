@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEmulator, type EmulatorHandle } from "@flamingo/emulator";
@@ -521,6 +521,18 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(res.code).toBe(1);
     expect(res.stderr).toContain('npx --yes @semistrict/flamingo git pre-push "$@"');
     expect(await readFile(hook, "utf8")).toBe("#!/bin/sh\n");
+  });
+
+  it("deploys where hooks may not be written", async () => {
+    const { workspace, cliJson, baseEnv } = await startSite();
+    const { project } = await makeApp(workspace);
+    const hooks = join(project, ".git/hooks");
+    await rm(hooks, { recursive: true, force: true });
+    await mkdir(hooks, { mode: 0o555 });
+    expect(await cliJson(["deploy"], project)).toMatchObject({ deployed: true });
+    expect(await readdir(hooks)).toEqual([]);
+    const refused = await execCli(["git", "install-hook"], { cwd: project, env: baseEnv });
+    expect(refused).toMatchObject({ code: 1, stderr: expect.stringContaining("flamingo deploy") });
   });
 
   it("goes back to an earlier build, and deploys normally after that", async () => {

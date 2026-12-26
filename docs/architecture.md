@@ -122,7 +122,7 @@ What authors see is in [react.md](../apps/cloudflare/src/docs/react.md).
 
 **A build is an eject that nobody sees.** `packages/site-build/` has the one definition of the project that builds a site: its Vite configuration, its plugins and their versions (`src/project.ts`).
 `flamingo eject` writes that project out; every other build makes it in a directory of its own, runs Vite's production build there and takes the directory away again. So ejecting changes who owns the build and not what it makes.
-Vite, its plugins and React's compiler are not dependencies of the CLI, which most commands need none of: `src/tools.ts` installs them from a lock file the first time a site is built, once for each version of the CLI, into `~/.cache/flamingo/build-tools/` (or `FLAMINGO_BUILD_TOOLS_DIR`).
+Vite, its plugins and React's compiler are not dependencies of the CLI, which most commands need none of: `src/tools.ts` installs them from a lock file the first time a site is built, once for each version of the CLI, into `~/.cache/flamingo/build-tools/` (or `FLAMINGO_BUILD_TOOLS_DIR`). Coding agents run in sandboxes that may write only to their project and the temp directory: builds only read the tools, and if they cannot be installed in the cache, a directory of the user's own in the temp directory takes its place.
 
 **Who builds.** Always the client, never the Worker:
 

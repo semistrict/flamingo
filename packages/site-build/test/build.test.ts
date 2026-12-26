@@ -1,7 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { buildTools } from "../src/index.ts";
+import { describe, expect, it, vi } from "vitest";
 import { build, buildDirectory, built, directoryOf, textOf } from "./site.ts";
 
 const APP = "export default function App() { return <p>Hello</p>; }\n";
@@ -89,16 +88,17 @@ export default () => <img className={styles.logo} src={logo} alt={data.name + ta
       "site/app.tsx": "const name: string = String(import.meta.env.VITE_SECRET);\nexport default () => <p>{name}</p>;",
     });
     const before = await readdir(dir, { recursive: true });
-    const tools = await buildTools();
     // Other tests build at the same time.
-    const workDir = join(tools.workDir, "of-this-test");
+    const temp = await directoryOf({});
+    vi.stubEnv("TMPDIR", temp);
 
-    const app = await buildDirectory(join(dir, "site"), { tools: { ...tools, workDir } });
+    const app = await buildDirectory(join(dir, "site"));
+    vi.unstubAllEnvs();
 
     if (!app.ok) throw new Error(JSON.stringify(app.errors));
     expect(textOf(app, app.app.entry)).not.toContain("from-env");
     expect(await readdir(dir, { recursive: true })).toEqual(before);
-    expect(await readdir(workDir)).toEqual([]);
+    expect(await readdir(temp)).toEqual([]);
   });
 
   it("names files by what is in them, wherever the site is", async () => {

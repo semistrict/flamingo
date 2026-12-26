@@ -5,7 +5,7 @@ import { printJson, type CliCommand, type CliContext } from "../../cli-command.t
 import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
 import { uploadPushedBuild } from "../../deploy/pre-push.ts";
 import { siteBuildsApi } from "../../deploy/upload-build.ts";
-import { installPushHook } from "../../git/push-hook.ts";
+import { installPushHook, PUSH_HOOK_COMMAND } from "../../git/push-hook.ts";
 import { runGit } from "../../git/run-git.ts";
 import { configureCredentialHelper, ensureGitExcludeEntry, gitCredentialHelperValue, type GitStatusInfo } from "../../git/site-repo.ts";
 
@@ -86,12 +86,15 @@ const installHookCommand: CliCommand = {
     command: { type: "string", valueName: "cmd", description: "Override the command that the hook runs" },
   },
   async run(ctx, { options }) {
-    const command = typeof options.command === "string" ? options.command : undefined;
+    const command = typeof options.command === "string" ? options.command : PUSH_HOOK_COMMAND;
     const hook = await installPushHook({ cwd: ctx.cwd, env: ctx.io.env }, command);
     printJson(ctx.io, hook);
     if (!hook.installed) {
-      ctx.io.stderr("This repository has a pre-push hook of its own, or a tool that manages them. Add this line to it, for pushes to Flamingo:");
-      ctx.io.stderr(`  ${hook.add}`);
+      ctx.io.stderr(
+        hook.reason === "read_only"
+          ? `This process may not write ${hook.path}. \`npx @semistrict/flamingo deploy\` builds and pushes without a hook.`
+          : `This repository has a pre-push hook of its own, or a tool that manages them. Add this line to it, for pushes to Flamingo:\n  ${hook.add}`,
+      );
       return 1;
     }
   },

@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUILD_TOOLS_DIR } from "./build-tools.ts";
 import type { World } from "./world.ts";
 
 /** This checkout, which holds the graders: agents may not read it. */
@@ -84,8 +85,7 @@ export async function createWorkspace(world: World): Promise<Workspace> {
       FLAMINGO_TOKEN: token,
       FLAMINGO_CONFIG_DIR: join(stateDir, "config"),
       FLAMINGO_EMULATOR_HOME: join(stateDir, "emulator"),
-      // Installed by the first trial that builds a site, as a user's first build does.
-      FLAMINGO_BUILD_TOOLS_DIR: join(REPO_ROOT, "packages/cli/node_modules/.flamingo-build-tools"),
+      FLAMINGO_BUILD_TOOLS_DIR: BUILD_TOOLS_DIR,
     },
     mcp: { url: `${url}/mcp`, token },
     async remove() {
