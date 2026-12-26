@@ -49,13 +49,13 @@ export default class Polls {
   }
 }`;
 
-/** A database whose ballots only the POLLS binding reaches; members may use POLLS, not ADMIN. */
+/** A database whose ballots only the POLLS binding reaches; everyone may use POLLS, which needs no rule, but not ADMIN. */
 async function pollsDatabase(label: string) {
   const t = await setup(label);
   await deployTestConfigDo(t.dbStub, t.owner, {
     rules: `
-match /flamingo:bindings/POLLS {
-  allow invoke: if request.auth != null;
+match /flamingo:bindings/ADMIN {
+  allow invoke: if false;
 }
 match /ballots/{ballot} {
   allow read, write: if false;

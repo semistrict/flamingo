@@ -214,7 +214,7 @@ async onReminder({ params, record }: FlamingoTriggerEvent): Promise<void> {
 - **At least once.** A call is owed from the very transaction of the write, and made within moments. If the method throws, it is called again after 15 seconds, then after ever longer waits, 8 times in all, before Flamingo gives up and tells the site's owners. So make a repeat harmless: check the state you are about to change, or keep `seq` with what you write.
 - **No loops.** What a write trigger's own call writes sets off no write triggers. It does set times, and what a time trigger's call writes sets off write triggers.
 - **On deploy,** a new `at` trigger also minds the times documents already hold, those past included; a new `on` trigger starts with the next write. Rolling back to a checkpoint does the same.
-- **Methods are public.** Whoever may invoke the binding can call them too, with any event: check `this.env.CALLER.principalType === "service"` as above, or do only what the database says is due, as the `board` template does.
+- **Methods are public.** Whoever may invoke the binding can call them too, with any event: close it to them (`match /flamingo:bindings/NIGHTLY { allow invoke: if false; }`), check `this.env.CALLER.principalType === "service"` as above, or do only what the database says is due, as the `board` template does.
 
 For calls from outside services (a push, a payment, a message), give the API a [webhook](page-apis.md#webhooks-when-the-service-calls-you): Flamingo checks who sent each one, then calls the binding's method.
 
@@ -224,24 +224,21 @@ A site has at most 20 triggers. `bindings_manage({ siteId, action: "triggers" })
 
 Security Rules govern **direct access from outside**: clients, pages, agents calling `records_*`, and `env.DB` in code and pages. A binding is server code the site's owners deployed via Git, so, like a service key, its `this.env.DB` reads and writes with no rules at all, whatever its caller's credential allows. The binding is where access is enforced, from `this.env.CALLER`.
 
-Who may **use** a binding is a rule in `flamingo.rules`, since that is outside access: `env.<NAME>` is in your `env` only if `allow invoke` admits you, which by default means site owners.
+Who may **use** a binding is up to `flamingo.rules`, since that is outside access: `env.<NAME>` is in your `env` only if `allow invoke` admits you. Without a rule about the binding, everyone who can open the site may use it.
 
 ```rules
-// Name each binding in the path: one match per binding members may use.
-match /flamingo:bindings/TASKS {
-  allow invoke: if request.auth.token.flamingo.org_member == true;
-}
-match /flamingo:bindings/VOTES {
-  allow invoke: if request.auth.token.flamingo.org_member == true;
+// Only editors may use this binding.
+match /flamingo:bindings/IMPORT {
+  allow invoke: if 'editor' in request.auth.token.flamingo.roles;
 }
 
-// Nobody reaches polls directly: only through bindings.
+// Nobody reaches polls directly: only through bindings, such as VOTES, which everyone may use.
 match /polls/{poll} {
   allow read, write: if false;
 }
 ```
 
-With these rules, members can't read or edit `polls` at all, but they can vote through `env.VOTES`, which decides who may vote and how often. Locking collections down like this makes bindings the only way to them, for every client: pages, apps, and agent code alike.
+With these rules, people can't read or edit `polls` at all, but they can vote through `env.VOTES`, which decides who may vote and how often. Locking collections down like this makes bindings the only way to them, for every client: pages, apps, and agent code alike.
 
 ## MCP Tools & CLI
 

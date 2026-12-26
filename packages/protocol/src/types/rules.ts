@@ -76,9 +76,12 @@ export const RulesSourceSchema = z
  * - `indexes`: ordered indexes, which let queries read only the page they return.
  * - `indexedFields`: opt-in equality indexes, which let queries skip scanning.
  * - `fullTextFields` / `vectorFields`: opt-in full-text and vector search indexes.
- * - `defaults`: whether documents that `rules` say nothing about follow the default rules (members
- *   read, editors write). Only rules from before there were such defaults have none: there, those
- *   documents stay closed until the rules change.
+ * - `defaults`: whether documents that `rules` say nothing about follow the default rules (everyone
+ *   who can open the site reads, editors write). Only rules from before there were such defaults have
+ *   none: there, those documents stay closed until the rules change.
+ * - `invokeDefault`: whether outside APIs and bindings that `rules` say nothing about follow them too
+ *   (everyone who can open the site uses them). In rules from before that, only owners use those,
+ *   until the rules change.
  */
 export const SiteRulesBundleSchema = z.object({
   rules: RulesSourceSchema,
@@ -87,6 +90,7 @@ export const SiteRulesBundleSchema = z.object({
   fullTextFields: z.array(FullTextFieldsSpecSchema).default([]),
   vectorFields: z.array(VectorFieldsSpecSchema).default([]),
   defaults: z.boolean().default(true),
+  invokeDefault: z.boolean().default(true),
 });
 export type SiteRulesBundle = z.input<typeof SiteRulesBundleSchema>;
 
@@ -101,6 +105,8 @@ export interface ActiveRulesBundle {
   vectorFields: VectorFieldsSpec[];
   /** Whether documents that `rules` say nothing about follow the default rules, or are closed (rules from before those). */
   defaults: boolean;
+  /** Whether outside APIs and bindings do too, or are for owners only (rules from before that default). */
+  invokeDefault: boolean;
 }
 
 /** A rules compile error, positioned in the source when known. */

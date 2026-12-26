@@ -56,12 +56,8 @@ document.getElementById("form").addEventListener("submit", async (event) => {
 `;
 
 /** `collection` is what the rule for new suggestions covers: the page writes to `suggestions`. */
-const rules = (collection: string) => `function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-
-match /${collection}/{id} {
-  allow create: if isOrgMember();
+const rules = (collection: string) => `match /${collection}/{id} {
+  allow create: if true;
 }
 `;
 

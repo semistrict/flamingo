@@ -256,6 +256,11 @@ export class DatabaseBindingsStore {
     );
   }
 
+  /** Rules paths of every stored binding, e.g. `flamingo:bindings/BOARD`. */
+  listPathsSync(): string[] {
+    return this.allRowsSync().map((row) => syntheticBindingRecord(row).path);
+  }
+
   hasStoredBindingSync(name: string): boolean {
     return this.getRowSync(name) !== null;
   }

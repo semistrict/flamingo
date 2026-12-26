@@ -19,7 +19,7 @@ with no `package.json` and no build to set up. `useLive()` from `flamingo/react`
 ## Project Layout
 
 - `flamingo.jsonc` — the name, a composite index, equality-indexed fields and full-text fields. The rest is found by its name.
-- `flamingo.rules` — members read everything and write nothing directly; `allow invoke` lets members (and their agents) use the `TRACKER` binding, the only way issues, comments and issue numbers change.
+- `flamingo.rules` — everyone reads everything and writes nothing directly. They (and their agents) use the `TRACKER` binding, the only way issues, comments and issue numbers change.
 - `bindings/tracker.ts` — the `TRACKER` stored binding (`flamingo:bindings/TRACKER`), in TypeScript: `code_describe` shows agents the declarations extracted from it.
 - `seed.jsonc` — sample teams, projects, cycles, labels, 12 issues, and nested comments.
 - `pages/__root.tsx` — what is around both pages, the list (`index.tsx`) and the list with an issue open beside it (`issues.$key.tsx`).
@@ -77,7 +77,7 @@ The binding is server code the site's owners deployed: its `this.env.DB` writes 
 Security Rules, and it decides for itself what each caller may do: closing an issue is for its
 assignee or a lead (an owner), deleting one (with its comments) for whoever filed it
 or a lead, and only issue fields can be set. `flamingo.rules` gives members no direct writes, so
-these rules hold for the page and agents alike; `allow invoke` decides who may use the binding. `code_describe({ siteId, name: "TRACKER" })` shows agents the declarations Flamingo
+these rules hold for the page and agents alike; everyone who can open the site may use the binding, unless an `allow invoke` rule says who may. `code_describe({ siteId, name: "TRACKER" })` shows agents the declarations Flamingo
 extracts from `tracker.ts` (the classes, their methods' parameter and return types, and their doc
 comments), so the source is the binding's only documentation.
 

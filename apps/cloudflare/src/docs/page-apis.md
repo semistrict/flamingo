@@ -374,15 +374,15 @@ An agent should not handle secrets it does not already hold — and secrets neve
 
 ## Who Can Call an API
 
-By default only site owners can call a deployed API. Allow others with the `invoke` method in `flamingo.rules`:
+Everyone who can open the site can call its deployed APIs, unless `flamingo.rules` says who may. With a shared credential (`$secret` headers, an organization connection), all of them act through it: when only some should, name them with the `invoke` method.
 
 ```rules
-match /flamingo:apis/{api} {
-  allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true;
+match /flamingo:apis/stripe {
+  allow invoke: if 'finance' in request.auth.token.flamingo.roles;
 }
 ```
 
-`invoke` is separate from `read` and `write`: readers of the site's database do not automatically get to spend your API credentials. To allow some APIs and not others, name each in the path (`match /flamingo:apis/weather { ... }`). Rules see the API manifest as `resource`, with secrets as markers.
+A rule about one API leaves the others as they are; `match /flamingo:apis/{api}` is about all of them. `invoke` is separate from `read` and `write`: closing the database closes no API. Rules see the API manifest as `resource`, with secrets as markers.
 
 ## Agents, Stored Bindings, and Servers
 

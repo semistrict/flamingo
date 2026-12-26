@@ -47,11 +47,8 @@ export default class Polls {
   }
 }`;
 
-const RULES = `function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-match /flamingo:bindings/POLLS {
-  allow invoke: if isOrgMember();
+const RULES = `match /flamingo:bindings/POLLS {
+  allow invoke: if true;
 }
 // Nobody reaches ballots directly: only through POLLS.
 match /ballots/{ballot} {

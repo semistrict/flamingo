@@ -1,7 +1,7 @@
 // Everyone who can call GitHub here acts through one stored token, so only the site's owners (and
 // organization admins) may: open it to others only when they may do all that the token can.
 function isOwner() {
-  return request.auth != null && request.auth.token.flamingo.is_owner;
+  return request.auth.token.flamingo.is_owner;
 }
 
 match /pins/{repo} {

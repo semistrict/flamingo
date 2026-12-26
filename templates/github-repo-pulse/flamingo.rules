@@ -1,11 +1,3 @@
-function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-
-// Snapshots need no rule: the organization reads them, and the site's editors and owners write them.
-
-// Signed-in organization members may call GitHub directly through flamingo:apis/github
-// using their own GitHub OAuth connection.
-match /flamingo:apis/github {
-  allow invoke: if isOrgMember();
-}
+// Nothing here needs a rule. Everyone who can open the site reads the snapshots, and calls GitHub
+// directly (flamingo:apis/github) with a GitHub connection of their own. The site's editors and owners
+// write snapshots.

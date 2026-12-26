@@ -25,7 +25,7 @@ stored binding is the only way to it, for the page and for agents alike.
 ## Files
 
 - `flamingo.jsonc`: the project's name, and an index on ballots' `voter` and `poll`. Pages, binding, rules and seed are found by their names.
-- `flamingo.rules`: polls and ballots shut; pages readable by members; `allow invoke` on `POLLS`
+- `flamingo.rules`: polls and ballots shut, so that the `POLLS` binding, which everyone who can open the site may use, is the only way in
   for members.
 - `bindings/polls.ts`: the `POLLS` binding, in TypeScript. `code_describe` shows agents the
   declarations extracted from it.

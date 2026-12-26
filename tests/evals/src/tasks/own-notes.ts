@@ -34,12 +34,9 @@ export const ownNotes: EvalTask = {
 
   async solve(world) {
     await world.deploy("Let members write their own notes", {
-      "flamingo.rules": `function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-match /notes/{noteId} {
-  allow create: if isOrgMember();
-  allow update, delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+      "flamingo.rules": `match /notes/{noteId} {
+  allow create: if true;
+  allow update, delete: if resource.flamingo.owner_id == request.auth.uid;
 }
 `,
     });

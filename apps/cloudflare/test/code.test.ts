@@ -161,8 +161,8 @@ match /secrets/{secret} {
     // Polls are locked down: nobody reaches them directly, only through bindings.
     await deployTestConfigDo(t.dbStub, t.owner, {
       rules: `
-match /flamingo:bindings/VOTES {
-  allow invoke: if request.auth != null;
+match /flamingo:bindings/ADMIN {
+  allow invoke: if false;
 }
 match /polls/{poll} {
   allow read, write: if false;

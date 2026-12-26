@@ -1,20 +1,8 @@
-function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-
-function isOperator() {
-  return isOrgMember() && request.auth.token.flamingo.is_owner;
-}
-
-// Snapshots need no rule: the organization reads them, and the site's editors and owners write them.
-
-// Organization members (and their agents) may invoke the CLOUDFLARE binding;
-// CLOUDFLARE.sync() restricts live sync writes to database owners and org admins.
-match /flamingo:bindings/CLOUDFLARE {
-  allow invoke: if isOrgMember();
-}
+// Snapshots need no rule: everyone who can open the site reads them, and its editors and owners write
+// them. Nor does the CLOUDFLARE binding, which they all may use: CLOUDFLARE.sync() restricts live sync
+// writes to database owners and org admins.
 
 // Only owners/admins (or the CLOUDFLARE binding with an automated grant) invoke the Cloudflare API.
 match /flamingo:apis/cloudflare {
-  allow invoke: if isOperator();
+  allow invoke: if request.auth.token.flamingo.is_owner;
 }

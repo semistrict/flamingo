@@ -82,7 +82,7 @@ export const DOCS = [
     title: "Permissions, Security Rules & Sessions",
     section: "Core Building Blocks",
     description:
-      "Security Rules (flamingo.rules): the defaults (the organization reads, editors write), agent and session identity in request.auth, common patterns, and rules_inspect(test).",
+      "Security Rules (flamingo.rules): the defaults (everyone who can open the site reads, editors write), agent and session identity in request.auth, common patterns, and rules_inspect(test).",
   },
   {
     slug: "hosted-sites",

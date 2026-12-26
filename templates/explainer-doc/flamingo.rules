@@ -1,21 +1,18 @@
-function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
+// Everyone who can open the site reads the doc and its live widgets, which needs no rule. These say
+// who writes.
 
-// The whole organization reads the doc and its live widgets, which needs no rule. These say who writes.
-
-// Rollout checklist items can be toggled by any org member.
+// Everyone toggles rollout checklist items.
 match /checklist/{itemId} {
-  allow create, update: if isOrgMember();
+  allow create, update: if true;
 }
 
-// Each org member can record or withdraw their own sign-off (doc id == uid).
+// Everyone records or withdraws their own sign-off (doc id == uid).
 match /signoffs/{uid} {
-  allow create, update, delete: if isOrgMember() && request.auth.uid == uid;
+  allow create, update, delete: if request.auth.uid == uid;
 }
 
-// Any org member can post or answer open questions on the RFC.
+// Everyone posts and answers open questions on the RFC, and deletes their own.
 match /questions/{questionId} {
-  allow create, update: if isOrgMember();
-  allow delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+  allow create, update: if true;
+  allow delete: if resource.flamingo.owner_id == request.auth.uid;
 }

@@ -1,11 +1,7 @@
-function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-
-// Everyone in the organization reads the board, as they do whatever no rule is about. But an inbox,
-// and the posts someone scheduled, are theirs alone.
-match /inbox/{item} { allow read: if isOrgMember() && resource.data.uid == request.auth.uid; }
-match /schedules/{schedule} { allow read: if isOrgMember() && resource.data.uid == request.auth.uid; }
+// Everyone who can open the site reads the board and uses the BOARD binding, as they do whatever no
+// rule is about. But an inbox, and the posts someone scheduled, are theirs alone.
+match /inbox/{item} { allow read: if resource.data.uid == request.auth.uid; }
+match /schedules/{schedule} { allow read: if resource.data.uid == request.auth.uid; }
 
 // Nobody reads the tokens that prove who holds a task, or what the binding keeps for itself.
 match /claims/{claim} { allow read: if false; }
@@ -15,6 +11,3 @@ match /handles/{handle} { allow read: if false; }
 // Nobody writes, the site's editors included: only the BOARD binding does, for people in the page and
 // agents alike.
 match /{document=**} { allow write: if false; }
-match /flamingo:bindings/BOARD {
-  allow invoke: if isOrgMember();
-}

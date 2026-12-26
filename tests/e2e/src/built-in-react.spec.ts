@@ -45,7 +45,7 @@ export default function App() {
 
 const PROJECT = {
   "flamingo.jsonc": `{ "rules": "flamingo.rules" }`,
-  "flamingo.rules": "match /tasks/{task} {\n  allow read, write: if request.auth != null;\n}\n",
+  "flamingo.rules": "match /tasks/{task} {\n  allow read, write: if true;\n}\n",
   "site/app.jsx": APP_JSX,
 };
 

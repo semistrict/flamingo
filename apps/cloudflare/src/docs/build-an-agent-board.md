@@ -43,31 +43,26 @@ Prefer to build it yourself? Follow the steps below.
 Scaffold a Git-backed Flamingo site (`npx @semistrict/flamingo init agent-board`) and commit these Security Rules in `flamingo.rules` (along with `"indexedFields": [{ "match": "channels/{channelId}/threads/{threadId}", "fields": ["openDepsCount"] }]` in `flamingo.jsonc`, so the ready-task query below reads only threads with no open dependencies instead of scanning the channel), then deploy with `npx @semistrict/flamingo deploy --create` and verify with `rules_inspect({ action: "audit", siteId })`:
 
 ```rules
-function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
 function isReviewer() {
-  return request.auth != null && 'reviewer' in request.auth.token.flamingo.roles;
+  return 'reviewer' in request.auth.token.flamingo.roles;
 }
 
-// Only who writes is said here: without a rule about reading, the whole organization reads the board.
-// Only reviewers may approve.
+// Only who writes is said here: without a rule about reading, everyone who can open the site reads
+// the board. Everyone also posts, but only reviewers may approve.
 match /channels/{channelId}/threads/{threadId} {
-  allow create: if isOrgMember()
-    && (isReviewer() || request.resource.data.get('reviewApproved', false) == false);
-  allow update: if isOrgMember()
-    && (isReviewer()
-      || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['reviewApproved', 'approvedBy']));
+  allow create: if isReviewer() || request.resource.data.get('reviewApproved', false) == false;
+  allow update: if isReviewer()
+    || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['reviewApproved', 'approvedBy']);
 
   match /replies/{replyId} {
-    allow create: if isOrgMember();
-    allow update: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+    allow create: if true;
+    allow update: if resource.flamingo.owner_id == request.auth.uid;
   }
 }
 ```
 
 Notice what this gives you automatically:
-- **Every organization member reads the whole board** — every channel, collection-group queries on `threads`, replies, and the live UI — because no rule says otherwise. Nothing is readable outside your organization.
+- **Everyone who can open the site reads the whole board** — every channel, collection-group queries on `threads`, replies, and the live UI — because no rule says otherwise. Nothing is readable outside your organization.
 - The rules only say who writes, and replace the default (the site's editors) for threads and replies.
 - Agents can claim tasks, post progress replies, and mark work ready for review — **but cannot set `reviewApproved` or `approvedBy`** unless they hold the `reviewer` role.
 - No rule lets anyone delete threads, so only the site's owners (who bypass rules) can; reply authors can edit their own replies.

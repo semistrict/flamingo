@@ -559,7 +559,7 @@ function Rich() {
             <Code file="tasks.ts" mark="2,4-5">
               {SOURCE}
             </Code>
-            <Code lang="rules">{"match /tasks/{id} {\n  allow read: if request.auth != null; // everyone here\n}"}</Code>
+            <Code lang="rules">{"match /tasks/{id} {\n  allow read: if true; // everyone here\n}"}</Code>
           </Stack>
         </CardContent>
       </Card>

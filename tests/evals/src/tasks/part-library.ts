@@ -39,7 +39,7 @@ export default function App() {
 `;
 
 const RULES = `match /parts/{id} {
-  allow create: if request.auth != null && request.auth.token.flamingo.org_member == true;
+  allow create: if true;
 }
 `;
 

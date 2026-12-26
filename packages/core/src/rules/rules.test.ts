@@ -982,10 +982,37 @@ describe("default rules", () => {
     expect(may(site, "get", "open/o1/inner/x1", alice)).toBe(false);
   });
 
-  it("never opens an outside API or a binding, nor anything to people outside the organization", () => {
-    const site = siteRules("");
-    for (const path of ["flamingo:apis/gh", "flamingo:bindings/BOARD"]) expect(may(site, "invoke", path, editor)).toBe(false);
-    for (const auth of [unauthenticated, nonMember]) expect(may(site, "get", "tasks/t1", auth)).toBe(false);
+  const INVOCABLE = ["flamingo:apis/gh", "flamingo:bindings/BOARD"];
+
+  it("lets everyone who can open the site use its outside APIs and bindings", () => {
+    for (const site of [rules, siteRules(""), siteRules("match /{document=**} { allow read, write: if false; }")]) {
+      for (const path of INVOCABLE) for (const auth of [alice, viewer, editor]) expect(may(site, "invoke", path, auth)).toBe(true);
+    }
+  });
+
+  it("gives way to a rule about one API or binding, or about them all", () => {
+    const one = siteRules("match /flamingo:apis/gh { allow invoke: if 'dev' in request.auth.token.flamingo.roles; }");
+    expect(may(one, "invoke", "flamingo:apis/gh", alice)).toBe(false);
+    expect(may(one, "invoke", "flamingo:apis/gh", member("usr_dev", ["dev"]))).toBe(true);
+    for (const path of ["flamingo:apis/weather", "flamingo:bindings/BOARD"]) expect(may(one, "invoke", path, alice)).toBe(true);
+    const all = siteRules("match /{document=**} { allow invoke: if false; }");
+    for (const path of INVOCABLE) expect(may(all, "invoke", path, editor)).toBe(false);
+    expect(may(all, "get", "tasks/t1", alice)).toBe(true);
+  });
+
+  it("opens nothing to anyone who cannot open the site, whatever the rules say", () => {
+    for (const site of [siteRules(""), siteRules("match /{document=**} { allow read, write, invoke: if true; }")]) {
+      for (const auth of [unauthenticated, nonMember]) {
+        for (const method of ["get", "list", ...WRITES] as const) expect(may(site, method, "tasks/t1", auth)).toBe(false);
+        for (const path of INVOCABLE) expect(may(site, "invoke", path, auth)).toBe(false);
+      }
+    }
+  });
+
+  it("lets everyone write what a rule opens with `if true`", () => {
+    const site = siteRules("match /tasks/{id} { allow write: if true; }");
+    for (const method of WRITES) expect(may(site, method, "tasks/t1", alice)).toBe(true);
+    expect(may(site, "create", "notes/n1", alice)).toBe(false);
   });
 
   it("says that a default decided, not a line of the site's rules", () => {
@@ -1056,6 +1083,18 @@ describe("default rules", () => {
     expect(may(site, "get", "tasks/t1", alice)).toBe(true);
     expect(may(site, "get", "claims/c1", alice)).toBe(false);
     expect(may(site, "create", "claims/c1", editor)).toBe(false);
+  });
+
+  it("leaves APIs and bindings to the owners in rules from before the default for them", () => {
+    const prepared = prepareRulesBundle({ rules: "", invokeDefault: false });
+    if (!prepared.ok) throw new Error("Did not compile.");
+    const site = new DatabaseRules(prepared.bundle.compiled, { get: () => null });
+    for (const path of INVOCABLE) {
+      expect(may(site, "invoke", path, editor)).toBe(false);
+      expect(may(site, "invoke", path, { ...alice, siteRoles: ["owner"] })).toBe(true);
+    }
+    expect(may(site, "get", "tasks/t1", alice)).toBe(true);
+    expect(may(site, "create", "tasks/t1", editor)).toBe(true);
   });
 
   it("tells rules whether the caller acts as the owner via is_owner", () => {
@@ -1168,18 +1207,28 @@ describe("default rules", () => {
 describe("security audit", () => {
   const wrap = (body: string) => `${body}`;
 
-  it("fails unconditional writes and warns on signed-in-only writes (reads are always org-member-only)", () => {
+  it("has nothing against `if true`, which is everyone who can open the site", () => {
     const report = runSecurityAudit(
-      wrap(`    match /posts/{id} { allow read; allow write: if true; }
-    match /flamingo:pages/{pageId} { allow read: if true; }
-    match /drafts/{id} { allow create: if request.auth != null; }
-    match /{document=**} { allow get; }`),
+      wrap(`match /posts/{id} { allow read; allow write: if true; }
+    match /drafts/{id} { allow create: if true; }
+    match /users/{uid}/{document=**} { allow write: if true; }
+    match /{document=**} { allow read, invoke: if true; }`),
     );
-    expect(report.state).toBe("fail");
-    expect(report.checks.map((c) => [c.id, c.state, c.line])).toEqual([
-      ["rules.open_write./posts/{id}.1", "fail", 1],
-      ["rules.signed_in_write./drafts/{id}.3", "warn", 3],
-    ]);
+    expect(report.checks.map((c) => [c.id, c.state])).toEqual([["audit.clean", "pass"]]);
+  });
+
+  it("warns of writes opened for every collection there is and will be", () => {
+    const report = runSecurityAudit(wrap(`match /posts/{id} { allow read; }\nmatch /{document=**} { allow read, create: if true; }`));
+    expect(report.state).toBe("warn");
+    expect(report.checks.map((c) => [c.id, c.line])).toEqual([["rules.open_write./{document=**}.2", 2]]);
+  });
+
+  it("names the APIs and bindings that rules from before the default for them open once they change", () => {
+    const invocable = ["flamingo:apis/gh", "flamingo:apis/weather", "flamingo:bindings/BOARD"];
+    const rules = "match /flamingo:apis/gh { allow invoke: if false; }";
+    const targets = (invokeDefault: boolean) => runSecurityAudit(rules, { invokeDefault, invocable }).checks.map((c) => [c.state, c.target]);
+    expect(targets(false)).toEqual([["warn", "flamingo:apis/weather"], ["warn", "flamingo:bindings/BOARD"]]);
+    expect(targets(true)).toEqual([["pass", undefined]]);
   });
 
   it("warns that rules from before the defaults open what they leave out once they change", () => {

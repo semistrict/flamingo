@@ -3,7 +3,9 @@ import {
   formatMatchPath,
   type RulesAllowStatement,
   type RulesExpr,
+  type RuleMethod,
   type RulesMatchBlock,
+  type RulesPathPatternSegment,
   type SecurityAuditReport,
   type SecurityCheckItem,
 } from "@flamingo/protocol";
@@ -13,11 +15,22 @@ import { UNKNOWN_SEGMENT } from "./values.ts";
 /** A document in a collection that no rule names. */
 const anyDocument = `${UNKNOWN_SEGMENT}/${UNKNOWN_SEGMENT}`;
 
-/**
- * Security audit of a rules source (HTTP, Inspector & MCP `security_audit`). `defaults`: whether the
- * default rules hold where it says nothing.
- */
-export function runSecurityAudit(source: string, { defaults = true }: { defaults?: boolean } = {}): SecurityAuditReport {
+const WRITES: ReadonlySet<RuleMethod> = new Set(["create", "update", "delete"]);
+
+export interface SecurityAuditContext {
+  /** Whether documents the rules say nothing about follow the default rules. */
+  defaults?: boolean;
+  /** Whether outside APIs and bindings do too. */
+  invokeDefault?: boolean;
+  /** Paths of the site's outside APIs and bindings, such as `flamingo:apis/github`. */
+  invocable?: readonly string[];
+}
+
+/** Security audit of a rules source (HTTP, Inspector & MCP `security_audit`), as the site it is for applies it. */
+export function runSecurityAudit(
+  source: string,
+  { defaults = true, invokeDefault = defaults, invocable = [] }: SecurityAuditContext = {},
+): SecurityAuditReport {
   const checks: SecurityCheckItem[] = [];
   const compiled = compileRules(source);
 
@@ -35,15 +48,15 @@ export function runSecurityAudit(source: string, { defaults = true }: { defaults
     return report(checks);
   }
 
-  const allows: Array<{ match: string; allow: RulesAllowStatement }> = [];
-  const walk = (blocks: readonly RulesMatchBlock[], prefix: string) => {
+  const allows: Array<{ path: RulesPathPatternSegment[]; allow: RulesAllowStatement }> = [];
+  const walk = (blocks: readonly RulesMatchBlock[], outer: readonly RulesPathPatternSegment[]) => {
     for (const block of blocks) {
-      const match = prefix + formatMatchPath(block.segments);
-      for (const allow of block.allows) allows.push({ match, allow });
-      walk(block.matches, match);
+      const path = [...outer, ...block.segments];
+      for (const allow of block.allows) allows.push({ path, allow });
+      walk(block.matches, path);
     }
   };
-  walk(compiled.rules.ast.matches, "");
+  walk(compiled.rules.ast.matches, []);
 
   if (!defaults && !rulesDecide(compiled.rules, "list", anyDocument)) {
     checks.push({
@@ -51,9 +64,21 @@ export function runSecurityAudit(source: string, { defaults = true }: { defaults
       title: "Rules say who reads each collection",
       state: "warn",
       warning:
-        "These rules are from before documents without a rule were readable to the whole organization. Such documents are still closed here, and open with the next change of the rules.",
+        "These rules are from before everyone who can open the site could read documents without a rule. Such documents are still closed here, and open with the next change of the rules.",
       solution:
         "Before you change the rules, close what should stay private: `match /claims/{claim} { allow read: if false; }`, or `match /{document=**} { allow read: if false; }` for everything without a rule.",
+    });
+  }
+
+  for (const path of invokeDefault ? [] : invocable) {
+    if (rulesDecide(compiled.rules, "invoke", path)) continue;
+    checks.push({
+      id: `rules.before_invoke_default.${path}`,
+      title: `Rules say who uses ${path}`,
+      state: "warn",
+      target: path,
+      warning: `These rules are from before everyone who can open the site could use an outside API or a binding without a rule. Only owners use '${path}' here, until the next change of the rules opens it.`,
+      solution: `Before you change the rules, close it if it should stay with the owners: \`match /${path} { allow invoke: if false; }\`.`,
     });
   }
 
@@ -67,38 +92,21 @@ export function runSecurityAudit(source: string, { defaults = true }: { defaults
     });
   }
 
-  for (const { match, allow } of allows) {
+  for (const { path, allow } of allows) {
+    if (!coversEverything(path) || !isAlwaysTrue(allow.condition)) continue;
+    const match = formatMatchPath(path);
+    const writes = [...new Set(allow.methods.flatMap((m) => METHOD_EXPANSION[m]))].filter((m) => WRITES.has(m));
+    if (writes.length === 0) continue;
     const line = allow.pos?.line;
-    const methods = new Set<string>(allow.methods.flatMap((m) => METHOD_EXPANSION[m]));
-    const writes = ["create", "update", "delete"].filter((m) => methods.has(m));
-    const at = line ? { line } : {};
-
-    if (isAlwaysTrue(allow.condition)) {
-      if (writes.length > 0) {
-        checks.push({
-          id: `rules.open_write.${match}.${line ?? 0}`,
-          title: `Restricted writes on ${match}`,
-          state: "fail",
-          target: match,
-          ...at,
-          warning: `'allow ${allow.methods.join(", ")}' on '${match}' lets every organization member ${writes.join("/")} documents without a role or ownership check.`,
-          solution: "Require a team check (`request.auth.token.flamingo.teams.hasAny(['engineering'])`), a role check or an ownership check such as `resource.flamingo.owner_id == request.auth.uid`.",
-        });
-      }
-      continue;
-    }
-
-    if (writes.length > 0 && allow.condition && isOnlySignedInCheck(allow.condition)) {
-      checks.push({
-        id: `rules.signed_in_write.${match}.${line ?? 0}`,
-        title: `Role or ownership check on ${match}`,
-        state: "warn",
-        target: match,
-        ...at,
-        warning: `'${match}' allows writes for any organization member (\`request.auth != null\`) without a role or ownership check.`,
-        solution: "Add a role check (e.g. `'editor' in request.auth.token.flamingo.roles`) or an ownership check (`resource.flamingo.owner_id == request.auth.uid`).",
-      });
-    }
+    checks.push({
+      id: `rules.open_write.${match}.${line ?? 0}`,
+      title: "Writes opened collection by collection",
+      state: "warn",
+      target: match,
+      ...(line ? { line } : {}),
+      warning: `'allow ${allow.methods.join(", ")}' on '${match}' lets everyone who can open the site ${writes.join("/")} every document, those of collections you add later included.`,
+      solution: "Name the collections everyone may write, such as `match /tasks/{id} { allow write: if true; }`. The site's editors and owners write the others.",
+    });
   }
 
   if (checks.length === 0) {
@@ -116,10 +124,7 @@ function isAlwaysTrue(condition: RulesExpr | null): boolean {
   return condition === null || (condition.kind === "bool" && condition.value);
 }
 
-/** `request.auth != null` (either operand order). */
-function isOnlySignedInCheck(expr: RulesExpr): boolean {
-  if (expr.kind !== "binary" || expr.op !== "!=") return false;
-  const isAuth = (e: RulesExpr) =>
-    e.kind === "member" && e.name === "auth" && e.object.kind === "ident" && e.object.name === "request";
-  return (isAuth(expr.left) && expr.right.kind === "null") || (isAuth(expr.right) && expr.left.kind === "null");
+/** Whether a pattern matches every document: nothing but a recursive wildcard. */
+function coversEverything(path: readonly RulesPathPatternSegment[]): boolean {
+  return path.length === 1 && path[0]!.kind === "recursive";
 }

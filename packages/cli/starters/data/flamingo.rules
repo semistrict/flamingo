@@ -1,7 +1,7 @@
 // Flamingo Security Rules
-// Where no rule says otherwise, the whole organization reads, and the site's editors and owners write.
+// Where no rule says otherwise, everyone who can open the site reads, and its editors and owners write.
 
-// Example: signed-in org members add and change items.
+// Example: everyone adds and changes items.
 match /items/{itemId} {
-  allow create, update: if request.auth != null && request.auth.token.flamingo.org_member == true;
+  allow create, update: if true;
 }
