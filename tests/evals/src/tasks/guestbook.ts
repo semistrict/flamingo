@@ -2,12 +2,9 @@ import { expect } from "@playwright/test";
 import assert from "node:assert/strict";
 import type { EvalTask } from "../task.ts";
 
-const RULES = `function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-match /entries/{entry} {
-  allow create: if isOrgMember();
-  allow update, delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+const RULES = `match /entries/{entry} {
+  allow create: if true;
+  allow update, delete: if resource.flamingo.owner_id == request.auth.uid;
 }
 `;
 

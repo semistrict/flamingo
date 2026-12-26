@@ -4,7 +4,7 @@ How Flamingo decides who can do what, from sign-in to the last byte stored. Ever
 
 ## The Short Version
 
-1. **Nobody outside the organization gets in.** An unauthenticated caller, or one signed in to another organization, is turned away before any rule runs. No rule can open a database to the public.
+1. **Nobody outside the organization gets in.** An unauthenticated caller, or one signed in to another organization, is turned away before any rule runs. There is no public option: no rule can open a database to the public, and `if true` means everyone who can open the site.
 2. **Direct access is judged by Security Rules.** Every get, list, query, write, live-query event and page request is checked, unless the caller is an owner, admin or service principal.
 3. **Bindings are trusted server code.** `allow invoke` decides who may use a binding. Inside it, `this.env.DB` ignores rules, and the binding decides from `this.env.CALLER` what its caller may do.
 4. **Agent code is a caller like a page.** `code_execute` gets what a page gets: `env.DB` as the caller, judged by Security Rules, and the bindings `allow invoke` admits. It has no network of its own.
@@ -47,23 +47,23 @@ Each credential resolves to one identity: the principal (a `user`, an `agent` or
 
 ## Security Rules
 
-One rules source per database, written as top-level `function` and `match` blocks with database-relative paths, and run by Flamingo's own interpreter (no `eval`). Where no rule says otherwise, organization members read, and the database's editors write.
+One rules source per database, written as top-level `function` and `match` blocks with database-relative paths, and run by Flamingo's own interpreter (no `eval`). They only judge people who can open the site, so no rule has to check that. Where no rule says otherwise, all of them read and invoke, and the database's editors write.
 
-- **Rules replace the default where they speak.** Once a rule says who reads a document, or one above it, only those people do, and the same goes for writing. A request passes when any `allow` in any matching block is true; one rule can't take away what another grants.
+- **Rules replace the default where they speak.** Once a rule says who reads a document, or one above it, only those people do, and the same goes for writing and for `invoke`. A request passes when any `allow` in any matching block is true; one rule can't take away what another grants.
 - **Errors deny.** A condition that fails, such as reading a missing field, denies. Evaluation is bounded: 1,000 expressions, 10 document lookups, call depth 20.
 - **Queries are checked whole.** If any matching document fails `allow list`, the query fails with `RULE_DENIED`. Results are never silently filtered.
 - **Live queries re-check every event,** per subscriber. A document that stops passing arrives as `leave`.
-- **`invoke` is its own method.** `read` and `write` never grant it. It gates [outside APIs](page-apis.md) (`apis/*.jsonc`, matched as `/flamingo:apis/{api}`) and stored bindings (`bindings/*.ts`, matched as `/flamingo:bindings/{name}`).
+- **`invoke` is its own method.** `read` and `write` neither grant nor close it. It gates [outside APIs](page-apis.md) (`apis/*.jsonc`, matched as `/flamingo:apis/{api}`) and stored bindings (`bindings/*.ts`, matched as `/flamingo:bindings/{name}`).
 - **Who bypasses rules:** owners, organization admins, service principals, and bindings. Each still has to be a signed-in member of the organization.
 
-Test rules before you rely on them: `rules_inspect({ action: "test" })` simulates any caller against any path, and `rules_inspect({ action: "audit" })` flags unconditional writes, and rules from before these defaults, whose unmentioned collections open with their next change.
+Test rules before you rely on them: `rules_inspect({ action: "test" })` simulates any caller against any path, and `rules_inspect({ action: "audit" })` flags writes to every collection for everyone, and rules from before these defaults, whose unmentioned collections, outside APIs and bindings open with their next change.
 
 ## Bindings: Trusted, Like a Service Key
 
 A binding is a TypeScript class committed in `bindings/*.ts`. Agent code, pages, and apps call its methods, and the objects those return, as live objects. Rules don't judge what a binding does; they judge who may use it.
 
 - **Only site owners deploy bindings via Git.** Every push is versioned in Git and recorded in the audit log.
-- **`allow invoke` decides who gets `env.NAME`.** By default that's site owners only.
+- **`allow invoke` decides who gets `env.NAME`.** By default that's everyone who can open the site.
 - **`this.env.DB` runs with no rules,** but as the caller: the audit log and metering still name them.
 - **A binding acts with its own scopes.** Using one needs only `data:read`, but the binding can write: a caller whose token can't write can still change data through a binding that does.
 - **Callers reach only public methods,** and everything on the prototype of the objects a binding returns. They never reach its fields, `#private` members, methods starting with `_`, or `this.env`.
@@ -72,11 +72,7 @@ A binding is a TypeScript class committed in `bindings/*.ts`. Agent code, pages,
 Lock a collection in rules, and bindings become the only way in, for every client:
 
 ```rules
-match /flamingo:bindings/POLLS {
-  allow invoke: if request.auth.token.flamingo.org_member == true;
-}
-
-// Members can't read or write polls directly, only through env.POLLS.
+// Nobody reads or writes polls directly. Everyone may use env.POLLS, which needs no rule.
 match /polls/{poll} {
   allow read, write: if false;
 }
@@ -121,7 +117,7 @@ The service's superadmin (Bouncer's superadmin, never an agent token) can list e
 
 ## Checklist for Database Owners
 
-- **Keep `allow invoke` narrow.** Admit each binding and outside API only to the callers who need it.
+- **Say who invokes what is not for everyone.** Without a rule, everyone who can open the site uses each binding and outside API, shared credentials included: `match /flamingo:apis/billing { allow invoke: if 'finance' in request.auth.token.flamingo.roles; }`.
 - **Check `this.env.CALLER` in every binding method** that reads or changes something a caller shouldn't always reach.
 - **Lock collections that should change only through bindings** with `allow read, write: if false;`.
 - **Test as a member.** As an owner you bypass rules, including on your own pages: use the page shell's **View as member**, and `rules_inspect({ action: "test" })` with a simulated caller.

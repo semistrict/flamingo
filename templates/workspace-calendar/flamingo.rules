@@ -1,3 +1,2 @@
-match /flamingo:apis/agenda {
-  allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true;
-}
+// Nothing here needs a rule: everyone who can open the site uses its outside APIs (flamingo:apis/agenda),
+// each with a connection of their own.

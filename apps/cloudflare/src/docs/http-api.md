@@ -119,7 +119,7 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_inspect \
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_inspect \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"siteId\":\"$SITE\",\"action\":\"test\",\"method\":\"create\",\"path\":\"tasks/t_1\",\"rules\":\"match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\\nmatch /tasks/{id} { allow write: if request.auth != null && request.auth.token.flamingo.org_member == true; }\"}"
+  -d "{\"siteId\":\"$SITE\",\"action\":\"test\",\"method\":\"create\",\"path\":\"tasks/t_1\",\"rules\":\"match /tasks/{id} { allow write: if true; }\"}"
 
 # Audit active rules
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_inspect \

@@ -34,6 +34,6 @@ A self-contained Flamingo app that inspects your Cloudflare accounts, DNS zones,
 ## Architecture
 
 - **`flamingo.jsonc`**: The name, the `cloudflare` API (`api.cloudflare.com`), and indexed collections.
-- **`flamingo.rules`**: Organization members may invoke `CLOUDFLARE`. The cached `cf_*` snapshots need no rule: members read them, and the site's editors and owners write them. Only owners and organization admins can trigger live syncs.
+- **`flamingo.rules`**: Only owners and organization admins call Cloudflare directly or trigger live syncs. The rest needs no rule: everyone who can open the site uses the `CLOUDFLARE` binding and reads the cached `cf_*` snapshots, which the site's editors and owners write.
 - **`bindings/cloudflare.ts`**: Server-side binding calling `https://api.cloudflare.com` via native `fetch()` (`X-Flamingo-Api: cloudflare`) and caching normalized snapshots in `cf_accounts`, `cf_zones`, `cf_workers`, `cf_d1`, `cf_r2`, `cf_telemetry`, and `cf_meta`.
 - **`pages/index.tsx`**: The dashboard, in React with `flamingo/react`. `lib/inventory.ts` says which collections there are, `components/inventory.tsx` what is in the columns of each tab, and `lib/use-cloudflare.ts` connects and syncs.

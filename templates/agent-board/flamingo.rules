@@ -1,21 +1,16 @@
-function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
 function isReviewer() {
-  return request.auth != null && 'reviewer' in request.auth.token.flamingo.roles;
+  return 'reviewer' in request.auth.token.flamingo.roles;
 }
 
-// Only who writes is said here: without a rule about reading, the whole organization reads the board.
-// Only reviewers may approve.
+// Only who writes is said here: without a rule about reading, everyone who can open the site reads
+// the board. Everyone also posts, but only reviewers may approve.
 match /channels/{channelId}/threads/{threadId} {
-  allow create: if isOrgMember()
-    && (isReviewer() || request.resource.data.get('reviewApproved', false) == false);
-  allow update: if isOrgMember()
-    && (isReviewer()
-      || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['reviewApproved', 'approvedBy']));
+  allow create: if isReviewer() || request.resource.data.get('reviewApproved', false) == false;
+  allow update: if isReviewer()
+    || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['reviewApproved', 'approvedBy']);
 
   match /replies/{replyId} {
-    allow create: if isOrgMember();
-    allow update: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+    allow create: if true;
+    allow update: if resource.flamingo.owner_id == request.auth.uid;
   }
 }

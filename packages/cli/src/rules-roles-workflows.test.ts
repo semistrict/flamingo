@@ -112,6 +112,7 @@ describe("flamingo rules & roles CLI workflows", () => {
       fullTextFields: [],
       vectorFields: [],
       defaults: true,
+      invokeDefault: true,
     };
     const rulesGet = vi.fn<FlamingoBackend["rulesGet"]>(async () => activeBundle);
 

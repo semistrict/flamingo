@@ -74,7 +74,7 @@ test("code has its language's colors, in the Console's appearance", async ({ pag
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const { consoleUrl, push } = await createSiteInConsole(page, flamingo.url, "Recipes");
-  const rules = "match /soups/{soup} {\n  allow read: if request.auth != null;\n}\n";
+  const rules = "match /soups/{soup} {\n  allow read: if resource.data.cook != null;\n}\n";
   await push({ "site/app.jsx": "export default () => <b>Leek</b>;\n", "flamingo.rules": rules }, { message: "Start" });
   const colorOf = (code: Locator, token: string) =>
     code.locator("[data-line] span").filter({ hasText: new RegExp(`^\\s*${token}\\s*$`) }).first()

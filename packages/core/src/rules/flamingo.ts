@@ -544,6 +544,8 @@ export interface PreparedRulesBundle {
   vectorFields: VectorFieldsSpec[];
   /** Whether the default rules hold where `source` says nothing. */
   defaults: boolean;
+  /** Whether they do so for `invoke` too. */
+  invokeDefault: boolean;
 }
 
 export type PrepareRulesResult =
@@ -566,8 +568,8 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
   const source = parsed.data.rules;
   const sized = RulesSourceSchema.safeParse(source);
   if (!sized.success) return { ok: false, diagnostics: sized.error.issues.map((issue) => ({ message: issue.message })) };
-  const { defaults } = parsed.data;
-  const compiled = compileRules(source, { defaults: defaults ? defaultRules() : null });
+  const { defaults, invokeDefault } = parsed.data;
+  const compiled = compileRules(source, { defaults: defaults ? defaultRules({ invoke: invokeDefault }) : null });
   if (!compiled.ok) return { ok: false, diagnostics: compiled.diagnostics };
   const fieldDiagnostics = [
     ...indexedFieldsDiagnostics(parsed.data.indexedFields, parsed.data.vectorFields),
@@ -584,6 +586,7 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
       fullTextFields: parsed.data.fullTextFields,
       vectorFields: parsed.data.vectorFields,
       defaults,
+      invokeDefault,
     },
   };
 }

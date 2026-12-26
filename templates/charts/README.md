@@ -15,7 +15,7 @@ npx @semistrict/flamingo deploy --create --seed
 The numbers are **made up**: twelve months from `seed.jsonc`, in the `sales` collection. The charts and the table follow its records, so a change by anyone shows on every open page.
 
 - **Import CSV** reads a file such as `sales.csv` on the page and shows its rows, with what is wrong in them, before it stores any. A month's record has the month as its ID, so importing a corrected file changes the numbers and adds nothing twice.
-- `flamingo.rules` lets the members of the organization do this, and refuses anything that is not a month with two amounts.
+- `flamingo.rules` lets everyone who can open the site do this, and refuses anything that is not a month with two amounts.
 - From a terminal: `npx @semistrict/flamingo records import sales.csv --collection sales --id-column month --mode upsert`.
 
 ## Earthquakes

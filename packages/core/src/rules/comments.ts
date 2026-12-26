@@ -12,25 +12,17 @@ import { compileRules, type CompiledRules } from "./engine.ts";
  *  - Replies are limited strictly to one level deep; reactions are per-user keyed by `uid`.
  */
 export const COMMENTS_RULES_SOURCE = `
-function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-
 function isOwner() {
-  return isOrgMember() && request.auth.token.flamingo.is_owner == true;
+  return request.auth.token.flamingo.is_owner;
 }
 
 function isNamedAgent() {
-  return request.auth != null
-    && request.auth.token.flamingo.actor_agent != null
+  return request.auth.token.flamingo.actor_agent != null
     && request.auth.token.flamingo.actor_agent.named == true;
 }
 
 function isAuthorizedWriter() {
-  return isOrgMember() && (
-    request.auth.token.flamingo.surface == "comments"
-    || isNamedAgent()
-  );
+  return request.auth.token.flamingo.surface == "comments" || isNamedAgent();
 }
 
 function validAuthor() {
@@ -63,11 +55,11 @@ function validReaction() {
 }
 
 match /flamingo:comments/{document=**} {
-  allow read: if isOrgMember();
+  allow read: if true;
 }
 
 match /flamingo:comments/{threadId} {
-  allow read: if isOrgMember();
+  allow read: if true;
   allow create: if isAuthorizedWriter() && validAuthor() && validThreadRoute() && validResolvedBy();
   allow update: if (
     isAuthorizedWriter()
@@ -87,7 +79,7 @@ match /flamingo:comments/{threadId} {
 }
 
 match /flamingo:comments/{threadId}/replies/{replyId} {
-  allow read: if isOrgMember();
+  allow read: if true;
   allow create: if isAuthorizedWriter() && validAuthor();
   allow update: if isAuthorizedWriter()
     && resource.flamingo.owner_id == request.auth.uid
@@ -96,13 +88,13 @@ match /flamingo:comments/{threadId}/replies/{replyId} {
 }
 
 match /flamingo:comments/{threadId}/reactions/{uid} {
-  allow read: if isOrgMember();
+  allow read: if true;
   allow create, update: if isAuthorizedWriter() && request.auth.uid == uid && validReaction();
   allow delete: if isOwner() || (isAuthorizedWriter() && request.auth.uid == uid);
 }
 
 match /flamingo:comments/{threadId}/replies/{replyId}/reactions/{uid} {
-  allow read: if isOrgMember();
+  allow read: if true;
   allow create, update: if isAuthorizedWriter() && request.auth.uid == uid && validReaction();
   allow delete: if isOwner() || (isAuthorizedWriter() && request.auth.uid == uid);
 }

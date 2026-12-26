@@ -10,7 +10,7 @@ import { deploySiteFiles } from "./support/site.ts";
  */
 
 const RULES = `match /notes/{note} {
-  allow read, write: if request.auth != null;
+  allow read, write: if true;
 }`;
 
 test("code_execute's env.DB is the caller's database, as a page's is", async ({ flamingo }) => {

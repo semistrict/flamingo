@@ -46,6 +46,36 @@ async function setupDatabase(label: string) {
   return { orgId, ownerId, databaseId: dbMeta.id, dbStub, ownerAuth };
 }
 
+/** A database and someone else who can open the site, with no role of their own. */
+async function setupWithMember(label: string) {
+  const database = await setupDatabase(label);
+  const { orgId, ownerAuth } = database;
+  const uid = createId("user");
+  const membership = { roles: ["member"], siteGrants: ["*"] };
+  await env.MEMBER_DO.getByName(doNames.member(orgId, uid)).upsertMember({
+    orgId,
+    principalId: uid,
+    principalType: "user",
+    ...membership,
+  });
+  const memberAuth: AuthContext = {
+    ...ownerAuth,
+    uid,
+    member: { id: `mem_${orgId}:${uid}`, ...membership },
+    siteRoles: [],
+    claims: { name: "Member" },
+  };
+  return { ...database, memberAuth };
+}
+
+/** Store the site's rules as a version of Flamingo did that did not know these `fields` yet. */
+async function storeRulesWithout(dbStub: Awaited<ReturnType<typeof setupDatabase>>["dbStub"], ...fields: string[]) {
+  await runInDurableObject(dbStub, (instance, state) => {
+    for (const field of fields) state.storage.sql.exec("UPDATE _rules SET bundle_json = json_remove(bundle_json, ?)", `$.${field}`);
+    (instance as unknown as { stores: { rulesStore: { invalidateCache(): void } } }).stores.rulesStore.invalidateCache();
+  });
+}
+
 const VALID_GREETER = `export default class Greeter {
   async hello(name: string): Promise<string> {
     return "hi " + name;
@@ -351,33 +381,15 @@ describe("Wave 3B — Git-Only Config Activation (Rules, Indexes, APIs, Bindings
   });
 
   it("leaves closed what older rules say nothing about, until a push changes the rules", async () => {
-    const { orgId, dbStub, ownerAuth } = await setupDatabase("before-defaults");
+    const { dbStub, ownerAuth, memberAuth } = await setupWithMember("before-defaults");
     const rules = "match /docs/{id} {\n  allow read: if request.auth != null;\n}\n";
     await deployTestConfigDo(dbStub, ownerAuth, { rules });
     await dbStub.batch(ownerAuth, [{ op: "create", collection: "claims", id: "c1", data: { token: "t" } }]);
-    const memberId = createId("user");
-    await env.MEMBER_DO.getByName(doNames.member(orgId, memberId)).upsertMember({
-      orgId,
-      principalId: memberId,
-      principalType: "user",
-      roles: ["member"],
-      siteGrants: ["*"],
-    });
-    const memberAuth: AuthContext = {
-      ...ownerAuth,
-      uid: memberId,
-      member: { id: `mem_${orgId}:${memberId}`, roles: ["member"], siteGrants: ["*"] },
-      siteRoles: [],
-      claims: { name: "Member" },
-    };
     const readClaim = async () => await dbStub.getRecord(memberAuth, "claims/c1");
     expect(await readClaim()).toMatchObject({ data: { token: "t" } });
 
     // As the site was stored by a version of Flamingo without default rules.
-    await runInDurableObject(dbStub, (instance, state) => {
-      state.storage.sql.exec("UPDATE _rules SET bundle_json = json_remove(bundle_json, '$.defaults')");
-      (instance as unknown as { stores: { rulesStore: { invalidateCache(): void } } }).stores.rulesStore.invalidateCache();
-    });
+    await storeRulesWithout(dbStub, "defaults", "invokeDefault");
     await expect(readClaim()).rejects.toThrow("denied by rules");
     expect((await dbStub.rulesGet(ownerAuth)).defaults).toBe(false);
     expect((await dbStub.securityAudit(ownerAuth)).checks.map(({ id }) => id)).toEqual(["rules.before_defaults"]);
@@ -390,6 +402,37 @@ describe("Wave 3B — Git-Only Config Activation (Rules, Indexes, APIs, Bindings
     await deployTestConfigDo(dbStub, ownerAuth, { rules: `// Edited\n${rules}` });
     expect((await dbStub.rulesGet(ownerAuth)).defaults).toBe(true);
     expect(await readClaim()).toMatchObject({ data: { token: "t" } });
+  });
+
+  it("leaves an older site's APIs and bindings to its owners, and names them, until a push changes the rules", async () => {
+    const { dbStub, ownerAuth, memberAuth } = await setupWithMember("before-invoke-default");
+    const rules = "match /flamingo:bindings/OPEN {\n  allow invoke: if true;\n}\n";
+    const binding = { source: "export default class { async hello() { return 'hello'; } }" };
+    await deployTestConfigDo(dbStub, ownerAuth, {
+      rules,
+      apis: { weather: { hosts: ["api.example.com"], auth: { type: "none" } } },
+      bindings: { OPEN: binding, NIGHTLY: binding },
+    });
+    const usable = async (auth: AuthContext) => (await dbStub.listCodeBindings(auth)).map(({ name }) => name);
+    expect(await usable(memberAuth)).toEqual(["NIGHTLY", "OPEN"]);
+
+    // As the site was stored while documents had default rules, but `invoke` had none.
+    await storeRulesWithout(dbStub, "invokeDefault");
+    expect(await usable(memberAuth)).toEqual(["OPEN"]);
+    expect(await usable(ownerAuth)).toEqual(["NIGHTLY", "OPEN"]);
+    expect(await dbStub.rulesGet(ownerAuth)).toMatchObject({ defaults: true, invokeDefault: false });
+    expect((await dbStub.securityAudit(ownerAuth)).checks.map(({ state, target }) => [state, target])).toEqual([
+      ["warn", "flamingo:apis/weather"],
+      ["warn", "flamingo:bindings/NIGHTLY"],
+    ]);
+
+    await deployTestConfigDo(dbStub, ownerAuth, { files: { "README.md": "Docs" } });
+    await deployTestConfigDo(dbStub, ownerAuth, { indexedFields: [{ match: "docs/{id}", fields: ["state"] }] });
+    expect(await usable(memberAuth)).toEqual(["OPEN"]);
+
+    await deployTestConfigDo(dbStub, ownerAuth, { rules: `// Edited\n${rules}` });
+    expect(await usable(memberAuth)).toEqual(["NIGHTLY", "OPEN"]);
+    expect((await dbStub.securityAudit(ownerAuth)).state).toBe("pass");
   });
 
   it("does not revert Git-deployed Security Rules when rolling back a data checkpoint", async () => {

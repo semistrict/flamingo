@@ -21,7 +21,7 @@ export const DATA_RULES_ASSETS_COMMANDS = [
     title: "Inspect, Test & Audit Security Rules",
     description: [
       "Read-only Security Rules, index, and audit inspection (`rules:read`; choose `action`, default `'get'`). Security Rules and indexes are deployed via Git (`flamingo.rules` and `flamingo.jsonc`):",
-      "`get` — read the active Security Rules source, parsed AST, `indexes`, `indexedFields`, `fullTextFields`, `vectorFields`, and `defaults` (whether documents without a rule follow the default: members read, editors and owners write);",
+      "`get` — read the active Security Rules source, parsed AST, `indexes`, `indexedFields`, `fullTextFields`, `vectorFields`, `defaults` (whether documents without a rule follow the default: everyone who can open the site reads, editors and owners write), and `invokeDefault` (whether everyone uses outside APIs and bindings without a rule, or only owners);",
       "`test` — simulate `method` + `path` against active or draft `rules` with simulated `auth`, stored `resource`, and `requestData`;",
       "`audit` — audit active rules for compile errors, overly broad writes, and empty rulesets.",
     ].join(" "),

@@ -185,6 +185,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     ...authDeps,
     assertOwner: (auth, action) => rolesStore.assertOwner(auth, action),
     getRecordSync,
+    invocablePathsSync: () => [...core.pageApis.listSync().map((api) => api.path), ...bindingsStore.listPathsSync()],
   });
 
   const apisRuntime = new DatabaseApisRuntimeStore({

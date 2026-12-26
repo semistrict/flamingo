@@ -146,17 +146,14 @@ history.pushState({}, "", "./board?view=open");
   </body>
 </html>`;
 
-  const rulesSource = `function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-// Org-member hosted site and live task board; only editors write tasks.
+  const rulesSource = `// Org-member hosted site and live task board; only editors write tasks.
 match /tasks/{taskId} {
-  allow read: if isOrgMember();
-  allow create, update: if isOrgMember() && 'editor' in request.auth.token.flamingo.roles;
+  allow read: if true;
+  allow create, update: if 'editor' in request.auth.token.flamingo.roles;
 }
 // Org members' pages may call the installed echo API.
 match /flamingo:apis/{api} {
-  allow invoke: if isOrgMember();
+  allow invoke: if true;
 }`;
 
   const submitSecret = async (secretUrl: string, value: string): Promise<void> => {

@@ -64,12 +64,8 @@ export default function App() {
 }
 `;
 
-const RULES = `function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-
-match /items/{id} {
-  allow update: if isOrgMember();
+const RULES = `match /items/{id} {
+  allow update: if true;
 }
 `;
 

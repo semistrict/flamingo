@@ -1,16 +1,9 @@
-function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-
 function isSales(data) {
   return data.online is number && data.online >= 0 && data.retail is number && data.retail >= 0;
 }
 
-// A record's ID is its month, such as 2026-03, so a file can be imported again.
+// Everyone who can open the site imports sales, as long as they are numbers. A record's ID is its
+// month, such as 2026-03, so a file can be imported again.
 match /sales/{month} {
-  allow create, update: if isOrgMember() && request.resource.data.month == month && isSales(request.resource.data);
-}
-
-match /flamingo:apis/usgs {
-  allow invoke: if isOrgMember();
+  allow create, update: if request.resource.data.month == month && isSales(request.resource.data);
 }

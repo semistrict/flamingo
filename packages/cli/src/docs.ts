@@ -198,9 +198,11 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
   - \`{ "$secret": "<plaintext>" }\` (write-only encrypted secret; reads back only as \`{ "$secret": true, "hint": "..." }\`)
 - Use \`--if-version <n>\` (or \`ifVersion\` in \`records mutate\`) for race-safe compare-and-swap (e.g. task claims/leases). Competing writers get \`VERSION_CONFLICT\`.
 
-## 3. Security Rules (Default: Org Reads, Editors Write)
+## 3. Security Rules (Default: Everyone Reads, Editors Write)
 
-- Documents no rule is about follow the default: org members read, the site's \`editor\`s write. Owners bypass rules. Never write a rule that only repeats this.
+- Rules only judge people who can open the site (its organization; there is no public access). So \`if true\` means all of them: never check \`request.auth != null\` or membership.
+- Where no rule speaks, the default holds: everyone reads, everyone invokes outside APIs and bindings, the site's \`editor\`s write. Owners bypass rules. Never write a rule that only repeats this.
+- To let everyone write a collection: \`match /tasks/{id} { allow write: if true; }\`.
 - An \`allow\` for reading in a \`match\` that covers a document, or one above it, replaces the read default there; one for writing replaces the write default. What those rules leave out is denied (with only \`allow create\`, just owners update).
 - To make a collection private, say who reads it: \`match /private/{id} { allow read: if resource.flamingo.owner_id == request.auth.uid; }\`.
 - **Rules are not filters:** queries and subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`. Always constrain \`--where\` to match the rule predicate.
@@ -268,7 +270,7 @@ Every site serves a live sandboxed app at \`/sites/<orgId>/<siteId>/\`.
 - Pages reach external APIs via \`site.fetch("https://api.github.com/...")\` — Flamingo injects credentials server-side; pages never see keys or tokens.
 - Declare each API in \`apis/<id>.jsonc\` (or under \`"apis"\` in \`flamingo.jsonc\`) with \`auth.type: "none" | "connection" | "headers" | "oauth2"\`, commit, and run \`npx @semistrict/flamingo deploy\`.
 - **Never commit secrets to Git or ask for secrets in chat:** set site-local secret fields to \`null\` in \`apis/<id>.jsonc\`, deploy, then call \`npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <fieldPath>\` and give the one-time URL to a site owner.
-- Allow non-owner viewers to invoke an API in \`flamingo.rules\` with \`match /flamingo:apis/{api} { allow invoke: if ...; }\` (\`read\`/\`write\` never grant \`invoke\`).
+- Everyone who can open the site may call its APIs, through a shared credential too. When only some should, say who in \`flamingo.rules\`: \`match /flamingo:apis/<id> { allow invoke: if ...; }\`.
 - Inspect or test deployed APIs from the CLI: \`npx @semistrict/flamingo apis list\` and \`npx @semistrict/flamingo apis fetch --url https://...\`.
 
 ## 6. Realtime Watch & Agent Long-Polling (\`npx @semistrict/flamingo watch\`)
@@ -379,7 +381,7 @@ description: Build, run locally, and deploy sandboxed live sites in Flamingo via
 ## Outside APIs (\`apis/*.jsonc\`)
 - Declare each API in \`apis/<id>.jsonc\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`), commit, and run \`npx @semistrict/flamingo deploy\`.
 - Never commit secrets or ask users to paste secrets into chat: leave site-local secret fields \`null\`, deploy, and call \`npx @semistrict/flamingo apis request-secret flamingo:apis/<id> <field>\`.
-- Allow non-owners to invoke in \`flamingo.rules\`: \`match /flamingo:apis/{api} { allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true; }\`.
+- Everyone who can open the site may call its APIs, through a shared credential too. When only some should, say who in \`flamingo.rules\`: \`match /flamingo:apis/<id> { allow invoke: if 'finance' in request.auth.token.flamingo.roles; }\`.
 - Call from a page: \`const res = await site.fetch("https://api.example.com/...");\`.
 - For viewer OAuth APIs: check \`await site.apis.list()\` and call \`await site.apis.connect("<id>")\` inside a click handler.
 
@@ -395,14 +397,15 @@ description: Author, format, test, deploy via Git, and audit Flamingo Security R
 
 ## Rules Semantics
 - Top-level \`function\` and \`match\` blocks with database-relative paths (\`match /tasks/{taskId}\`, \`match /{document=**}\`) in \`flamingo.rules\`.
-- Documents no rule is about follow the default: org members read, the site's \`editor\`s write. Owners bypass rules. Write only what differs.
-- An \`allow\` for reading in a \`match\` that covers a document, or one above it, replaces the read default there; one for writing replaces the write default. What those rules leave out is denied. \`invoke\` has no default.
+- Rules only judge people who can open the site (its organization; there is no public access). So \`if true\` means all of them: never check \`request.auth != null\` or membership.
+- Where no rule speaks, the default holds: everyone reads, everyone invokes outside APIs and bindings, the site's \`editor\`s write. Owners bypass rules. Write only what differs.
+- An \`allow\` for reading in a \`match\` that covers a document, or one above it, replaces the read default there; one for writing replaces the write default, and \`allow invoke\` the one for that API or binding. What those rules leave out is denied.
 - Restrict a collection by saying who reads it: \`match /secret/{id} { allow read: if false; }\`. Rules are OR-ed: no \`allow\` takes away what another grants.
 - **Rules are not filters:** queries and live subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`.
-- Identity lives at \`request.auth.uid\` and \`request.auth.token.flamingo\` (\`principal_type\`, \`org_member\`, \`roles\`, \`agent\`, \`session\`).
+- Identity lives at \`request.auth.uid\` and \`request.auth.token.flamingo\` (\`principal_type\`, \`roles\`, \`agent\`, \`session\`).
 - Unforgeable doc metadata lives at \`resource.flamingo\` (\`owner_id\`, \`session_id\`, \`version\`, \`create_time\`, \`update_time\`).
 - Lock specific fields on update: \`!request.resource.data.diff(resource.data).affectedKeys().hasAny(['approved'])\`.
-- Outside API and stored binding invocation uses a separate \`allow invoke:\` method on \`match /flamingo:apis/{api}\` and \`match /flamingo:bindings/<NAME>\`.
+- Outside API and stored binding invocation is decided by \`allow invoke:\`, apart from reading and writing, on \`match /flamingo:apis/{api}\` and \`match /flamingo:bindings/<NAME>\`.
 
 ## Safe Git & CLI Workflow
 1. Edit \`flamingo.rules\` (and \`indexedFields\`/\`fullTextFields\`/\`vectorFields\` in \`flamingo.jsonc\`) in your cloned site repo.
@@ -410,7 +413,7 @@ description: Author, format, test, deploy via Git, and audit Flamingo Security R
 3. \`npx @semistrict/flamingo dev\` — test live locally against isolated \`@owner\`, \`@member\`, and \`@viewer\` sessions.
 4. \`npx @semistrict/flamingo rules test <method> <path> [--rules flamingo.rules] [--auth '<json>']\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
 5. \`git add flamingo.rules flamingo.jsonc && git commit -m "Update rules" && npx @semistrict/flamingo deploy\` — activate atomically on Git push.
-6. \`npx @semistrict/flamingo rules audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
+6. \`npx @semistrict/flamingo rules audit\` — warns of writes opened for everything, and of what an older site's next rules change would open (exits \`1\` on fail).
 
 For full reference, run \`npx @semistrict/flamingo docs auth-and-permissions\`.
 `;

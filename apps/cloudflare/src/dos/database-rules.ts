@@ -115,16 +115,18 @@ export function serializeRulesBundle(bundle: PreparedRulesBundle): string {
     fullTextFields: bundle.fullTextFields,
     vectorFields: bundle.vectorFields,
     defaults: bundle.defaults,
+    invokeDefault: bundle.invokeDefault,
   });
 }
 
 /**
- * `next`, but with documents it says nothing about still closed if they are under `current` and the
- * rules are the same: a push that is about something else opens nothing.
+ * `next`, but with the defaults of `current` if the rules are the same: a push that is about something
+ * else opens nothing that rules from before a default keep closed.
  */
 function keepingClosed(current: PreparedRulesBundle, next: PreparedRulesBundle): PreparedRulesBundle {
-  if (current.defaults || current.source !== next.source) return next;
-  return { ...next, defaults: false, compiled: current.compiled };
+  if (current.source !== next.source) return next;
+  const { defaults, invokeDefault, compiled } = current;
+  return { ...next, defaults, invokeDefault, compiled };
 }
 
 /** What a simulated request is about: a document, an API or a binding, or for `list` a collection, as queries name it. */
@@ -177,6 +179,8 @@ export interface DatabaseRulesDependencies {
   assertOwner(auth: AuthContext, action: string): AuthContext;
   hydrateAuth(auth: AuthContext): AuthContext;
   getRecordSync(docPath: string): RecordEnvelope | null;
+  /** Rules paths of the site's outside APIs and stored bindings. */
+  invocablePathsSync(): string[];
 }
 
 /**
@@ -233,7 +237,7 @@ export class DatabaseRulesStore {
   /**
    * Atomically activate a pre-validated rules + index bundle from Git inside the caller's
    * `transactionSync()`. Bumps `rules_version` and `access_resync_seq`, resets index rebuild
-   * state when `indexSignature` changed, and records an audit entry. Rules from before the defaults
+   * state when `indexSignature` changed, and records an audit entry. Rules from before a default
    * keep their meaning until a push changes them.
    */
   activateFromGitSync(
@@ -294,10 +298,10 @@ export class DatabaseRulesStore {
       .toArray()[0];
     if (!row) return { version: 1, bundle: defaultRulesBundle() };
     const stored = JSON.parse(row.bundle_json) as SiteRulesBundle;
-    // Rules stored before there were defaults do not say so: what they leave out stays closed.
-    const defaults = stored.defaults ?? false;
+    // Rules stored before there was a default do not say so: what they leave out stays closed.
+    const { defaults = false, invokeDefault = false } = stored;
     // Indexes were once stored without being used, or checked for being usable.
-    const prepared = prepareRulesBundle({ ...stored, defaults, indexes: usableIndexes(stored.indexes ?? [], stored.vectorFields ?? []) });
+    const prepared = prepareRulesBundle({ ...stored, defaults, invokeDefault, indexes: usableIndexes(stored.indexes ?? [], stored.vectorFields ?? []) });
     if (!prepared.ok) {
       throw new FlamingoError("INTERNAL_ERROR", "Stored database rules failed to compile.", {
         details: { diagnostics: prepared.diagnostics },
@@ -328,6 +332,7 @@ export class DatabaseRulesStore {
       fullTextFields: bundle.fullTextFields,
       vectorFields: bundle.vectorFields,
       defaults: bundle.defaults,
+      invokeDefault: bundle.invokeDefault,
     };
   }
 
@@ -444,7 +449,7 @@ export class DatabaseRulesStore {
 
   async securityAudit(auth: AuthContext): Promise<SecurityAuditReport> {
     this.deps.assertOrg(auth);
-    const { source, defaults } = this.loadRulesSync().bundle;
-    return runSecurityAudit(source, { defaults });
+    const { source, defaults, invokeDefault } = this.loadRulesSync().bundle;
+    return runSecurityAudit(source, { defaults, invokeDefault, invocable: this.deps.invocablePathsSync() });
   }
 }

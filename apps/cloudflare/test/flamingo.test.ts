@@ -1332,15 +1332,15 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       expect(noShell.status).toBe(403);
       expect(await noShell.json()).toMatchObject({ error: { message: expect.stringContaining("X-Flamingo-Site") } });
 
-      // 4. Other members may invoke an API only once the rules allow it.
+      // 4. Other members may invoke an API unless the rules say who may.
+      expect((await proxy(ctx.endUserKey, "api.example.com/v1/items")).status).toBe(200);
+      const active = await db(ctx.ownerKey).admin().rulesGet();
+      const closed = "match /flamingo:apis/{api} {\n  allow invoke: if false;\n}\n";
+      await pushConfig(ctx, { rules: closed, indexes: active.indexes });
       const denied = await proxy(ctx.endUserKey, "api.example.com/v1/items");
       expect(denied.status).toBe(403);
       expect(await denied.json()).toMatchObject({ error: { code: "RULE_DENIED" } });
-      const active = await db(ctx.ownerKey).admin().rulesGet();
-      await pushConfig(ctx, {
-        rules: `${active.rules}\nmatch /flamingo:apis/{api} {\n  allow invoke: if request.auth != null;\n}\n`,
-        indexes: active.indexes,
-      });
+      await pushConfig(ctx, { rules: active.rules, indexes: active.indexes });
       expect((await proxy(ctx.endUserKey, "api.example.com/v1/items")).status).toBe(200);
 
       // 5. OAuth: Flamingo runs the sign-in and keeps (and refreshes) the tokens.
