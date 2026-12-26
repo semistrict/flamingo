@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -73,6 +74,10 @@ describe("an app's files", () => {
       "site/routes/tasks.$id.jsx": `import { createFileRoute } from "flamingo/router";\nexport const Route = createFileRoute("/tasks/$id")({ component: () => null });\n`,
     });
     expect(await get("/tasks/42")).toHaveProperty("app");
+    // Nothing lands in a project whose editor has nothing yet.
+    expect(existsSync(join(projectDir, ".flamingo"))).toBe(false);
+    await write({ ".flamingo/.gitignore": "*", "site/routes/index.jsx": `import { createFileRoute } from "flamingo/router";\nexport const Route = createFileRoute("/")({ component: () => null });\n` });
+    expect(await get("/")).toHaveProperty("app");
     expect(await readFile(join(projectDir, ".flamingo/site/routeTree.gen.ts"), "utf8")).toContain("../../site/routes/tasks.$id");
   });
 

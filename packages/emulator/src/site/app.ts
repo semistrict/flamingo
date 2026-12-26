@@ -1,10 +1,13 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { findSiteAppEntry } from "@flamingo/core";
 import { buildSiteApp, buildTools, type SiteAppBuild } from "@flamingo/site-build";
 import { listSiteFiles, type SiteDirectory, type SiteListing } from "./files.ts";
 
-/** Where the project's editor reads the types of its routes from. */
-const ROUTE_TREE = ".flamingo/site/routeTree.gen.ts";
+/** What an editor has of a project's app, which Git ignores: the CLI makes it, and only where someone works on the site. */
+const EDITOR_DIR = ".flamingo";
+/** Where in there it reads the types of the routes from. */
+const ROUTE_TREE = "site/routeTree.gen.ts";
 
 /** What the project's manifest says about its app. */
 export interface LocalAppOptions {
@@ -42,12 +45,13 @@ export class LocalAppBuilder {
 }
 
 async function buildLocalApp({ siteDir, projectDir }: SiteDirectory, { files }: SiteListing, options: LocalAppOptions): Promise<LocalApp> {
+  const editorDir = projectDir && join(projectDir, EDITOR_DIR);
   const result = await buildSiteApp({
     ...options,
     siteDir,
     paths: new Set(files.keys()),
     tools: await buildTools(),
-    routeTree: projectDir && join(projectDir, ROUTE_TREE),
+    routeTree: editorDir && existsSync(editorDir) ? join(editorDir, ROUTE_TREE) : undefined,
   });
   return { result, files };
 }
