@@ -18,6 +18,8 @@ const PROJECT = {
   "flamingo.rules": RULES,
   "site/app.jsx": "export default () => <p>Tasks</p>;\n",
 };
+/** A site that needs no build. */
+const PLAIN = { "flamingo.jsonc": manifest(), "flamingo.rules": RULES, "site/index.html": "<h1>Plain</h1>" };
 const REFUSED = /^There is no build of commit '[0-9a-f]{12}', and this site is served from one\./;
 
 /** What an app that says `text` builds to. */
@@ -84,7 +86,9 @@ describe("pushing an app", () => {
     const token = /\/sandbox\/([^"/]+)\//.exec(await page.text())![1]!;
     const again = () => SELF.fetch(`${ORIGIN}/sandbox/${token}/`, { headers: { "If-None-Match": etag } });
     expect((await again()).status).toBe(304);
-    await site.pushBuilt({ ...PROJECT, "README.md": "" }, built("More"));
+    // Files of a build are named after their contents, so that a page changes with its app.
+    const more = { files: { "assets/more.js": "export default () => \"More\";" }, settings: { app: { entry: "assets/more.js", modules: ["assets/more.js"], styles: [] } } };
+    await site.pushBuilt({ ...PROJECT, "README.md": "" }, more);
     expect((await again()).status).toBe(200);
   });
 
@@ -104,6 +108,7 @@ describe("pushing an app", () => {
 
   it("is refused while contents of its build are missing", async () => {
     const site = await openSite("app-half-uploaded");
+    await site.push(PLAIN);
     const commit = await site.push(PROJECT, "refs/heads/next");
     const files = await buildFiles(built().files);
     const { body } = await site.create(files, { sourceCommit: commit, forPush: true, settings: built().settings });
@@ -198,7 +203,7 @@ describe("the next push", () => {
 
   it("is that of another branch when main is refused, or deleted", async () => {
     const site = await openSite("app-takes-over");
-    const trunk = { "flamingo.jsonc": manifest(), "flamingo.rules": RULES, "site/index.html": "<h1>Trunk</h1>" };
+    const trunk = { ...PLAIN, "site/index.html": "<h1>Trunk</h1>" };
     const { refused } = await site.tryPushNewBranches({ "refs/heads/trunk": trunk, "refs/heads/main": PROJECT });
     expect(refused).toMatchObject({ "refs/heads/trunk": null, "refs/heads/main": expect.stringMatching(REFUSED) });
     expect((await site.page(""))[1]).toContain("Trunk");
@@ -212,6 +217,8 @@ describe("the next push", () => {
 
   it("stays when main cannot be deleted, because the branch that would take over is not built", async () => {
     const site = await openSite("app-cannot-take-over");
+    // The branch that starts the repository is the one to fall back to. Nobody needs a build of it while there is a main.
+    await site.push(PLAIN, "refs/heads/trunk");
     await site.pushBuilt(PROJECT, built());
     await site.push({ ...PROJECT, "README.md": "" }, "refs/heads/trunk");
     const { refused } = await site.tryPushBranches({ "refs/heads/main": null });

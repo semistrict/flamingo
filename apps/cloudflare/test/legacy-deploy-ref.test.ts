@@ -188,6 +188,7 @@ describe("a deploy by CLI 0.7.0", () => {
 
   it("is refused for an app, which only a newer CLI can build", async () => {
     const site = await openSite("old-cli-app");
+    await site.push({ "site/index.html": "<h1>Plain</h1>" });
     const app = "export default () => <p>Hi</p>;";
     const source = await site.push({ "site/app.jsx": app }, "refs/heads/next");
     await expect(site.push({ "app.jsx": app, ...settingsFile({ sourceCommit: source }) }, DEPLOY_REF)).rejects.toThrow(/too old .*@latest/);

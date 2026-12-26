@@ -334,7 +334,9 @@ test("templates/charts: a CSV file imported on the page changes every chart, and
   await site.getByRole("tab", { name: "Earthquakes" }).click();
   await expect(page).toHaveURL(/\/earthquakes$/);
   const list = site.getByRole("table", { name: "Earthquakes", exact: true });
-  await expect(site.getByRole("figure", { name: live ? /\d+ earthquakes on a globe/ : "3 earthquakes on a globe" })).toBeVisible();
+  // Without a graphics card, the browser takes seconds to start drawing in 3D, more on a busy machine, and nothing of the page answers meanwhile.
+  const globe = site.getByRole("figure", { name: live ? /\d+ earthquakes on a globe/ : "3 earthquakes on a globe" });
+  await expect(globe).toBeVisible({ timeout: 20_000 });
   if (!live) {
     await expect(site.getByRole("region", { name: "In short" })).toContainText("6.1");
     await expect(list.getByRole("row").nth(1)).toContainText("Fiji");
