@@ -10,8 +10,8 @@ For unattended runs, use `npx --yes @semistrict/flamingo` to skip the package pr
 
 The CLI exposes every MCP command and adds local Git, emulator, and realtime workflows for people and agents:
 
-- **Git-backed site projects (`flamingo.jsonc`):** define static site files (`site/`), Security Rules (`flamingo.rules`), index & schedule specs, outside API manifests (`apis/*.jsonc`), and stored bindings (`bindings/*.ts`) in a standard Git repository (`npx @semistrict/flamingo init`, `npx @semistrict/flamingo clone`, `npx @semistrict/flamingo deploy`, `npx @semistrict/flamingo seed`).
-- **Local SQLite emulator (`npx @semistrict/flamingo dev`):** run the exact Flamingo runtime locally on `node:sqlite` + local disk storage, serving `site/` straight from disk (or proxying `--upstream` for Vite/framework HMR), auto-reloading config files in-process, and isolating multiple emulated users (`@owner`, `@member`, `@viewer`, or custom `dev.users`).
+- **Git-backed site projects (`flamingo.jsonc`):** define the site's pages (`pages/`, or `site/` for static files), Security Rules (`flamingo.rules`), index & schedule specs, outside API manifests (`apis/*.jsonc`), and stored bindings (`bindings/*.ts`) in a standard Git repository (`npx @semistrict/flamingo init`, `npx @semistrict/flamingo clone`, `npx @semistrict/flamingo deploy`, `npx @semistrict/flamingo seed`).
+- **Local SQLite emulator (`npx @semistrict/flamingo dev`):** run the exact Flamingo runtime locally on `node:sqlite` + local disk storage, building `pages/` as you save, serving `site/` straight from disk (or proxying `--upstream` for Vite/framework HMR), auto-reloading config files in-process, and isolating multiple emulated users (`@owner`, `@member`, `@viewer`, or custom `dev.users`).
 - **Screenshots before deploying (`npx @semistrict/flamingo dev preview`):** render a page of the local project with the Chrome on your machine, on desktop or mobile, in light or dark, and after each step of an interaction.
 - **Live site verification & files:** inspect screenshots of the deployed site (`site preview`), verify live site health in one command (`site check`), open the site or Console Inspector (`open`), upload or download arbitrary binary assets (`assets put` / `assets download`), and import or export database records (`records import` / `records export`).
 - **Realtime LiveQuery & long-polling:** subscribe to collections, collection-groups, or recursive subtrees (`npx @semistrict/flamingo watch`), with bounded `--timeout`, return-on-first-data `--once` long-polling, and gapless `--after-seq` resume.
@@ -325,7 +325,7 @@ npx @semistrict/flamingo doctor
 
 `site check` runs `site_preview` (route `/` or `--route`) and `logs_read` (recent `error`-level entries) against a single site (`--site`) or every site in the current organization (`--all`). It prints a structured JSON report `{ ok, checked, failures: [{ siteId, name, siteUrl, pageErrors, consoleErrors, failedRequests, recentLogErrors }] }` and exits `1` if any site has runtime errors — ideal for agent self-verification and CI gates.
 
-Write a page as `site/app.jsx` in [React](react.md), which needs no `package.json` and no build of yours. Google Fonts load from `/fonts/css2?family=...`. Call outside APIs with `site.fetch(url)`. Read `npx @semistrict/flamingo docs react`, `npx @semistrict/flamingo docs hosted-sites` and `npx @semistrict/flamingo docs page-apis` for the full reference.
+Write a page as `pages/index.tsx` in [React](react.md), which needs no `package.json` and no build of yours. Google Fonts load from `/fonts/css2?family=...`. Call outside APIs with `site.fetch(url)`. Read `npx @semistrict/flamingo docs react`, `npx @semistrict/flamingo docs hosted-sites` and `npx @semistrict/flamingo docs page-apis` for the full reference.
 
 ## Agent sessions
 
