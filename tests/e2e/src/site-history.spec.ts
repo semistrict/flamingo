@@ -1,6 +1,6 @@
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg, createSite } from "./support/flamingo.ts";
-import { deploySiteFiles, signInToSite, siteUrl } from "./support/site.ts";
+import { deploySiteFiles, signInToSite, sitePainted, siteUrl } from "./support/site.ts";
 
 test("hosted pages support real browser Back/Forward history, URL state, multi-page links, and URL confinement", async ({
   page,
@@ -142,6 +142,7 @@ test("hosted pages support real browser Back/Forward history, URL state, multi-p
 
   const frame = page.frameLocator("#flamingo-site");
   await expect(frame.locator("body")).toHaveAttribute("data-ready", "1");
+  await sitePainted(frame);
   const initialBoot = await frame.locator("#boot").textContent();
   expect(initialBoot).toMatch(/^boot-/);
   await expect(frame.locator("#loc-href")).toHaveText("/");
@@ -323,6 +324,7 @@ test("mixed SPA + multi-page Back/Forward preserves docId and reloads iframe onl
 
   const frame = page.frameLocator("#flamingo-site");
   await expect(frame.locator("body")).toHaveAttribute("data-ready", "1");
+  await sitePainted(frame);
 
   // Build history: / -> /?filter=open (doc 1) -> /about -> /about?tab=team (doc 2)
   await frame.locator("#push-filter").click();

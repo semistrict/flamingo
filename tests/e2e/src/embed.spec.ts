@@ -1,7 +1,7 @@
 import { test as base, expect, type FrameLocator, type Page } from "@playwright/test";
 import path from "node:path";
 import type { VouchedPerson } from "./support/fake-issuer.ts";
-import { signInToSite } from "./support/site.ts";
+import { signInToSite, sitePainted } from "./support/site.ts";
 import { OLIVE, REMY, SAM, startEmbedStack, type EmbedStack, type Panel } from "./support/embed-stack.ts";
 
 /**
@@ -258,6 +258,7 @@ test("the same page opened on its own has nobody around it, and works", async ({
   await page.goto(panel.url);
   const alone = page.frameLocator("iframe").first();
   await expect(alone.locator("#context")).toHaveText("On its own");
+  await sitePainted(alone);
   await alone.getByRole("button", { name: "Ask the agent" }).click();
   await expect(alone.locator("#asked")).toHaveText("Nobody to ask");
 
