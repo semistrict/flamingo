@@ -1,17 +1,17 @@
 // 12 months of sample sales matching sales.csv so Day-1 installs show a live chart immediately.
 {
-  "documents": [
-    { "collection": "sales", "id": "2025-01", "data": { "month": "2025-01", "online": 18400, "retail": 12500 } },
-    { "collection": "sales", "id": "2025-02", "data": { "month": "2025-02", "online": 20100, "retail": 10900 } },
-    { "collection": "sales", "id": "2025-03", "data": { "month": "2025-03", "online": 24900, "retail": 14800 } },
-    { "collection": "sales", "id": "2025-04", "data": { "month": "2025-04", "online": 22700, "retail": 15500 } },
-    { "collection": "sales", "id": "2025-05", "data": { "month": "2025-05", "online": 29800, "retail": 16400 } },
-    { "collection": "sales", "id": "2025-06", "data": { "month": "2025-06", "online": 31200, "retail": 17300 } },
-    { "collection": "sales", "id": "2025-07", "data": { "month": "2025-07", "online": 25600, "retail": 14100 } },
-    { "collection": "sales", "id": "2025-08", "data": { "month": "2025-08", "online": 28700, "retail": 14800 } },
-    { "collection": "sales", "id": "2025-09", "data": { "month": "2025-09", "online": 33500, "retail": 19700 } },
-    { "collection": "sales", "id": "2025-10", "data": { "month": "2025-10", "online": 39200, "retail": 21800 } },
-    { "collection": "sales", "id": "2025-11", "data": { "month": "2025-11", "online": 51700, "retail": 25900 } },
-    { "collection": "sales", "id": "2025-12", "data": { "month": "2025-12", "online": 46200, "retail": 29800 } },
-  ],
+  "sales": {
+    "2025-01": { "month": "2025-01", "online": 18400, "retail": 12500 },
+    "2025-02": { "month": "2025-02", "online": 20100, "retail": 10900 },
+    "2025-03": { "month": "2025-03", "online": 24900, "retail": 14800 },
+    "2025-04": { "month": "2025-04", "online": 22700, "retail": 15500 },
+    "2025-05": { "month": "2025-05", "online": 29800, "retail": 16400 },
+    "2025-06": { "month": "2025-06", "online": 31200, "retail": 17300 },
+    "2025-07": { "month": "2025-07", "online": 25600, "retail": 14100 },
+    "2025-08": { "month": "2025-08", "online": 28700, "retail": 14800 },
+    "2025-09": { "month": "2025-09", "online": 33500, "retail": 19700 },
+    "2025-10": { "month": "2025-10", "online": 39200, "retail": 21800 },
+    "2025-11": { "month": "2025-11", "online": 51700, "retail": 25900 },
+    "2025-12": { "month": "2025-12", "online": 46200, "retail": 29800 },
+  },
 }

@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   parseJsonc,
+  parseSeedFile,
   type AuthContext,
   type BatchOperation,
   type SiteProjectManifest,
-  type ProjectSeedDocument,
 } from "@flamingo/protocol";
 import MANIFEST from "../../../templates/polls/flamingo.jsonc?raw";
 import RULES from "../../../templates/polls/flamingo.rules?raw";
@@ -26,8 +26,7 @@ async function pollsSite() {
       POLLS: { description: manifest.bindings!.POLLS!.description, source: POLLS_SOURCE },
     },
   });
-  const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(SEED);
-  const operations: BatchOperation[] = documents.map((d) => ({ op: "create", collection: d.collection, id: d.id, data: d.data }));
+  const operations: BatchOperation[] = parseSeedFile(SEED, "seed.jsonc").map((record) => ({ op: "create", ...record }));
   await t.backend.recordsMutate(t.owner, { siteId: t.databaseId, operations });
   const [installed] = await t.dbStub.listBindings(t.owner);
   // Every member agents call is annotated, so its declarations say exactly what it does.

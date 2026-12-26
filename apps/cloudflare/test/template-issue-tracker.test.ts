@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_BATCH_OPS,
   parseJsonc,
+  parseSeedFile,
   QueryRequestSchema,
   type AuthContext,
   type BatchOperation,
   type SiteProjectManifest,
-  type ProjectSeedDocument,
 } from "@flamingo/protocol";
 import { pageEnv as openPageEnv } from "./env-client.ts";
 import MANIFEST from "../../../templates/issue-tracker/flamingo.jsonc?raw";
@@ -29,8 +29,7 @@ async function issueTracker() {
       TRACKER: { description: manifest.bindings!.TRACKER!.description, source: TRACKER_SOURCE },
     },
   });
-  const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(SEED);
-  const operations: BatchOperation[] = documents.map((d) => ({ op: "create", collection: d.collection, id: d.id, data: d.data }));
+  const operations: BatchOperation[] = parseSeedFile(SEED, "seed.jsonc").map((record) => ({ op: "create", ...record }));
   for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
     await t.backend.recordsMutate(t.owner, { siteId: t.databaseId, operations: operations.slice(i, i + MAX_BATCH_OPS) });
   }

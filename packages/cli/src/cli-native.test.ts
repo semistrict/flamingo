@@ -686,6 +686,27 @@ describe("flamingo CLI: records CRUD, export & import", () => {
     ]);
   });
 
+  it("imports a seed file, with its comments and the collections inside its records", async () => {
+    const file = join(workDir, "seed.jsonc");
+    await writeFile(file, `// Channels\n{ "channels": { "dev": { "title": "Development", "/threads": { "t_1": { "title": "Paint" } } } } }\n`);
+    const mutations: BatchOperation[][] = [];
+    const imported = await flamingo(["records", "import", file, "--site", "site_1"], {
+      backend: {
+        recordsMutate: async (_auth, { operations }) => {
+          mutations.push(operations);
+          return { results: [] };
+        },
+      },
+    });
+    expect(imported.code, imported.stderr).toBe(0);
+    expect(mutations).toEqual([
+      [
+        { op: "create", collection: "channels", id: "dev", data: { title: "Development" } },
+        { op: "create", collection: "channels/dev/threads", id: "t_1", data: { title: "Paint" } },
+      ],
+    ]);
+  });
+
   it("previews CSV locally and imports the same typed rows through records_mutate", async () => {
     const file = join(workDir, "sales.csv");
     await writeFile(file, 'key,name,total\n001,"A, B",25.40\n002,C,8\n');
