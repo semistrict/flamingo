@@ -7,11 +7,13 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-/** The CLI under test. */
+/** The CLI under test, from its sources: it builds sites with this repository's own packages. */
 export const CLI = fileURLToPath(import.meta.resolve("@flamingo/cli/bin"));
+/** The same as npm installs it, which agents get: beside `flamingo.js`, what `dev` serves and builds React sites with, and the templates. */
+export const PACKAGED_CLI = fileURLToPath(new URL("../../../packages/cli/dist", import.meta.url));
 
 /**
- * Where the CLI has what it builds sites with. Agents may read it, unlike this repository, and it
+ * Where the packaged CLI has what it builds sites with. Agents may read it, unlike this repository, and it
  * outlives a run.
  */
 export const BUILD_TOOLS_DIR = join(tmpdir(), "flamingo-evals-build-tools");
@@ -27,7 +29,7 @@ export async function installBuildTools(): Promise<void> {
     await git("init", "--quiet");
     await git("add", "-A");
     await git("commit", "--quiet", "--no-gpg-sign", "--no-verify", "-m", "first");
-    await run(process.execPath, [CLI, "deploy", dir, "--create", "--dry-run"], { env: { ...process.env, FLAMINGO_BUILD_TOOLS_DIR: BUILD_TOOLS_DIR } });
+    await run(process.execPath, [join(PACKAGED_CLI, "flamingo.js"), "deploy", dir, "--create", "--dry-run"], { env: { ...process.env, FLAMINGO_BUILD_TOOLS_DIR: BUILD_TOOLS_DIR } });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

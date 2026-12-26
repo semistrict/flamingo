@@ -3,13 +3,11 @@ import { constants } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILD_TOOLS_DIR } from "./build-tools.ts";
+import { BUILD_TOOLS_DIR, PACKAGED_CLI } from "./build-tools.ts";
 import type { World } from "./world.ts";
 
 /** This checkout, which holds the graders: agents may not read it. */
 export const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-/** The CLI as npm installs it: beside `flamingo.js`, what `dev` serves and builds React sites with, and the templates. */
-const PACKAGED_CLI = join(REPO_ROOT, "packages/cli/dist");
 
 /** What an agent inherits of the caller's environment: enough to run and sign in, and nothing that tells it about this machine's projects. */
 const INHERITED = [
