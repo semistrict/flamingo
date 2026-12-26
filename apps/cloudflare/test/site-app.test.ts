@@ -108,7 +108,7 @@ describe("pushing an app", () => {
   it("is refused without a build when its pages are in pages/, which nothing has to say", async () => {
     const site = await openSite("app");
     const page = "export default () => <p>Tasks</p>;\n";
-    await expect(site.push({ "flamingo.rules": RULES, "pages/index.tsx": page })).rejects.toThrow(REFUSED);
+    await expect(site.push({ "flamingo.rules": RULES, "pages/index.tsx": page })).rejects.toThrow("There is no build of commit");
     // Of a project that has its page at the top, pages/ is something else.
     await site.push({ "flamingo.rules": RULES, "index.html": "<h1>Plain</h1>", "pages/notes.md": "# Notes" });
     expect((await site.page(""))[1]).toContain("Plain");

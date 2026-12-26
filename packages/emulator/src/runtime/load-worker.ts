@@ -115,6 +115,8 @@ export interface LoadedWorkerRuntime {
   DatabaseDO: DurableObjectConstructor;
   sandboxCsp: (embed?: boolean) => string;
   SANDBOX_RESOURCE_HEADERS: Readonly<Record<string, string>>;
+  /** By their path. */
+  TAB_ICONS: Readonly<Record<string, Uint8Array>>;
 }
 
 export const WORKER_RUNTIME = runtime as unknown as LoadedWorkerRuntime;

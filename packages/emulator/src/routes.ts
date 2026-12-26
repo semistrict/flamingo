@@ -2,11 +2,12 @@ import { FlamingoError, ProjectDevUserSpecSchema } from "@flamingo/protocol";
 import { escapeHtml } from "./html.ts";
 import { reactFileResponse } from "./react-runtime.ts";
 import { renderShellScript, SHELL_SCRIPT_URL, type ShellScriptParts } from "./shell-script.ts";
+import { tabIconResponse } from "./tab-icons.ts";
 import { SIGNED_OUT_HANDLE, type EmulatedUserStore, type EmulatedUserSummary } from "./users.ts";
 
 /**
  * Emulator-only HTTP routes (`/_emulator/*`, `/__flamingo/emulator-bar.js`, and `/` dashboard), and
- * built-in React's files (`/__flamingo/react/*`), which in Cloudflare are static assets.
+ * what in Cloudflare are static assets: built-in React's files (`/__flamingo/react/*`) and the tab's icons.
  * Mounted exclusively via `env.EMULATOR.handleRequest` inside `@flamingo/emulator`.
  */
 
@@ -161,6 +162,8 @@ export async function handleEmulatorRequest(
 ): Promise<Response | null> {
   const reactFile = await reactFileResponse(request, url);
   if (reactFile) return reactFile;
+  const tabIcon = tabIconResponse(request, url);
+  if (tabIcon) return tabIcon;
 
   if (url.pathname === SHELL_SCRIPT_URL && (request.method === "GET" || request.method === "HEAD")) {
     return new Response(request.method === "HEAD" ? null : renderShellScript(deps.shellScript), {

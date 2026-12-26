@@ -192,6 +192,9 @@ match /secrets/{secretId} {
     const shellRes = await fetch(emu.siteUrl, { headers: { Cookie: cookiePair } });
     expect(shellRes.status).toBe(200);
     const shellHtml = await shellRes.text();
+    const icons = [...shellHtml.matchAll(/rel="icon" href="([^"]+)"/g)].map(([, href]) => href);
+    expect(icons.length).toBeGreaterThan(0);
+    for (const icon of icons) expect((await fetch(`${emu.url}${icon}`)).headers.get("content-type"), icon).toMatch(/^image\//);
     expect(shellHtml).toContain("Local Viewer");
     expect(shellHtml).toContain("/__flamingo/shell.js");
     expect(shellHtml).toContain("/__flamingo/emulator-bar.js");

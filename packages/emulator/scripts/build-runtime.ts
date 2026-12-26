@@ -28,6 +28,9 @@ const browserDir = resolve(emulatorRoot, "generated/browser");
 const builtReactDir = resolve(repoRoot, "packages/react/dist-react");
 const reactDir = resolve(emulatorRoot, "generated/react");
 
+/** Of `apps/cloudflare/public/`: what every page has as the icon of its tab. */
+const TAB_ICONS = ["favicon.ico", "favicon-32x32.png", "favicon-192x192.png"];
+
 /** Always rebuilt (under a second): bundles left by an older checkout would run against today's Worker. */
 function buildBrowserBundles(): void {
   execFileSync("node", ["--experimental-strip-types", "scripts/build-browser.ts", browserDir], {
@@ -133,6 +136,8 @@ export async function buildWorkerRuntime(): Promise<void> {
         export { MemberDO } from "./src/dos/member-do.ts";
         export { DatabaseDO } from "./src/dos/database-do.ts";
         export { sandboxCsp, SANDBOX_RESOURCE_HEADERS } from "./src/sites/security.ts";
+        ${TAB_ICONS.map((file, i) => `import icon${i} from "./public/${file}";`).join("\n")}
+        export const TAB_ICONS = { ${TAB_ICONS.map((file, i) => `"/${file}": icon${i}`).join(", ")} };
       `,
       resolveDir: cfAppDir,
       sourcefile: "emulator-worker-entry.ts",
@@ -144,6 +149,7 @@ export async function buildWorkerRuntime(): Promise<void> {
     target: "node22",
     format: "esm",
     packages: "external",
+    loader: { ".ico": "binary", ".png": "binary" },
     plugins: [rawAssetPlugin, cloudflareWorkersShimPlugin, emulatorStubsPlugin],
   });
 }
