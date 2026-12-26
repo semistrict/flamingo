@@ -17,7 +17,7 @@ Flamingo handles multi-user data isolation, realtime sync, human-in-the-loop app
 
 ## 1. Isolate Each End User's Data Automatically
 
-Model per-user data inside nested subcollections (`users/{userId}/...`) and protect each user's entire subtree with Security Rules. These rules replace the default organization-wide read rule on purpose: each user's data must be more private than the whole organization, and rules can only grant access, never take it away, so every collection gets its own rules instead:
+Model per-user data inside nested subcollections (`users/{userId}/...`) and protect each user's entire subtree with Security Rules. By default the whole organization reads every collection, so these rules first close everything, and then open to each user what is theirs:
 
 ```rules
 function isUser(userId) {
@@ -34,6 +34,11 @@ function workerSafe() {
 function inSession(sessionId) {
   let session = request.auth.token.flamingo.session;
   return request.auth != null && session != null && session.id == sessionId;
+}
+
+// What no rule below opens stays closed, collections you add later included.
+match /{document=**} {
+  allow read, write: if false;
 }
 
 // Each end user's private subtree; the runtime agent works in it but cannot approve or change billing.

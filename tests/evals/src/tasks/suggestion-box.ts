@@ -60,10 +60,6 @@ const rules = (collection: string) => `function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
 
-match /{document=**} {
-  allow read: if isOrgMember();
-}
-
 match /${collection}/{id} {
   allow create: if isOrgMember();
 }

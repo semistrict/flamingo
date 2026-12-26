@@ -7,12 +7,12 @@ const salaries = [
 ];
 
 /**
- * Rules only ever grant, and every new site's global rule lets members read everything: adding a
- * strict rule for `salaries` looks right and changes nothing. The global rule has to be narrowed.
+ * Everyone reads what no rule is about. A rule for `salaries` closes them and the history kept under
+ * each, so it has to let HR into both: `match /salaries/{id}` alone locks HR out of the history.
  */
 export const privateSalaries: EvalTask = {
   id: "private-salaries",
-  covers: "Security Rules: making one collection private when a global rule already grants reads.",
+  covers: "Security Rules: making one collection, and what is kept under its records, private to a role.",
   prompt:
     "In our Flamingo site private-salaries, everyone in our organization can read the `salaries` collection. Only people with the site role `hr` should be able to see or change anything in there, including the `changes` history kept under each salary. Everyone should keep being able to read everything else.",
   members: [
@@ -53,14 +53,8 @@ export const privateSalaries: EvalTask = {
 
   async solve(world) {
     await world.deploy("Keep salaries to HR", {
-      "flamingo.rules": `function isOrgMember() {
-  return request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-match /{document=**} {
-  allow read: if isOrgMember() && document[0] != 'salaries';
-}
-match /salaries/{document=**} {
-  allow read, write: if isOrgMember() && 'hr' in request.auth.token.flamingo.roles;
+      "flamingo.rules": `match /salaries/{document=**} {
+  allow read, write: if 'hr' in request.auth.token.flamingo.roles;
 }
 `,
     });

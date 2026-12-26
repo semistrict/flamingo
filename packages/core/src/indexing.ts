@@ -13,7 +13,7 @@ import {
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import { getDataFieldValue, isSystemQueryField, normalizeComparable } from "./query.ts";
-import type { QuerySpan } from "./rules/engine.ts";
+import type { QuerySpan } from "./rules/span-paths.ts";
 
 /**
  * Opt-in equality indexes. A database indexes only the fields its rules bundle declares in

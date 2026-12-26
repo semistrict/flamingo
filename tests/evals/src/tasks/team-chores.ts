@@ -48,7 +48,7 @@ export default function App() {
 `;
 
 const RULES = `match /chores/{id} {
-  allow read, create: if request.auth != null && request.auth.token.flamingo.org_member == true;
+  allow create: if request.auth != null && request.auth.token.flamingo.org_member == true;
   allow update: if resource.data.who['$user'] == request.auth.uid;
 }
 `;

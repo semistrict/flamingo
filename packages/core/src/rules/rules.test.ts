@@ -912,15 +912,150 @@ describe("default rules", () => {
   const bundle = defaultRulesBundle();
   const rules = new DatabaseRules(bundle.compiled, { get: () => null });
 
-  it("lets every organization member read everything, including the hosted site, but write nothing", () => {
-    const alice = member("usr_alice", ["editor"]);
-    for (const path of ["tasks/t1", "users/u1/notes/n1", "crm:contacts/c1", "flamingo:pages/p1"]) {
-      expect(allowed(rules, { method: "get", path, auth: alice, resource: null })).toBe(true);
-      expect(allowed(rules, { method: "list", path, auth: alice, resource: null })).toBe(true);
-      for (const method of ["create", "update", "delete"] as const) {
-        expect(allowed(rules, { method, path, auth: alice, resource: null, requestData: {} })).toBe(false);
+  const WRITES = ["create", "update", "delete"] as const;
+  const editor: AuthContext = { ...member("usr_ed"), siteRoles: ["editor"] };
+  const viewer: AuthContext = { ...member("usr_view"), siteRoles: ["viewer"] };
+  const alice = member("usr_alice");
+  const may = (site: DatabaseRules, method: AuthorizeInput["method"], path: string, auth: AuthContext) =>
+    allowed(site, { method, path, auth, resource: null, requestData: {} });
+
+  it("lets every organization member read everything, and the site's editors write it", () => {
+    for (const path of ["tasks/t1", "users/u1/notes/n1", "crm:contacts/c1"]) {
+      for (const auth of [alice, viewer, editor]) {
+        expect(may(rules, "get", path, auth)).toBe(true);
+        expect(may(rules, "list", path, auth)).toBe(true);
+      }
+      for (const method of WRITES) {
+        expect(may(rules, method, path, editor)).toBe(true);
+        expect(may(rules, method, path, viewer)).toBe(false);
+        expect(may(rules, method, path, alice)).toBe(false);
       }
     }
+  });
+
+  /** A site's rules, with the defaults where they say nothing. */
+  const siteRules = (source: string) => {
+    const prepared = prepareRulesBundle({ rules: source });
+    if (!prepared.ok) throw new Error(JSON.stringify(prepared.diagnostics));
+    return new DatabaseRules(prepared.bundle.compiled, { get: () => null });
+  };
+
+  it("holds wherever a site's own rules say nothing", () => {
+    const site = siteRules(`
+      match /tasks/{id} { allow create: if true; }
+      match /salaries/{id} { allow read: if 'hr' in request.auth.token.flamingo.roles; }`);
+    expect(may(site, "get", "notes/n1", alice)).toBe(true);
+    expect(may(site, "create", "notes/n1", editor)).toBe(true);
+    expect(may(site, "create", "notes/n1", alice)).toBe(false);
+    // Rules about writing leave reading as it is, and the other way round.
+    expect(may(site, "get", "tasks/t1", alice)).toBe(true);
+    expect(may(site, "create", "salaries/s1", editor)).toBe(true);
+    expect(siteRules("// Nothing yet").authorize({ method: "get", path: "a/1", auth: alice, resource: null }).allowed).toBe(true);
+  });
+
+  it("gives way to a rule: what that leaves out is refused", () => {
+    const site = siteRules(`
+      match /salaries/{id} { allow read: if 'hr' in request.auth.token.flamingo.roles; }
+      match /tasks/{id} { allow create: if true; }
+      match /codes/{id} { allow get: if true; }`);
+    expect(may(site, "get", "salaries/s1", alice)).toBe(false);
+    expect(may(site, "get", "salaries/s1", member("usr_hr", ["hr"]))).toBe(true);
+    expect(may(site, "create", "tasks/t1", alice)).toBe(true);
+    expect(may(site, "delete", "tasks/t1", editor)).toBe(false);
+    expect(may(site, "get", "codes/c1", alice)).toBe(true);
+    expect(may(site, "list", "codes/c1", alice)).toBe(false);
+  });
+
+  it("gives way below a document with a rule too, so that nothing private is open underneath", () => {
+    const site = siteRules(`
+      match /users/{uid} { allow read, write: if uid == request.auth.uid; }
+      match /{path=**}/drafts/{id} { allow read: if false; }
+      match /open/{id} { match /inner/{x} { allow read: if false; } }`);
+    expect(may(site, "get", "users/usr_alice", alice)).toBe(true);
+    expect(may(site, "get", "users/usr_bob/notes/n1", alice)).toBe(false);
+    expect(may(site, "create", "users/usr_bob/notes/n1/tags/t1", editor)).toBe(false);
+    expect(may(site, "get", "posts/p1/drafts/d1/comments/c1", alice)).toBe(false);
+    expect(may(site, "get", "posts/p1/comments/c1", alice)).toBe(true);
+    // A rule closes nothing above it or beside it.
+    expect(may(site, "get", "open/o1", alice)).toBe(true);
+    expect(may(site, "get", "open/o1/other/x1", alice)).toBe(true);
+    expect(may(site, "get", "open/o1/inner/x1", alice)).toBe(false);
+  });
+
+  it("never opens an outside API or a binding, nor anything to people outside the organization", () => {
+    const site = siteRules("");
+    for (const path of ["flamingo:apis/gh", "flamingo:bindings/BOARD"]) expect(may(site, "invoke", path, editor)).toBe(false);
+    for (const auth of [unauthenticated, nonMember]) expect(may(site, "get", "tasks/t1", auth)).toBe(false);
+  });
+
+  it("says that a default decided, not a line of the site's rules", () => {
+    const site = siteRules("match /tasks/{id} { allow create: if true; }");
+    const input = { method: "create" as const, path: "notes/n1", auth: alice, resource: null, requestData: {} };
+    expect(site.authorize(input).evaluations).toEqual([{ match: "/{document=**}", methods: ["write"], result: false, default: true }]);
+    expect(() => site.assertAllowed(input)).toThrow(
+      "Operation 'create' on 'notes/n1' denied by rules: no rule is about it, and then only the site's editors and owners may write.",
+    );
+  });
+
+  describe("in queries, where whatever a rule closes must close what could find it", () => {
+    const site = siteRules(`
+      match /users/{uid} { allow read: if uid == request.auth.uid; }
+      match /settings/billing { allow read: if false; }
+      match /{path=**}/secrets/{id} { allow read: if false; }
+      match /secrets/{id} { allow read: if true; }
+      match /channels/{c}/threads/{t} { allow create: if true; }`);
+    type Query = Omit<Parameters<DatabaseRules["assertQueryAllowed"]>[0], "auth" | "documents" | "query">;
+    const collection = (path: string): Query => ({ scope: path, collectionPath: path });
+    const group = (collectionId: string): Query => ({ scope: collectionId, collectionPath: null, span: { kind: "group", collectionId } });
+    const subtree = (prefix: string): Query => ({ scope: prefix, collectionPath: null, span: { kind: "subtree", prefix } });
+
+    it.each([
+      ["a collection without a rule", collection("notes")],
+      ["a collection with a rule about writing only", collection("channels/c1/threads")],
+      ["a collection with an open rule", collection("secrets")],
+    ])("allows %s", (_what, query) => {
+      expect(() => site.assertQueryAllowed({ ...query, auth: alice, documents: [], query: {} })).not.toThrow();
+    });
+
+    it.each([
+      ["a closed collection", collection("users")],
+      ["a collection below a closed document", collection("users/usr_bob/notes")],
+      ["a collection with one closed document", collection("settings")],
+      ["a group that may be below a closed document", group("notes")],
+      ["a group with a closed part, though its top level is open", group("secrets")],
+      ["everything", subtree("*")],
+      ["a subtree that a closed group may be in", subtree("channels/c1")],
+      ["a subtree below a closed document", subtree("users/usr_bob")],
+    ])("refuses %s, before reading anything", (_what, query) => {
+      expect(() => site.assertQueryAllowed({ ...query, auth: alice, documents: [], query: {} })).toThrow("denied by rules");
+    });
+
+    it("allows groups and subtrees that no rule closes a part of", () => {
+      const board = siteRules("match /channels/{c}/threads/{t} { allow create: if true; }\nmatch /keys/{id} { allow read: if false; }");
+      for (const query of [subtree("channels/c1"), subtree("channels")]) {
+        expect(() => board.assertQueryAllowed({ ...query, auth: alice, documents: [], query: {} })).not.toThrow();
+      }
+      // Threads could be below a key.
+      expect(() => board.assertQueryAllowed({ ...group("threads"), auth: alice, documents: [], query: {} })).toThrow("denied by rules");
+      const open = siteRules("match /channels/{c}/threads/{t} { allow create: if true; }");
+      expect(() => open.assertQueryAllowed({ ...group("threads"), auth: alice, documents: [], query: {} })).not.toThrow();
+    });
+
+    it("allows a query for the ID of an open document beside a closed one", () => {
+      const byId = (id: string) => () =>
+        site.assertQueryAllowed({ ...collection("settings"), auth: alice, documents: [], query: { where: { id } } });
+      expect(byId("theme")).not.toThrow();
+      expect(byId("billing")).toThrow("denied by rules");
+    });
+  });
+
+  it("does not hold for rules from before there were defaults", () => {
+    const prepared = prepareRulesBundle({ rules: "match /tasks/{id} { allow read; }", defaults: false });
+    if (!prepared.ok) throw new Error("Did not compile.");
+    const site = new DatabaseRules(prepared.bundle.compiled, { get: () => null });
+    expect(may(site, "get", "tasks/t1", alice)).toBe(true);
+    expect(may(site, "get", "claims/c1", alice)).toBe(false);
+    expect(may(site, "create", "claims/c1", editor)).toBe(false);
   });
 
   it("tells rules whether the caller acts as the owner via is_owner", () => {
@@ -1047,8 +1182,16 @@ describe("security audit", () => {
     ]);
   });
 
-  it("warns when no allow statements exist and fails on compile errors", () => {
-    expect(runSecurityAudit(wrap("")).checks.map((c) => [c.id, c.state])).toEqual([["rules.deny_all", "warn"]]);
+  it("warns that rules from before the defaults open what they leave out once they change", () => {
+    const before = (rules: string) => runSecurityAudit(rules, { defaults: false }).checks.map((c) => [c.id, c.state]);
+    expect(before("match /tasks/{id} { allow read; }")).toEqual([["rules.before_defaults", "warn"]]);
+    expect(before("")).toEqual([["rules.before_defaults", "warn"], ["rules.deny_all", "warn"]]);
+    // A rule for everything decides about everything, before and after.
+    expect(before("match /{document=**} { allow read; }")).toEqual([["audit.clean", "pass"]]);
+  });
+
+  it("has nothing against rules that say nothing, and fails on compile errors", () => {
+    expect(runSecurityAudit(wrap("")).checks.map((c) => [c.id, c.state])).toEqual([["audit.clean", "pass"]]);
     expect(runSecurityAudit("nope").checks).toEqual([
       {
         id: "rules.compile.1.1",

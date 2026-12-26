@@ -76,6 +76,9 @@ export const RulesSourceSchema = z
  * - `indexes`: ordered indexes, which let queries read only the page they return.
  * - `indexedFields`: opt-in equality indexes, which let queries skip scanning.
  * - `fullTextFields` / `vectorFields`: opt-in full-text and vector search indexes.
+ * - `defaults`: whether documents that `rules` say nothing about follow the default rules (members
+ *   read, editors write). Only rules from before there were such defaults have none: there, those
+ *   documents stay closed until the rules change.
  */
 export const SiteRulesBundleSchema = z.object({
   rules: RulesSourceSchema,
@@ -83,6 +86,7 @@ export const SiteRulesBundleSchema = z.object({
   indexedFields: z.array(IndexedFieldsSpecSchema).default([]),
   fullTextFields: z.array(FullTextFieldsSpecSchema).default([]),
   vectorFields: z.array(VectorFieldsSpecSchema).default([]),
+  defaults: z.boolean().default(true),
 });
 export type SiteRulesBundle = z.input<typeof SiteRulesBundleSchema>;
 
@@ -95,6 +99,8 @@ export interface ActiveRulesBundle {
   indexedFields: IndexedFieldsSpec[];
   fullTextFields: FullTextFieldsSpec[];
   vectorFields: VectorFieldsSpec[];
+  /** Whether documents that `rules` say nothing about follow the default rules, or are closed (rules from before those). */
+  defaults: boolean;
 }
 
 /** A rules compile error, positioned in the source when known. */
@@ -194,6 +200,8 @@ export interface AllowEvaluation {
   line?: number;
   column?: number;
   result: boolean;
+  /** Set when this is one of the default rules, which decide where the site's own say nothing. */
+  default?: true;
   /** Evaluation error that caused the condition to deny (e.g. missing field, null auth). */
   error?: string;
   /** Canonical printed condition expression (included in `rules_test` traces). */

@@ -19,10 +19,10 @@ import {
   Evaluator,
   Scope,
   segmentValue,
-  UNKNOWN_SEGMENT,
   type DocumentReader,
 } from "./evaluate.ts";
 import { parseRules, RulesSyntaxError } from "./parser.ts";
+import { spanPaths, type QuerySpan } from "./span-paths.ts";
 import { printExpr } from "./printer.ts";
 import { DOCUMENT_FUNCTIONS, GLOBAL_FUNCTIONS, NAMESPACED_FUNCTIONS, NAMESPACES } from "./stdlib.ts";
 import { RulesLimitError, RulesMap, RulesPath, type RulesTimestamp, type RulesValue } from "./values.ts";
@@ -31,9 +31,12 @@ import { RulesLimitError, RulesMap, RulesPath, type RulesTimestamp, type RulesVa
 export class CompiledRules {
   readonly source: string;
   readonly ast: RulesetAst;
-  constructor(source: string, ast: RulesetAst) {
+  /** Rules for the documents these say nothing about; without any, those are closed. */
+  readonly defaults: CompiledRules | null;
+  constructor(source: string, ast: RulesetAst, defaults: CompiledRules | null = null) {
     this.source = source;
     this.ast = ast;
+    this.defaults = defaults;
   }
 }
 
@@ -44,7 +47,7 @@ export type CompileResult =
 const GLOBAL_VARIABLES = ["request", "resource"];
 
 /** Parse and statically validate Security Rules source. */
-export function compileRules(source: string): CompileResult {
+export function compileRules(source: string, opts: { defaults?: CompiledRules | null } = {}): CompileResult {
   let ast: RulesetAst;
   try {
     ast = parseRules(source);
@@ -60,7 +63,7 @@ export function compileRules(source: string): CompileResult {
   }
   const diagnostics = new StaticChecker().check(ast);
   if (diagnostics.length > 0) return { ok: false, rules: null, diagnostics };
-  return { ok: true, rules: new CompiledRules(source, ast), diagnostics: [] };
+  return { ok: true, rules: new CompiledRules(source, ast, opts.defaults), diagnostics: [] };
 }
 
 /** Static scope analysis: unknown variables/functions, arity, duplicate names, required structure. */
@@ -250,6 +253,13 @@ export interface RulesDecision {
   exhausted?: boolean;
 }
 
+interface MatchedRules {
+  /** The `allow` statements for the request. */
+  allows: MatchedAllow[];
+  /** Whether the rules speak about such requests on this document, so that their defaults do not. */
+  decided: boolean;
+}
+
 interface MatchedAllow {
   allow: RulesAllowStatement;
   scope: Scope;
@@ -262,8 +272,9 @@ export function documentRulesPath(docPath: string): RulesPath {
 }
 
 /**
- * Evaluate a request against compiled rules: every `allow` statement for
- * the request method in every match block that matches the full path is OR-ed; no match denies.
+ * Evaluate a request against compiled rules: every `allow` statement for the request method in every
+ * match block that matches the full path is OR-ed. Where the rules do not decide about the document
+ * (see {@link decides}), their defaults do; without defaults, no match denies.
  */
 export function evaluateRules(
   rules: CompiledRules,
@@ -274,25 +285,48 @@ export function evaluateRules(
   opts?: { trace?: boolean },
 ): RulesDecision {
   const docPath = documentRulesPath(request.path);
-  const root = rootScope(rules, request, docPath);
-
-  const candidates: MatchedAllow[] = [];
-  try {
-    collectMatchingAllows(rules.ast.matches, docPath.segments, root, "", request.method, candidates, { bindings: 0 });
-  } catch (err) {
-    if (!(err instanceof MatchLimitExceeded)) throw err;
+  const matched = matchRules(rules, docPath.segments, rootScope(rules, request, docPath), request.method);
+  if (matched instanceof MatchLimitExceeded) {
     return {
       allowed: false,
-      evaluations: [{ match: "/", methods: [], result: false, error: err.message }],
+      evaluations: [{ match: "/", methods: [], result: false, error: matched.message }],
       exhausted: true,
     };
   }
-
-  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(access.work), access), opts?.trace === true);
+  if (!matched.decided && rules.defaults) {
+    const decision = evaluateRules(rules.defaults, request, reader, access, opts);
+    return { ...decision, evaluations: decision.evaluations.map(asDefault) };
+  }
+  return evaluateCandidates(matched.allows, new Evaluator(reader, new EvalBudget(access.work), access), opts?.trace === true);
 }
 
-/** What a query that matched no documents could have matched: a collection group or a subtree. */
-export type QuerySpan = { kind: "group"; collectionId: string } | { kind: "subtree"; prefix: string };
+/** Lines and columns are those of the site's own rules: a default has none there. */
+function asDefault({ line: _line, column: _column, ...evaluation }: AllowEvaluation): AllowEvaluation {
+  return { ...evaluation, default: true };
+}
+
+/** Whether the rules themselves, and not their defaults, decide about `method` on the document at `path`. */
+export function rulesDecide(rules: CompiledRules, method: RuleMethod, path: string): boolean {
+  const matched = matchRules(rules, path.split("/"), new Scope(), method);
+  // Rules that cannot be matched deny, whatever the defaults say.
+  return matched instanceof MatchLimitExceeded || matched.decided;
+}
+
+function matchRules(
+  rules: CompiledRules,
+  segments: readonly string[],
+  root: Scope,
+  method: RuleMethod,
+): MatchedRules | MatchLimitExceeded {
+  const matched: MatchedRules = { allows: [], decided: false };
+  try {
+    collectMatchingAllows(rules.ast.matches, segments, root, "", method, matched, { bindings: 0 });
+  } catch (err) {
+    if (err instanceof MatchLimitExceeded) return err;
+    throw err;
+  }
+  return matched;
+}
 
 /**
  * Statically evaluate `allow list` across every representative path a collection-group or subtree
@@ -307,7 +341,7 @@ export function evaluateListForSpan(
   reader: DocumentReader,
   access: DocumentAccess = new DocumentAccess(),
 ): RulesDecision {
-  const repPaths = collectSpanRepresentativePaths(rules.ast.matches, span);
+  const repPaths = spanPaths(rules.ast.matches, span);
   if (repPaths.length === 0) {
     return { allowed: false, evaluations: [] };
   }
@@ -332,141 +366,6 @@ export function evaluateListForSpan(
     }
   }
   return { allowed: true, evaluations: lastEvaluations };
-}
-
-function collectRulePatterns(
-  blocks: readonly RulesMatchBlock[],
-  prefix: readonly RulesPathPatternSegment[],
-  out: RulesPathPatternSegment[][],
-): void {
-  for (const block of blocks) {
-    const full = [...prefix, ...block.segments];
-    if (block.allows.length > 0) out.push(full);
-    collectRulePatterns(block.matches, full, out);
-  }
-}
-
-function collectSpanRepresentativePaths(
-  blocks: readonly RulesMatchBlock[],
-  span: QuerySpan,
-): string[][] {
-  const patterns: RulesPathPatternSegment[][] = [];
-  collectRulePatterns(blocks, [], patterns);
-
-  const byPath = new Map<string, string[]>();
-  const addPath = (segments: string[]) => {
-    if (segments.length >= 2 && segments.length % 2 === 0) {
-      byPath.set(segments.join("/"), segments);
-    }
-  };
-
-  const prefixSegs =
-    span.kind === "subtree" ? (span.prefix === "*" || span.prefix === "" ? [] : span.prefix.split("/")) : [];
-
-  for (const pattern of patterns) {
-    const recIdx = pattern.findIndex((seg) => seg.kind === "recursive");
-    if (recIdx === -1) {
-      if (pattern.length < 2 || pattern.length % 2 !== 0) continue;
-      if (span.kind === "group") {
-        const colSeg = pattern[pattern.length - 2]!;
-        if (colSeg.kind === "literal" && colSeg.value !== span.collectionId) continue;
-        const rep = pattern.map((seg, i) => {
-          if (i === pattern.length - 2) return span.collectionId;
-          if (i % 2 === 0 && seg.kind === "literal") return seg.value;
-          return UNKNOWN_SEGMENT;
-        });
-        addPath(rep);
-      } else {
-        if (pattern.length < prefixSegs.length) continue;
-        let compatible = true;
-        for (let i = 0; i < prefixSegs.length; i++) {
-          const seg = pattern[i]!;
-          if (seg.kind === "literal" && seg.value !== prefixSegs[i]) {
-            compatible = false;
-            break;
-          }
-        }
-        if (!compatible) continue;
-        const rep = pattern.map((seg, i) => {
-          if (i < prefixSegs.length) return prefixSegs[i]!;
-          if (i % 2 === 0 && seg.kind === "literal") return seg.value;
-          return UNKNOWN_SEGMENT;
-        });
-        addPath(rep);
-      }
-      continue;
-    }
-
-    const head = pattern.slice(0, recIdx);
-    const tail = pattern.slice(recIdx + 1);
-    if (span.kind === "group") {
-      if (tail.length >= 2) {
-        const tailCol = tail[tail.length - 2]!;
-        if (tailCol.kind === "literal" && tailCol.value !== span.collectionId) continue;
-      }
-      const hasLiteralHead = head.some((seg) => seg.kind === "literal");
-      if (hasLiteralHead) {
-        const anchored = head.map((seg, i) => (i % 2 === 0 && seg.kind === "literal" ? seg.value : UNKNOWN_SEGMENT));
-        if (anchored.length % 2 === 1) anchored.push(UNKNOWN_SEGMENT);
-        addPath([...anchored, span.collectionId, UNKNOWN_SEGMENT]);
-      }
-    } else {
-      let compatible = true;
-      for (let i = 0; i < Math.min(head.length, prefixSegs.length); i++) {
-        const seg = head[i]!;
-        if (seg.kind === "literal" && seg.value !== prefixSegs[i]) {
-          compatible = false;
-          break;
-        }
-      }
-      if (!compatible) continue;
-      const tailLiteralsBeyondPrefix = head.slice(prefixSegs.length).some((seg) => seg.kind === "literal");
-      if (tailLiteralsBeyondPrefix) {
-        const anchored = head.map((seg, i) => {
-          if (i < prefixSegs.length) return prefixSegs[i]!;
-          return i % 2 === 0 && seg.kind === "literal" ? seg.value : UNKNOWN_SEGMENT;
-        });
-        if (anchored.length % 2 === 1) anchored.push(UNKNOWN_SEGMENT);
-        if (anchored.length === 0) anchored.push(UNKNOWN_SEGMENT, UNKNOWN_SEGMENT);
-        addPath(anchored);
-        addPath([...anchored, UNKNOWN_SEGMENT, UNKNOWN_SEGMENT]);
-      }
-    }
-  }
-
-  // Always include generic path shapes across the span up to rule depth + 2 so uncovered sibling
-  // collections or deeper subcollections cannot pass statically and leak via per-record denial.
-  for (const segments of spanPaths(span, maxPatternDepth(blocks) + 2)) {
-    addPath(segments);
-  }
-
-  return [...byPath.values()];
-}
-
-/** Longest chain of path-pattern segments through nested match blocks. */
-function maxPatternDepth(blocks: readonly RulesMatchBlock[]): number {
-  return Math.max(0, ...blocks.map((b) => b.segments.length + maxPatternDepth(b.matches)));
-}
-
-/**
- * Representative document paths of a span, as segments with unknown IDs: every document depth up
- * to what the rules can tell apart (a deeper path only matches what a recursive wildcard
- * already matches at a shallower one).
- */
-function spanPaths(span: QuerySpan, ruleDepth: number): string[][] {
-  const maxLength = Math.min(64, ruleDepth + 2 + ((ruleDepth + 2) % 2));
-  const unknown = (n: number) => Array.from({ length: n }, () => UNKNOWN_SEGMENT);
-  const paths: string[][] = [];
-  if (span.kind === "group") {
-    for (let length = 2; length <= maxLength; length += 2) paths.push([...unknown(length - 2), span.collectionId, UNKNOWN_SEGMENT]);
-    return paths;
-  }
-  const prefix = span.prefix === "*" || span.prefix === "" ? [] : span.prefix.split("/");
-  // A document prefix is itself in its subtree.
-  for (let length = Math.max(prefix.length, 1); length <= Math.max(maxLength, prefix.length + 2); length++) {
-    if (length % 2 === 0) paths.push([...prefix, ...unknown(length - prefix.length)]);
-  }
-  return paths;
 }
 
 function rootScope(rules: CompiledRules, request: RulesRequest, docPath: RulesPath): Scope {
@@ -537,7 +436,7 @@ function collectMatchingAllows(
   parentScope: Scope,
   parentPath: string,
   method: RuleMethod,
-  out: MatchedAllow[],
+  out: MatchedRules,
   budget: { bindings: number },
 ): void {
   for (const block of blocks) {
@@ -549,14 +448,35 @@ function collectMatchingAllows(
       if (bound.rest.length === 0) {
         for (const allow of block.allows) {
           if (allow.methods.some((m) => METHOD_EXPANSION[m].includes(method))) {
-            out.push({ allow, scope, match: matchPath });
+            out.allows.push({ allow, scope, match: matchPath });
           }
         }
       }
+      // Documents have collection and ID, so an even rest means the block matched a document so far.
+      if (bound.rest.length % 2 === 0 && decides(block, method)) out.decided = true;
       collectMatchingAllows(block.matches, bound.rest, scope, matchPath, method, out, budget);
     }
   }
 }
+
+/**
+ * Whether a match block decides who may do such things as `method` to the documents it matches and to
+ * everything below them. It does with any `allow` about reading (`get`, `list`) when `method` reads,
+ * or about writing (`create`, `update`, `delete`) when it writes: what the block then leaves out is
+ * refused, not left to a default that its author may not have thought of.
+ */
+function decides(block: RulesMatchBlock, method: RuleMethod): boolean {
+  return block.allows.some((allow) => allow.methods.some((m) => ACCESS_KIND[METHOD_EXPANSION[m][0]!] === ACCESS_KIND[method]));
+}
+
+const ACCESS_KIND: Readonly<Record<RuleMethod, "read" | "write" | "invoke">> = {
+  get: "read",
+  list: "read",
+  create: "write",
+  update: "write",
+  delete: "write",
+  invoke: "invoke",
+};
 
 interface PatternBinding {
   bindings: Array<[string, RulesValue]>;

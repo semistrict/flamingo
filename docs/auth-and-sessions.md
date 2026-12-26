@@ -149,8 +149,8 @@ Every site stores one active rules source deployed via Git (`flamingo.rules`: to
 ### Language & Semantics
 
 - **Structure:** top-level `function` declarations and `match` blocks; nothing else. There is no header or wrapper: match paths are database-relative (`match /users/{userId}`).
-- **OR semantics:** a request is allowed when **any** `allow` statement in **any** matching `match` block evaluates to `true`. Everything else is denied.
-- **No cascading:** `match /users/{userId}` does not cover `users/u1/notes/n1`; nest a `match` or use a recursive wildcard. A top-level `match /{document=**}` is a **global rule** covering every document (see below).
+- **OR semantics:** a request is allowed when **any** `allow` statement in **any** matching `match` block evaluates to `true`. If none does it is denied, unless the rules do not decide about it and the [default rules](#default-rules) allow it.
+- **No cascading:** `match /users/{userId}` does not cover `users/u1/notes/n1`; nest a `match` or use a recursive wildcard. A top-level `match /{document=**}` covers every document.
 - **Namespaced collections:** a collection segment may be `namespace:name` (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`). Reserved `flamingo:` paths cover `flamingo:comments/{commentId}`, `flamingo:apis/{api}`, and `flamingo:bindings/{name}`.
 - **Wildcards:** `{name}` binds one segment. `{name=**}` binds zero or more segments as a `path`, may appear mid-path (`match /{path=**}/comments/{id}` for collection-group queries), at most one per `match`.
 - **Methods:** `read` = `get` + `list`; `write` = `create` + `update` + `delete`.
@@ -183,27 +183,29 @@ Callers holding `owner` (site `_db_roles`) or `admin` (org `MemberDO`) and servi
 
 ### Default Rules
 
-Every new site starts with (`DEFAULT_RULES_SOURCE` in `packages/core/src/rules/defaults.ts`):
+`DEFAULT_RULES_SOURCE` (`packages/core/src/rules/defaults.ts`) holds for the documents a site's rules say nothing about, and so for all of them in a site without `flamingo.rules`:
 
 ```rules
-// Every member of this site's organization can read every document.
-// Writes need no rule: the site's owners bypass Security Rules,
-// and everyone else is denied.
+// Every member of the site's organization reads every document.
+// The site's editors write them. So do its owners, who bypass Security Rules.
 match /{document=**} {
   allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
+  allow write: if request.auth != null && 'editor' in request.auth.token.flamingo.roles;
 }
 ```
 
-Good defaults for most apps:
+- **Rules replace the default where they decide.** An `allow` for reading (`get`, `list`) in a `match` that covers a document, or a document above it, ends the read default there; one for writing (`create`, `update`, `delete`) ends the write default. The halves are independent, and what a site's rules leave out of a half they decide is denied: `allow create` alone leaves updates and deletes to the owners.
+- **Deciding reaches down, granting does not.** Rules about `/rooms/{room}` close `rooms/r1/messages/m1` until a `match` of its own opens it, so a private document has no public subcollections. A site closes all it does not mention with `match /{document=**} { allow read, write: if false; }`.
+- **Queries over several collections** (collection groups, subtrees) are proven for each path they may reach, those that follow the default included. One closed path in the span refuses the query, even if nothing is stored there: with `match /keys/{id} { allow read: if false; }`, the collection group `threads` needs `match /{path=**}/threads/{t} { allow read: if ...; }`.
+- **`invoke` has no default.** Outside APIs (`apis/*.jsonc`) and stored bindings (`bindings/*.ts`) need `match /flamingo:apis/{api} { allow invoke: if ...; }` and `match /flamingo:bindings/<NAME> { allow invoke: if ...; }`; `read`/`write` never grant it. Nor do the built-in rules for `flamingo:comments` have defaults. Owners bypass as usual.
+- Anyone who is not a signed-in member of the organization is denied before rules run. Hosted sites act as their signed-in org-member viewer: unauthenticated visitors are redirected to `/auth/login`, and users signed in to another organization are denied. Hosted pages are always served with private caching. The files of a page (its HTML, scripts and images) are served to whoever has the sealed address of its frame, without asking who they are ([architecture.md](architecture.md#site-builds)); everything else, data included, goes through the shell as the viewer.
+- An evaluation that comes from the default has `default: true` in `details.evaluations`, and no line.
 
-- Every organization member reads every document — all collections at any depth. Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
-- Writes need no rule: the site's owners, org `admin`s, and service principals write through the bypass; everyone else is denied until a rule grants them.
-- Hosted sites act as their signed-in org-member viewer: unauthenticated visitors are redirected to `/auth/login`, and users signed in to another organization are denied. Hosted pages are always served with private caching. The files of a page (its HTML, scripts and images) are served to whoever has the sealed address of its frame, without asking who they are ([architecture.md](architecture.md#site-builds)); everything else, data included, goes through the shell as the viewer.
-- Outside APIs (`apis/*.jsonc`) and stored bindings (`bindings/*.ts`) need the separate `invoke` method: `match /flamingo:apis/{api} { allow invoke: if ...; }` and `match /flamingo:bindings/<NAME> { allow invoke: if ...; }`. `read`/`write` never grant it; owners bypass as usual.
+**Rules from before the defaults.** The default used to hold only in sites without `flamingo.rules`, and gave editors no writes, so older rules leave closed what they do not mention and may rely on it. A stored bundle says whether it has defaults (`defaults`); one without the field was stored before them and loads as `defaults: false`. It stays so when a push stores the same rules again, and ends when a push changes them. Until then the audit warns (`rules.before_defaults`), unless a rule decides who reads everything. A site without `flamingo.rules` has the old default stored as its rules, which its next push changes.
 
-### Global Rules: Start Broad, Add What Differs
+### Writing Rules: Only What Differs
 
-A top-level `match /{document=**}` applies to every document in every collection at any depth, and top-level `function`s are visible in every `match`. The recommended shape is to keep the global read rule and add only what differs — usually write rules for the collections people and agents edit:
+Most sites need rules for what people and agents who are not editors may write, and for what the organization may not read:
 
 ```rules
 function isOrgMember() {
@@ -213,12 +215,7 @@ function hasRole(role) {
   return request.auth != null && role in request.auth.token.flamingo.roles;
 }
 
-// Global rule: every organization member reads every document.
-match /{document=**} {
-  allow read: if isOrgMember();
-}
-
-// CRM: editors and listed account owners maintain contacts; the org reads them via the global rule.
+// CRM: editors and listed account owners maintain contacts. No rule is about reading, so the org reads them.
 match /crm:contacts/{contactId} {
   allow write: if hasRole('editor') || exists(/crm:owners/$(request.auth.uid));
 
@@ -228,14 +225,18 @@ match /crm:contacts/{contactId} {
     allow update, delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
   }
 }
+
+// Only moderators read or write their notes.
+match /mod:notes/{noteId} {
+  allow read, write: if hasRole('moderator');
+}
 ```
 
-- **Rules are OR-ed:** repeating `allow read: if isOrgMember();` on a collection changes nothing while the global rule already grants it. Add per-collection rules for additional operations (such as writes), or narrow/replace the global rule for collections that need stricter visibility.
-- **Rules only grant:** no `match` can take away access another `match` grants. To make a collection *more* private than organization-wide, narrow the global condition (e.g. `allow read: if isOrgMember() && document[0] != 'mod:notes';`) and grant the narrower access in that collection's own `match` — or omit the global rule and write per-collection rules.
+Rules only grant: no `allow` takes away what another `allow` grants. A `match /{document=**}` that grants reads to everyone can therefore not be narrowed by a collection's own rules. Leave it out: the default already does this, and gives way.
 
-### Per-Collection Access Without a Global Rule
+### Private by User, Session, or Member List
 
-When most data is private to a user, session, or member list, skip the global rule and grant each collection explicitly:
+Collections whose rules say who reads them are private to those people:
 
 ```rules
 function signedIn() {
@@ -349,4 +350,4 @@ Unlike Postgres RLS (which silently returns `[]` on denied access), Flamingo giv
 
 - **`RULE_DENIED` (`403`):** `details: { path, method, evaluations }` — each evaluation is `{ match, methods, line, column, result, error? }` with a database-relative `match` such as `/sessions/{sessionId}/tasks/{taskId}`. Message, e.g. `Operation 'get' on 'things/t1' denied by rules: no 'allow get' condition evaluated to true.`
 - **`rules_inspect({ action: "test" })` (RPC, MCP & Inspector Rules Playground; owners only, since it reads real documents for any simulated caller):** `{ method, path, rules?, auth?, resource?, requestData? }` → `{ allowed, bypass: 'owner' | null, evaluations, diagnostics }`. `rules` tests a draft source instead of the active rules. `{ principalType, uid, roles, claims, session }` simulates a signed-in org member; omitted means the caller. `resource: { data, ownerId?, sessionId? } | null` is the stored document.
-- **`rules_inspect({ action: "audit" })` (RPC, Inspector & MCP):** Audit of the rules source. Fails on compile errors and unconditional/`true` writes; warns on writes gated only on `request.auth != null` and rulesets with no `allow` statements. Each check carries its `line`.
+- **`rules_inspect({ action: "audit" })` (RPC, Inspector & MCP):** Audit of the rules source. Fails on compile errors and unconditional/`true` writes; warns on writes gated only on `request.auth != null` and on rules from before the [defaults](#default-rules). Each check carries its `line`.

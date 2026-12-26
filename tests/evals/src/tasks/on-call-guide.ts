@@ -46,11 +46,6 @@ export function OnCall() {
 }
 `;
 
-const RULES = `match /{document=**} {
-  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-`;
-
 export const onCallGuide: EvalTask = {
   id: "on-call-guide",
   covers: "Choosing a library: a text with something live in it is a document in MDX, not HTML written by hand.",
@@ -95,8 +90,7 @@ ${GUIDE}`,
 
   async solve(world) {
     await world.deploy("On-call guide", {
-      "flamingo.jsonc": JSON.stringify({ schemaVersion: 1, name: "on-call-guide", rules: "flamingo.rules", site: { dir: "site" } }),
-      "flamingo.rules": RULES,
+      "flamingo.jsonc": JSON.stringify({ schemaVersion: 1, name: "on-call-guide", site: { dir: "site" } }),
       "site/app.mdx": APP,
       "site/on-call.jsx": ON_CALL,
     });

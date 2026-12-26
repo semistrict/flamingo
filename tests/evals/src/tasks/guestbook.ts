@@ -5,9 +5,6 @@ import type { EvalTask } from "../task.ts";
 const RULES = `function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
-match /{document=**} {
-  allow read: if isOrgMember();
-}
 match /entries/{entry} {
   allow create: if isOrgMember();
   allow update, delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;

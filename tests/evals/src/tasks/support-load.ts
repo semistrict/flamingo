@@ -54,11 +54,6 @@ export default function App() {
 }
 `;
 
-const RULES = `match /{document=**} {
-  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-`;
-
 /**
  * The numbers of each chart from `flamingo/charts`, by series, as it gives them to screen readers.
  * Months without any ticket may be on it or not: nobody said for which months it should be.
@@ -102,8 +97,7 @@ export const supportLoad: EvalTask = {
 
   async solve(world) {
     await world.deploy("Support load", {
-      "flamingo.jsonc": JSON.stringify({ schemaVersion: 1, name: "support-load", rules: "flamingo.rules", site: { dir: "site" } }),
-      "flamingo.rules": RULES,
+      "flamingo.jsonc": JSON.stringify({ schemaVersion: 1, name: "support-load", site: { dir: "site" } }),
       "site/app.jsx": APP,
     });
     return "The page is live.";

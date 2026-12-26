@@ -72,11 +72,6 @@ export default function App() {
 }
 `;
 
-const RULES = `match /{document=**} {
-  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-`;
-
 export const handbookSearch: EvalTask = {
   id: "handbook-search",
   covers: "Choosing a library: a command palette comes from flamingo/command, opens by keyboard and on a phone, and leads to pages with addresses of their own.",
@@ -126,8 +121,7 @@ export const handbookSearch: EvalTask = {
 
   async solve(world) {
     await world.deploy("Handbook", {
-      "flamingo.jsonc": JSON.stringify({ schemaVersion: 1, name: "handbook-search", rules: "flamingo.rules", site: { dir: "site" } }),
-      "flamingo.rules": RULES,
+      "flamingo.jsonc": JSON.stringify({ schemaVersion: 1, name: "handbook-search", site: { dir: "site" } }),
       "site/app.jsx": APP,
     });
     return "The page is live.";

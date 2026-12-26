@@ -2,16 +2,7 @@ function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
 
-function isOperator() {
-  return isOrgMember() && request.auth.token.flamingo.is_owner;
-}
-
-// All organization members can view the dashboard and cached repository snapshots;
-// database owners and organization admins may update cached snapshots.
-match /{document=**} {
-  allow read: if isOrgMember();
-  allow write: if isOperator();
-}
+// Snapshots need no rule: the organization reads them, and the site's editors and owners write them.
 
 // Signed-in organization members may call GitHub directly through flamingo:apis/github
 // using their own GitHub OAuth connection.

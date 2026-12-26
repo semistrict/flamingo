@@ -42,7 +42,7 @@ export default function App() {
 `;
 
 const RULES = `match /meetings/{id} {
-  allow read, create, update: if request.auth != null && request.auth.token.flamingo.org_member == true;
+  allow create, update: if request.auth != null && request.auth.token.flamingo.org_member == true;
 }
 `;
 

@@ -111,6 +111,7 @@ describe("flamingo rules & roles CLI workflows", () => {
       indexedFields: [{ match: "tasks/{id}", fields: ["status"] }],
       fullTextFields: [],
       vectorFields: [],
+      defaults: true,
     };
     const rulesGet = vi.fn<FlamingoBackend["rulesGet"]>(async () => activeBundle);
 

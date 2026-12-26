@@ -47,16 +47,16 @@ Each credential resolves to one identity: the principal (a `user`, an `agent` or
 
 ## Security Rules
 
-One rules source per database, written as top-level `function` and `match` blocks with database-relative paths, and run by Flamingo's own interpreter (no `eval`). New databases let organization members read everything; only owners, admins and service principals can write.
+One rules source per database, written as top-level `function` and `match` blocks with database-relative paths, and run by Flamingo's own interpreter (no `eval`). Where no rule says otherwise, organization members read, and the database's editors write.
 
-- **Deny by default.** A request passes when any `allow` in any matching block is true. Rules only grant: one rule can't take away what another grants.
+- **Rules replace the default where they speak.** Once a rule says who reads a document, or one above it, only those people do, and the same goes for writing. A request passes when any `allow` in any matching block is true; one rule can't take away what another grants.
 - **Errors deny.** A condition that fails, such as reading a missing field, denies. Evaluation is bounded: 1,000 expressions, 10 document lookups, call depth 20.
 - **Queries are checked whole.** If any matching document fails `allow list`, the query fails with `RULE_DENIED`. Results are never silently filtered.
 - **Live queries re-check every event,** per subscriber. A document that stops passing arrives as `leave`.
 - **`invoke` is its own method.** `read` and `write` never grant it. It gates [outside APIs](page-apis.md) (`apis/*.jsonc`, matched as `/flamingo:apis/{api}`) and stored bindings (`bindings/*.ts`, matched as `/flamingo:bindings/{name}`).
 - **Who bypasses rules:** owners, organization admins, service principals, and bindings. Each still has to be a signed-in member of the organization.
 
-Test rules before you rely on them: `rules_inspect({ action: "test" })` simulates any caller against any path, and `rules_inspect({ action: "audit" })` flags unconditional writes and rules that allow nothing.
+Test rules before you rely on them: `rules_inspect({ action: "test" })` simulates any caller against any path, and `rules_inspect({ action: "audit" })` flags unconditional writes, and rules from before these defaults, whose unmentioned collections open with their next change.
 
 ## Bindings: Trusted, Like a Service Key
 
