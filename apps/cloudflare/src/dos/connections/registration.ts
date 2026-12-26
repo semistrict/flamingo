@@ -1,4 +1,4 @@
-import { FlamingoError, type AuthContext } from "@flamingo/protocol";
+import { FlamingoError, isAwsRegistration, type AuthContext } from "@flamingo/protocol";
 import {
   buildAwsOidcTrustPolicy,
   parseAwsIamRoleArn,
@@ -7,6 +7,7 @@ import {
 import { orgMemberOnly } from "../../auth.ts";
 import { toBase64Utf8 } from "../../oauth-tokens.ts";
 import { workloadConnectionSubject } from "../../workload-identity.ts";
+import { parseAwsAccessKey } from "./aws-access-key.ts";
 import type { AwsOidcSummary, Consumer, Registration } from "./schema.ts";
 
 export function denied(message = "This connection needs a current grant from its maintainer."): never {
@@ -177,13 +178,15 @@ export function validateConnectionSecret(registration: Registration, secret?: st
     encodeBasicSecret(secret);
   } else if (registration.kind === "headers") {
     parseHeadersSecret(registration.fields, secret);
+  } else if (registration.kind === "aws_access_key") {
+    parseAwsAccessKey(secret);
   }
 }
 
 export function checkConsumer(name: string, registration: Registration, consumer: Consumer) {
   const { hosts, auth, methods } = consumer.api;
   if (!hosts.length || auth.type !== "connection" || auth.name !== name) denied();
-  if (isAwsOidc(registration)) {
+  if (isAwsRegistration(registration)) {
     for (const host of hosts) {
       try {
         validateAwsServiceHost(host, registration.region);

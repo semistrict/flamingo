@@ -1,6 +1,6 @@
-# Keyless AWS Ops Dashboard
+# AWS Ops Dashboard
 
-A live team dashboard monitoring AWS service health, CloudWatch alarms, Lambda metrics, monthly Cost Explorer spend, EC2 instances, and S3 buckets — powered by Flamingo's keyless `aws_oidc` organization connection (zero static IAM access keys).
+A live team dashboard monitoring AWS service health, CloudWatch alarms, Lambda metrics, monthly Cost Explorer spend, EC2 instances, and S3 buckets — through one AWS connection of your organization: an IAM role that trusts Flamingo, with no stored key (recommended), or an IAM access key. Neither the page nor its code ever sees a credential.
 
 ## Quickstart
 
@@ -15,5 +15,5 @@ npx @semistrict/flamingo deploy --create --seed
 
 Out of the box, the dashboard opens with a realistic sample snapshot so your team can explore the UI immediately. To connect your real AWS environment:
 
-1. Open the live site and click **Connect AWS role** to launch Flamingo's access modal (`site.apis.open("aws").requestAccess({ reason: "..." })`). Connect an **AWS (Keyless OIDC)** IAM Role named `aws` and approve this site's grant with automation enabled for the `AWS_OPS` server binding.
+1. Open the live site and click **Connect AWS** to open Flamingo's access modal (`site.apis.open("aws").requestAccess({ reason: "..." })`). Set up the connection right there, with a role or an access key, then approve this site's access with automation on, which the `AWS_OPS` binding needs.
 2. Choose a region and click **Sync from AWS** (or run `env.AWS_OPS.sync("us-east-1")` from an agent).

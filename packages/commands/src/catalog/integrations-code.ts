@@ -107,7 +107,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
   defineCommand({
     name: "connections_manage",
     title: "Manage API Connections",
-    description: "Register, discover OIDC/OAuth metadata (`discover` with `issuer`), test, rotate or delete a service key (`bearer`, `basic`, `header`, `headers`, `query`) or OAuth 2.0 client (`authorization_code` or `client_credentials`; `create` accepts `registration` or `preset` plus `authMode` and OAuth `clientId`), manage maintainers, grant/revoke database access, suspend/resume, or disconnect your account. Inspect first for the current revision, request generation and grant key. Omit secret for a private entry link. Never ask users to paste credentials in chat. Interactive OAuth always requires separate personal consent.",
+    description: "Register, discover OIDC/OAuth metadata (`discover` with `issuer`), test, rotate or delete a service key (`bearer`, `basic`, `header`, `headers`, `query`), AWS role or access key (`aws_oidc`, `aws_access_key`) or OAuth 2.0 client (`authorization_code` or `client_credentials`; `create` accepts `registration` or `preset` plus `authMode` and OAuth `clientId`), manage maintainers, grant/revoke database access, suspend/resume, or disconnect your account. Inspect first for the current revision, request generation and grant key. Omit secret for a private entry link. Never ask users to paste credentials in chat. Interactive OAuth always requires separate personal consent.",
     requiredScopes: ["connections:manage"],
     input: connectionInput.superRefine((input, ctx) => {
       const parsed = ConnectionChangeSchema.safeParse(expandConnection(input));

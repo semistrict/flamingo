@@ -16,7 +16,7 @@ export function ProviderCard({
 }) {
   const meta = getProviderPresentation(provider.id);
   const isCustom = provider.id === "custom";
-  const hostSummary = provider.awsOidc
+  const hostSummary = provider.aws
     ? "*.amazonaws.com (regional)"
     : provider.hosts.length > 1
       ? `${provider.hosts.length} hosts`
@@ -54,7 +54,7 @@ export function ProviderCard({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {provider.awsOidc && (
+        {provider.aws && (
           <Badge variant="default" className="px-2 py-0 text-[10px]">
             <ShieldCheck className="size-2.5" />
             Keyless OIDC
@@ -66,10 +66,10 @@ export function ProviderCard({
             OAuth
           </Badge>
         )}
-        {(provider.service || isCustom) && (
+        {(provider.service || provider.aws || isCustom) && (
           <Badge variant="secondary" className="px-2 py-0 text-[10px]">
             <KeyRound className="size-2.5" />
-            API Key
+            {provider.aws ? "Access key" : "API Key"}
           </Badge>
         )}
       </div>

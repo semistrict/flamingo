@@ -2,7 +2,7 @@ import { z } from "zod";
 import {
   AWS_REGION_PATTERN,
   awsEndpointSuffix,
-  isAllowedAwsOidcHost,
+  isAllowedAwsHost,
   isAwsServiceEndpointHost,
   isValidAwsIamRoleArn,
   isValidAwsRegion,
@@ -39,8 +39,7 @@ export const AWS_OIDC_DEFAULT_DURATION_SECONDS = 900;
 export const AWS_OIDC_MIN_DURATION_SECONDS = 900;
 export const AWS_OIDC_MAX_DURATION_SECONDS = 3600;
 
-export const awsOidcPartitionForRegion = partitionForAwsRegion;
-export { isAllowedAwsOidcHost, isAwsServiceEndpointHost, isValidAwsIamRoleArn, isValidAwsRegion };
+export { isAllowedAwsHost, isAwsServiceEndpointHost, isValidAwsIamRoleArn, isValidAwsRegion };
 const PRIVATE_HOST_SUFFIXES = [
   ".localhost",
   ".local",
@@ -247,22 +246,42 @@ const oauthRegistration = z.object({
   labelField: z.string().regex(/^[\w-]{1,64}$/).optional(),
 }).strict();
 
-const awsOidcRegistration = z.object({
-  host: hostname.optional(),
-  hosts: z.array(hostname).min(1).max(16).optional(),
-  defaultHeaders: z.record(z.string().regex(HEADER_NAME_RE), headerValue).optional(),
-  kind: z.literal("aws_oidc"),
+/** What every AWS connection has: requests are signed for one region, however Flamingo gets the credentials. */
+const awsDestination = {
+  host: destination.host,
+  hosts: destination.hosts,
+  defaultHeaders: destination.defaultHeaders,
   preset: z.literal("aws").optional(),
-  roleArn: z.string().trim().min(1).max(1024).describe("AWS IAM Role ARN (arn:aws:iam::<account-id>:role/<name>)."),
   region: z.string().trim().regex(AWS_REGION_PATTERN, "Supply a valid AWS region (e.g. us-east-1)."),
+};
+
+const awsOidcRegistration = z.object({
+  ...awsDestination,
+  kind: z.literal("aws_oidc"),
+  roleArn: z.string().trim().min(1).max(1024).describe("AWS IAM Role ARN (arn:aws:iam::<account-id>:role/<name>)."),
   durationSeconds: z.number().int().min(AWS_OIDC_MIN_DURATION_SECONDS).max(AWS_OIDC_MAX_DURATION_SECONDS).default(AWS_OIDC_DEFAULT_DURATION_SECONDS),
   audience: z.string().trim().min(1).max(256).regex(/^[^\s]+$/).default(AWS_OIDC_DEFAULT_AUDIENCE),
 }).strict();
 
+/** An IAM access key. Both of its halves are in the sealed secret, so replacing the key replaces both. */
+const awsAccessKeyRegistration = z.object({
+  ...awsDestination,
+  kind: z.literal("aws_access_key"),
+}).strict();
+
+const AWS_RESERVED_HEADERS = new Set(["authorization", "x-amz-date", "x-amz-security-token", "x-amz-content-sha256"]);
+
+/** Whether requests on a connection are signed for AWS, with a role's temporary credentials or an access key. */
+export function isAwsRegistration<T extends { kind: string }>(
+  registration: T,
+): registration is Extract<T, { kind: "aws_oidc" | "aws_access_key" }> {
+  return registration.kind === "aws_oidc" || registration.kind === "aws_access_key";
+}
+
 export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
-  serviceRegistration, bearerRegistration, basicRegistration, headersRegistration, oauthRegistration, awsOidcRegistration,
+  serviceRegistration, bearerRegistration, basicRegistration, headersRegistration, oauthRegistration, awsOidcRegistration, awsAccessKeyRegistration,
 ]).transform((input, ctx) => {
-  if (input.kind === "aws_oidc") {
+  if (isAwsRegistration(input)) {
     const defaultHost = `sts.${input.region}.${awsEndpointSuffix(partitionForAwsRegion(input.region))}`;
     const rawHosts = input.hosts ?? (input.host ? [input.host] : [defaultHost]);
     const host = input.host ?? rawHosts[0] ?? defaultHost;
@@ -282,25 +301,24 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
   const hosts = r.hosts ?? [r.host];
   if (hosts.length > 16) error("Supply at most 16 hosts.");
   const provider = r.preset && r.preset !== "custom" ? findProviderById(r.preset) : undefined;
-  if (r.kind === "aws_oidc") {
-    const parsedRole = parseAwsIamRoleArn(r.roleArn);
-    if (!parsedRole) {
-      error("Supply a valid AWS IAM Role ARN (arn:aws:iam::<12-digit-account-id>:role/<role-name>).");
-    } else {
+  if (isAwsRegistration(r)) {
+    if (r.kind === "aws_oidc") {
+      const parsedRole = parseAwsIamRoleArn(r.roleArn);
       const regionPartition = partitionForAwsRegion(r.region);
-      if (parsedRole.partition !== regionPartition) {
+      if (!parsedRole) {
+        error("Supply a valid AWS IAM Role ARN (arn:aws:iam::<12-digit-account-id>:role/<role-name>).");
+      } else if (parsedRole.partition !== regionPartition) {
         error(`IAM role partition '${parsedRole.partition}' does not match AWS region '${r.region}' (${regionPartition}).`);
       }
     }
     for (const host of hosts) {
-      if (!isAllowedAwsOidcHost(host, r.region)) {
+      if (!isAllowedAwsHost(host, r.region)) {
         error(`Host '${host}' is not a valid AWS service endpoint for region '${r.region}'.`);
       }
     }
-    const awsReserved = new Set(["authorization", "x-amz-date", "x-amz-security-token", "x-amz-content-sha256"]);
     for (const header of Object.keys(r.defaultHeaders ?? {})) {
       const key = header.toLowerCase();
-      if (RESERVED_PROXY_HEADERS.has(key) || awsReserved.has(key)) {
+      if (RESERVED_PROXY_HEADERS.has(key) || AWS_RESERVED_HEADERS.has(key)) {
         error("Default headers cannot override proxy or AWS SigV4 headers.");
       }
     }
@@ -335,7 +353,9 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
   }
   if (r.kind !== "oauth2") {
     if (provider && !provider.service) {
-      error(provider.awsOidc ? "AWS connections require kind 'aws_oidc' (keyless OIDC)." : "This provider requires OAuth.");
+      error(provider.aws
+        ? "AWS connections require kind 'aws_oidc' (keyless OIDC) or 'aws_access_key' (IAM access key)."
+        : "This provider requires OAuth.");
     }
     if (r.kind === "header" && !/^(authorization|x-[a-z0-9-]+|api-key|apikey)$/i.test(r.field)) {
       error("Use Authorization, API-Key or an X- header.");
@@ -387,14 +407,14 @@ export const ConnectionChangeSchema = z.object({
   action: z.enum(["create", "rotate", "maintainers", "grant", "revoke", "suspend", "resume", "delete", "test", "disconnect", "disconnect_here", "discover"]),
   name: ConnectionNameSchema.optional(),
   issuer: httpsUrl.optional().describe("For discover. Standard HTTPS OIDC or OAuth 2.0 issuer URL."),
-  registration: ConnectionRegistrationSchema.optional().describe("For create. Set kind, host or hosts, and either service credentials (bearer, basic, header, headers, query), OAuth 2.0 settings, or keyless AWS OIDC (aws_oidc)."),
-  secret: z.string().trim().min(1).max(8192).regex(/^[^\r\n]+$/).optional().describe("Write-only. Omit to enter privately in Settings. CLI supports --secret-stdin. Not accepted for keyless aws_oidc."),
+  registration: ConnectionRegistrationSchema.optional().describe("For create. Set kind, host or hosts, and either service credentials (bearer, basic, header, headers, query), OAuth 2.0 settings, or AWS access through a keyless role (aws_oidc, preferred) or an IAM access key (aws_access_key)."),
+  secret: z.string().trim().min(1).max(8192).regex(/^[^\r\n]+$/).optional().describe("Write-only. Omit to enter privately in Settings. CLI supports --secret-stdin. For aws_access_key: ACCESS_KEY_ID:SECRET_ACCESS_KEY. Not accepted for keyless aws_oidc."),
   revision: z.string().min(1).optional().describe("Current revision from connections_inspect for an existing registration."),
   members: z.array(z.string().min(1)).min(1).max(32).optional().describe("Complete maintainer list, using member IDs from connections_inspect members."),
   siteId: z.string().min(1).optional().describe("Site for grant or disconnect_here."),
   api: ConnectionNameSchema.optional().describe("Local API alias for grant or disconnect_here."),
   generation: z.string().min(1).optional().describe("Request generation from connections_inspect for grant."),
-  automated: z.boolean().optional().describe("Grant service-key, client_credentials, or aws_oidc access to automation. Defaults to false."),
+  automated: z.boolean().optional().describe("Grant service-key, client_credentials, or AWS access to automation. Defaults to false."),
   grant: z.string().min(1).optional().describe("Grant key to revoke from connections_inspect."),
 }).strict().superRefine((input, ctx) => {
   const { action } = input;
@@ -708,6 +728,11 @@ export interface ApiAccessContext {
   canSetup: boolean;
   canApprove: boolean;
   setupUrl: string;
+  /**
+   * Flamingo's own form that sets up the missing connection, for the shell to show in its dialog. `null` when the viewer
+   * may not set it up, or a form would not help (a suspended connection): `setupUrl` leads on from there.
+   */
+  setupFormUrl: string | null;
   siteTitle: string;
   requestedScopes: string[];
   requestedAutomation: boolean;

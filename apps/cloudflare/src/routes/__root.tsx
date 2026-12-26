@@ -5,6 +5,7 @@ import {
   Link,
   Outlet,
   Scripts,
+  useMatches,
 } from "@tanstack/react-router";
 import appCss from "@/styles.css?url";
 import { APPEARANCE_INIT_SCRIPT } from "@/components/appearance-toggle";
@@ -12,6 +13,13 @@ import { ToastProvider } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+
+declare module "@tanstack/react-router" {
+  interface StaticDataRouteOption {
+    /** Shown in a frame of another Flamingo page, which has everything around it already. */
+    framed?: boolean;
+  }
+}
 
 export const Route = createRootRoute({
   head: () => ({
@@ -34,27 +42,16 @@ export const Route = createRootRoute({
 });
 
 function RootComponent() {
+  const framed = useMatches({ select: (matches) => matches.some((match) => match.staticData.framed) });
   return (
-    <RootDocument>
+    <RootDocument framed={framed}>
       <TooltipProvider>
         <ToastProvider>
           <div className="flex min-h-screen flex-col">
             <div className="flex-1">
               <Outlet />
             </div>
-            <footer className="border-t border-border/70 bg-background/80">
-              <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4 text-xs text-muted-foreground sm:px-5">
-                <span>Flamingo — A shared backend for apps and agents</span>
-                <div className="flex items-center gap-4">
-                  <Link to="/docs" className="transition-colors hover:text-foreground">
-                    Docs
-                  </Link>
-                  <Link to="/privacy" className="transition-colors hover:text-foreground">
-                    Privacy Policy
-                  </Link>
-                </div>
-              </div>
-            </footer>
+            {!framed && <RootFooter />}
           </div>
         </ToastProvider>
       </TooltipProvider>
@@ -62,14 +59,32 @@ function RootComponent() {
   );
 }
 
-function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
+function RootFooter() {
+  return (
+    <footer className="border-t border-border/70 bg-background/80">
+      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4 text-xs text-muted-foreground sm:px-5">
+        <span>Flamingo — A shared backend for apps and agents</span>
+        <div className="flex items-center gap-4">
+          <Link to="/docs" className="transition-colors hover:text-foreground">
+            Docs
+          </Link>
+          <Link to="/privacy" className="transition-colors hover:text-foreground">
+            Privacy Policy
+          </Link>
+        </div>
+      </div>
+    </footer>
+  );
+}
+
+function RootDocument({ framed, children }: Readonly<{ framed: boolean; children: ReactNode }>) {
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
         <script dangerouslySetInnerHTML={{ __html: APPEARANCE_INIT_SCRIPT }} />
       </head>
-      <body className="min-h-screen bg-background text-foreground antialiased">
+      <body data-framed={framed || undefined} className="min-h-screen text-foreground antialiased">
         {children}
         <Scripts />
       </body>

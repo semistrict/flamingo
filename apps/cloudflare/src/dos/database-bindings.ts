@@ -265,6 +265,10 @@ export class DatabaseBindingsStore {
     return this.getRowSync(name) !== null;
   }
 
+  hasStoredBindingsSync(): boolean {
+    return this.deps.sql.exec("SELECT 1 FROM _site_bindings LIMIT 1").toArray().length > 0;
+  }
+
   getStoredBindingSync(name: string): SiteBindingRecord | null {
     const row = this.getRowSync(name);
     return row ? rowToSiteBinding(row) : null;

@@ -19,7 +19,7 @@ export type Aws = ReturnType<typeof useAws>;
 /** The last snapshot of AWS, whether it is of your own account, and what the viewer can do about it. */
 export function useAws() {
   const { AWS_OPS } = useEnv<{ AWS_OPS: AwsOps }>();
-  const api = useApi("aws", { reason: "Sync AWS Lambda, EC2, and S3 inventory via keyless OIDC." });
+  const api = useApi("aws", { reason: "Sync AWS Lambda, EC2, and S3 inventory." });
   const snapshot = useLive<Snapshot>("aws_meta").byId.get("latest")?.data;
   const [chosenRegion, setRegion] = useState<string>();
   const region = chosenRegion ?? snapshot?.region ?? "us-east-1";
@@ -31,7 +31,7 @@ export function useAws() {
     async () => {
       const { ok, needsConnection, message } = await AWS_OPS.sync(region);
       if (needsConnection) api.reload();
-      if (!ok) toast.warning(needsConnection ? "Connect an AWS role first" : "AWS sync failed", { description: message });
+      if (!ok) toast.warning(needsConnection ? "Connect AWS first" : "AWS sync failed", { description: message });
       return ok ? message : null;
     },
     { success: (message) => message },

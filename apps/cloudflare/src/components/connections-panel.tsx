@@ -1,11 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useMatches } from "@tanstack/react-router";
 import { Loader2, Plug, Plus, RotateCw } from "lucide-react";
-import type {
-  ConnectionChange,
-  DiscoveredOAuthMetadata,
-  Provider,
-} from "@flamingo/protocol";
+import type { ConnectionChange, Provider } from "@flamingo/protocol";
 import type {
   ConsoleOverview,
   PublicSessionUser,
@@ -22,16 +18,19 @@ import {
 } from "./connections/connection-dialogs";
 import {
   callConnectionsApi,
+  changeConnections,
+  discoverIssuer,
   ROW_CLASS,
   SUBTLE_CLASS,
   type Connection,
   type ConnectionAction,
   type ConnectionTestResult,
+  testConnection,
 } from "./connections/panel-shared";
 import { PendingRequestsCard } from "./connections/pending-requests-card";
 import { ViewerAccountsCard } from "./connections/viewer-accounts-card";
 import { PersonalConnectionsCard } from "./settings/personal-connections-card";
-import { whilePending, withCleanup } from "@/lib/pending.ts";
+import { whilePending } from "@/lib/pending.ts";
 
 export { ConnectionCard } from "./connections/connection-card";
 export {
@@ -143,49 +142,21 @@ export function ConnectionsPanel({
     setEdit(next);
   }
 
-  const handleDiscoverIssuer = async (issuer: string): Promise<DiscoveredOAuthMetadata> => {
-    const body = new FormData();
-    body.set("uid", session.userId);
-    body.set("action", "discover");
-    body.set("issuer", issuer);
-    return callConnectionsApi<DiscoveredOAuthMetadata>(session, body);
-  };
-
   async function handleTestConnection(connection: Connection) {
     if (testingName) return;
     setTestingName(connection.name);
-    const body = new FormData();
-    body.set("uid", session.userId);
-    body.set("action", "test");
-    body.set("name", connection.name);
-    body.set("revision", connection.revision);
-    await withCleanup(async () => {
-      try {
-        const result = await callConnectionsApi<ConnectionTestResult>(session, body);
-        setTestResults((prev) => ({ ...prev, [connection.name]: result }));
-      } catch (e) {
-        setTestResults((prev) => ({
-          ...prev,
-          [connection.name]: { ok: false, error: (e as Error).message },
-        }));
-      }
-    }, () => {
-      setTestingName(null);
-    });
+    const result = await testConnection(session, connection);
+    setTestResults((prev) => ({ ...prev, [connection.name]: result }));
+    setTestingName(null);
   }
 
   async function handleConfirmDelete() {
     if (!deleteTarget || busy) return;
     const target = deleteTarget;
     setDeleteError("");
-    const body = new FormData();
-    body.set("uid", session.userId);
-    body.set("action", "delete");
-    body.set("name", target.name);
-    body.set("revision", target.revision);
     await whilePending(setBusy, async () => {
       try {
-        await callConnectionsApi(session, body);
+        await changeConnections(session, "delete", { name: target.name, revision: target.revision });
         setDeleteTarget(null);
         setTestResults((prev) => {
           const next = { ...prev };
@@ -204,8 +175,6 @@ export function ConnectionsPanel({
     event.preventDefault();
     if (!edit || busy) return;
     const body = new FormData(event.currentTarget);
-    body.set("uid", session.userId);
-    body.set("action", edit.action);
     if ("connection" in edit) {
       body.set("name", edit.connection.name);
       body.set("revision", edit.connection.revision);
@@ -221,7 +190,7 @@ export function ConnectionsPanel({
     setError("");
     return whilePending(setBusy, async () => {
       try {
-        await callConnectionsApi(session, body);
+        await changeConnections(session, edit.action, body);
         if ("connection" in edit && (edit.action === "rotate" || edit.action === "suspend")) {
           const clearedName = edit.connection.name;
           setTestResults((prev) => {
@@ -314,7 +283,7 @@ export function ConnectionsPanel({
               <div className="space-y-1">
                 <h3 className="text-base font-semibold text-foreground">No connections yet</h3>
                 <p className="max-w-md text-sm text-muted-foreground">
-                  Connect AWS (Keyless OIDC), Cloudflare, GitHub, Google Workspace, Notion, Slack,
+                  Connect AWS, Cloudflare, GitHub, Google Workspace, Notion, Slack,
                   Stripe, OpenAI, Anthropic, or any custom HTTPS API to share safely across
                   databases.
                 </p>
@@ -367,7 +336,7 @@ export function ConnectionsPanel({
         onSelectProvider={setSelectedProvider}
         existingNames={existingNames}
         testResults={testResults}
-        onDiscoverIssuer={handleDiscoverIssuer}
+        onDiscoverIssuer={(issuer) => discoverIssuer(session, issuer)}
         onClose={() => open()}
         onSubmit={submit}
       />

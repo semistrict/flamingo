@@ -23,7 +23,7 @@ async function searchInventory(site: FrameLocator, tab: string, words: string) {
 
 test("templates/aws-ops: lists its sample inventory, searched and sorted", async ({ page, flamingo }) => {
   const { site, errors } = await open(page, flamingo, "aws-ops");
-  await expect(site.getByRole("heading", { name: "Keyless AWS Ops" })).toBeVisible();
+  await expect(site.getByRole("heading", { name: "AWS Ops" })).toBeVisible();
   const costs = await searchInventory(site, "Monthly Costs", "amazon");
   // The dearest first, until the viewer sorts them by name.
   await expect(costs).toContainText(["Amazon EC2", "Amazon RDS Aurora", "Amazon S3", "Amazon CloudWatch"]);

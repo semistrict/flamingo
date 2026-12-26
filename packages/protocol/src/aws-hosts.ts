@@ -317,7 +317,7 @@ export function validateAwsServiceHost(
 }
 
 /** Check whether `host` is a valid AWS service endpoint in `region`'s partition (SSRF-safe). */
-export function isAllowedAwsOidcHost(host: string, region: string): boolean {
+export function isAllowedAwsHost(host: string, region: string): boolean {
   return classifyAwsServiceHost(host, region) !== null;
 }
 
@@ -325,12 +325,12 @@ export function isAllowedAwsOidcHost(host: string, region: string): boolean {
 export function isAwsServiceEndpointHost(host: string): boolean {
   const normalized = host.toLowerCase();
   if (normalized.endsWith(".amazonaws.com.cn")) {
-    return isAllowedAwsOidcHost(normalized, "cn-north-1");
+    return isAllowedAwsHost(normalized, "cn-north-1");
   }
   if (normalized.endsWith(".amazonaws.com")) {
     return (
-      isAllowedAwsOidcHost(normalized, "us-east-1") ||
-      isAllowedAwsOidcHost(normalized, "us-gov-west-1")
+      isAllowedAwsHost(normalized, "us-east-1") ||
+      isAllowedAwsHost(normalized, "us-gov-west-1")
     );
   }
   return false;

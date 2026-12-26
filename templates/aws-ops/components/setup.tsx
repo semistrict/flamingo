@@ -6,7 +6,7 @@ export function Setup({ aws: { api, connected, canSync, sync } }: { aws: Aws }) 
   return (
     <ConnectApi
       api={api}
-      name="AWS role"
+      name="AWS"
       title="See your own account"
       show={!connected}
       action={
@@ -15,7 +15,7 @@ export function Setup({ aws: { api, connected, canSync, sync } }: { aws: Aws }) 
         </Button>
       }
     >
-      These numbers are made up. Connect a role that trusts Flamingo, without any AWS key, and sync: a snapshot of your account takes their place.
+      These numbers are made up. Connect AWS, with a role that trusts Flamingo or an access key, and sync: a snapshot of your account takes their place.
     </ConnectApi>
   );
 }

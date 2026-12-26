@@ -30,7 +30,7 @@ export interface PersonalConnectionFormState {
   label: string;
 }
 
-export const PERSONAL_PROVIDERS = PROVIDER_CATALOG.filter((p) => !p.awsOidc);
+export const PERSONAL_PROVIDERS = PROVIDER_CATALOG.filter((p) => !p.aws);
 
 export function placementLabel(placement: PersonalConnectionPlacement): string {
   switch (placement.kind) {

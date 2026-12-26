@@ -13,7 +13,7 @@ const repos = await res.json();
 
 ## Connections Hub
 
-Flamingo ships a built-in **Connections Hub** covering 13 popular providers plus **Custom API** for any HTTPS host. Organization maintainers register an OAuth client, service key, or keyless AWS OIDC role once in **Settings → Connections** (or via `connections_manage`), and databases request access with an explicit `flamingo:apis` declaration — never touching raw credentials.
+Flamingo ships a built-in **Connections Hub** covering 13 popular providers plus **Custom API** for any HTTPS host. Organization maintainers register an OAuth client, service key, or AWS role or access key once, right where a site asks for it, in **Settings → Connections**, or via `connections_manage`, and databases request access with an explicit `flamingo:apis` declaration — never touching raw credentials.
 
 | Provider (`preset`) | Hosts | Auth Modes |
 | :--- | :--- | :--- |
@@ -29,10 +29,26 @@ Flamingo ships a built-in **Connections Hub** covering 13 popular providers plus
 | **OpenAI** (`openai`) | `api.openai.com` | API Key |
 | **Anthropic** (`anthropic`) | `api.anthropic.com` | API Key (`x-api-key`) |
 | **Cloudflare** (`cloudflare`) | `api.cloudflare.com` | OAuth, API Key (`cfat_` / `cfut_`) |
-| **AWS** (`aws`) | Regional AWS service endpoints (`lambda`, `ec2`, `s3`, `monitoring`, `logs`, `ce`, `dynamodb`, `ecs`, `sqs`) | Keyless OIDC (`aws_oidc`) |
+| **AWS** (`aws`) | Regional AWS service endpoints (`lambda`, `ec2`, `s3`, `monitoring`, `logs`, `ce`, `dynamodb`, `ecs`, `sqs`) | Keyless OIDC (`aws_oidc`), Access Key (`aws_access_key`) |
 | **Custom API** (`custom`) | Any exact HTTPS host(s) | OAuth, Header, Query |
 
 Provider presets automatically supply standard API headers (such as GitHub's `X-GitHub-Api-Version`, Notion's `Notion-Version`, and Anthropic's `anthropic-version`), credential prefixes (`Bearer `, `Bot `, `Basic `), OAuth endpoints (with PKCE and identity probes where supported), and safe connectivity probes.
+
+### AWS: Role or Access Key
+
+An AWS connection signs requests with SigV4 for the AWS services of one region. What they may do is up to IAM, and to the hosts and paths each site declares. It gets its credentials in one of two ways:
+
+- **Keyless OIDC (`aws_oidc`, recommended):** Flamingo assumes an IAM role that trusts it. No AWS key is stored, and the credentials it gets expire by themselves.
+- **Access key (`aws_access_key`):** Flamingo stores the Access Key ID and Secret Access Key of an IAM user, encrypted. The key works until someone deactivates it in AWS, so give the user only the permissions your sites need, and replace the key now and then (**Replace secret** in Settings, or `rotate`). Temporary keys (`ASIA…`) are refused, because they expire.
+
+From the CLI or MCP, AWS takes a `registration` with its region, instead of `preset` and `authMode`. Pipe the two parts of a key joined by a colon, or leave out the secret to get a private link for entering it:
+
+```sh
+printf '%s' "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" | npx @semistrict/flamingo connections create \
+  --name aws \
+  --registration '{"preset":"aws","kind":"aws_access_key","region":"us-east-1"}' \
+  --secret-stdin
+```
 
 ### Browse Providers (`connections_catalog`)
 
@@ -62,9 +78,9 @@ Use `npx @semistrict/flamingo org inspect connections` (or MCP `org_inspect({ se
 
 For an endpoint that needs no credential (such as a public dataset like USGS), use `auth: { "type": "none" }`. No organization connection, maintainer, or provider sign-in is required — normal Flamingo access and the database's `allow invoke` rules still apply.
 
-For shared OAuth clients, service keys, and keyless AWS OIDC roles across databases:
+For shared OAuth clients, service keys, and AWS roles and access keys across databases:
 
-1. **A maintainer registers the connection once** in **Settings → Connections** or via `connections_manage`. Choose a preset (or `custom`), auth mode (`oauth2`, `service`, or `aws_oidc`), and connection name. For OAuth, register the displayed redirect URI with the provider and supply the Client ID and Client Secret. Use **Maintainers** to delegate approval and rotation to other org members.
+1. **A maintainer registers the connection once** in the dialog of a site that asks for it, in **Settings → Connections**, or via `connections_manage`. Choose a preset (or `custom`), auth mode (`oauth2`, `service`, `aws_oidc`, or `aws_access_key`), and connection name. For OAuth, register the displayed redirect URI with the provider and supply the Client ID and Client Secret. Use **Maintainers** to delegate approval and rotation to other org members.
 2. **A site owner declares the API explicitly in Git** (`apis/<id>.jsonc` or under `"apis"` in `flamingo.jsonc`) and deploys via `flamingo deploy` / `git push`:
 
 ```jsonc
@@ -104,7 +120,7 @@ Or in `flamingo.jsonc` (for example, a read-only Google Calendar MCP tool):
 3. **A maintainer reviews and grants the request** under **Database requests** (or via `connections_manage({ action: "grant", ... })`). Review the database, hosts, path patterns, methods, scopes, and tools. Each grant pins the exact declaration and server-assigned generation: editing or reinstalling a declaration requires a fresh grant, clones need their own grant, and rolling back a database clears its organization connection grants.
 4. **Each OAuth viewer connects per database.** Registering an OAuth client once per organization avoids duplicating client IDs and secrets across databases, while each database runs its own OAuth consent flow with the provider. That way Google, GitHub, Notion, and other providers own consent and scoping directly for each database — one database never silently reuses another database's OAuth token.
 
-Check `site.apis.list()` (or `site.apis.open(name).status()`) to inspect `provider`, `connected`, `needsGrant`, and `grantState` (`"ready"`, `"needs_setup"`, `"needs_grant"`, `"needs_connect"`). For service keys and keyless AWS OIDC, only signed-in human browser sessions may use a grant by default; a maintainer may opt in with `automated: true` when approving a grant to allow bearer clients, agents, and stored bindings. Personal OAuth access always requires the viewer's own signed-in browser (previews and simulated users cannot use it).
+Check `site.apis.list()` (or `site.apis.open(name).status()`) to inspect `provider`, `connected`, `needsGrant`, and `grantState` (`"ready"`, `"needs_setup"`, `"needs_grant"`, `"needs_connect"`). For service keys and AWS connections, only signed-in human browser sessions may use a grant by default; a maintainer may opt in with `automated: true` when approving a grant to allow bearer clients, agents, and stored bindings. Personal OAuth access always requires the viewer's own signed-in browser (previews and simulated users cannot use it).
 
 ### In-Place Access Flow (`requestAccess`)
 
@@ -127,7 +143,8 @@ connectButton.onclick = async () => {
 How the trusted Shell modal works:
 
 - **Zero page navigation:** Calling `site.apis.open(name).requestAccess({ reason })` opens Flamingo's trusted Shell modal (`<flamingo-access-modal>`) directly over the page — no redirect to Settings, no lost UI state.
-- **One flow for every state:** Depending on `grantState` and the viewer's role, the modal lets an operator set up the connection, approve the database's grant, connect their OAuth account with the provider, or ask an admin for approval.
+- **One flow for every state:** Depending on `grantState` and the viewer's role, the modal lets the viewer set up the connection, approve the database's grant, connect their OAuth account with the provider, or ask an admin for approval.
+- **Setup without Settings:** When the organization has no such connection yet, whoever may create one fills in the same form as in **Settings → Connections** inside the modal, for every provider and for custom APIs, and then approves the site's access there. The form is a page of Flamingo's own in a frame: the site can neither read nor fill it.
 - **Disconnect anytime:** Calling `site.apis.open(name).disconnect()` removes the viewer's OAuth token for this database alone. **Disconnect from all databases** clears the viewer's tokens for that registration across the organization (also revoke the app in the provider's account settings to sever provider-side authorization).
 
 ### Wildcard Path Patterns
@@ -194,7 +211,7 @@ git add apis/github.jsonc && git commit -m "Add GitHub API"
 npx @semistrict/flamingo deploy
 ```
 
-4. **Inspect and approve the pending grant** (each request in `connections inspect` includes a ready-to-review `approval` payload pinned to the current `revision` and `generation`; add `--automated` only when granting service-key or `aws_oidc` access to agents or stored bindings):
+4. **Inspect and approve the pending grant** (each request in `connections inspect` includes a ready-to-review `approval` payload pinned to the current `revision` and `generation`; add `--automated` only when granting service-key or AWS access to agents or stored bindings):
 
 ```sh
 npx @semistrict/flamingo connections inspect
@@ -388,7 +405,7 @@ A rule about one API leaves the others as they are; `match /flamingo:apis/{api}`
 
 Agents, stored bindings, and HTTP clients can call deployed APIs too:
 
-- **Stored bindings (`bindings/*.ts`):** call native `fetch(url, { headers: { "X-Flamingo-Api": "<apiId>" } })` directly (requires `automated: true` on the org connection grant for service-key and `aws_oidc` connections).
+- **Stored bindings (`bindings/*.ts`):** call native `fetch(url, { headers: { "X-Flamingo-Api": "<apiId>" } })` directly (requires `automated: true` on the org connection grant for service-key and AWS connections).
 - **MCP:** `apis_fetch({ siteId, url, api, method, headers, body })`.
 - **HTTP:** `ANY /v1/orgs/:orgId/sites/:siteId/apis/proxy/<host>/<path>` with `Authorization: Bearer <token>` (the token needs the `data:write` scope; pass `X-Flamingo-Api` when multiple APIs share a host).
 

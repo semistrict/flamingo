@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { installPushHook } from "@flamingo/cli/push-hook";
-import type { Page } from "@playwright/test";
+import type { FrameLocator, Page } from "@playwright/test";
 import { CLI, CLI_ENV } from "./cli.ts";
 import { E2E_SECRETS, type Org } from "./flamingo.ts";
 
@@ -107,4 +107,14 @@ export async function deploySiteFiles(
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Wait until the page in a site's frame is on the screen. Before a new frame has painted, Chromium gives
+ * a click there to the document around it, and the page never hears of it.
+ */
+export async function sitePainted(site: FrameLocator): Promise<void> {
+  await site.locator("body").evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
 }

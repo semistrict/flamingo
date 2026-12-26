@@ -30,7 +30,6 @@ import type {
   LogsQueryResponse,
   LogsWatchInput,
   LogsWatchResponse,
-  SiteApi,
   SiteApiStatus,
   SiteLogInput,
   QueryRequest,
@@ -61,7 +60,7 @@ import { jsonError } from "../http.ts";
 import type { UploadTarget } from "./asset-uploads.ts";
 import type { AuditEntryInput } from "./audit-log.ts";
 import type { Consumer } from "./connections.ts";
-import type { SecretRequestInfo } from "./database-apis-runtime.ts";
+import type { InspectedPageApi, SecretRequestInfo } from "./database-apis-runtime.ts";
 import type { SiteBindingRecord } from "./database-bindings.ts";
 import type { RollbackResult } from "./database-checkpoints.ts";
 import type { GitHttpReply, GitImportOutcome, GitRepoStatus } from "./database-git.ts";
@@ -660,12 +659,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   async inspectPageApi(
     auth: AuthContext,
     apiId: string,
-  ): Promise<{
-    id: string;
-    api: SiteApi;
-    status: Omit<SiteApiStatus, "connectUrl">;
-    consumer: Consumer | null;
-  }> {
+  ): Promise<InspectedPageApi> {
     return this.stores.apisRuntime.inspectPageApi(auth, apiId);
   }
 

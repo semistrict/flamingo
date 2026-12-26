@@ -10,7 +10,7 @@ import {
 } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import { hostsCover, type PersonalConnectionLookupInput } from "../personal-connections.ts";
-import { accountOwner, canUsePersonalConnection, oauthSettings, providerFor } from "../shared-api.ts";
+import { accountOwner, canUsePersonalConnection, isAwsConnection, oauthSettings, providerFor } from "../shared-api.ts";
 import { canInspectPageApi, consumerFor } from "./auth-resolution.ts";
 import type { DatabaseApisRuntimeDependencies } from "./types.ts";
 
@@ -110,9 +110,7 @@ export async function listPageApis(
         };
       }
       const namedProvider = findProviderById(a.api.auth.name.toLowerCase());
-      const isAws = Boolean(
-        providerEntry?.awsOidc || info?.registration?.kind === "aws_oidc" || namedProvider?.awsOidc,
-      );
+      const isAws = isAwsConnection(a.api.auth.name, providerEntry);
       const hostsValid = a.api.hosts.length > 0 && a.api.hosts.every(isPublicHostname);
       const providerHostsValid =
         !namedProvider || namedProvider.id === "custom" || hostsCover(namedProvider.hosts, a.api.hosts);

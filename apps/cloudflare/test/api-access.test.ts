@@ -151,6 +151,7 @@ describe("API access routes & per-database OAuth token isolation", () => {
         grantState: "needs_setup",
         canSetup: true,
         canApprove: false,
+        setupFormUrl: `${APP_ORIGIN}/console/connect/${dbId}/github`,
         siteTitle: "Ops Tracker",
       });
       expect("availableResourceTypes" in s1).toBe(false);
@@ -165,6 +166,7 @@ describe("API access routes & per-database OAuth token isolation", () => {
         grantState: "needs_setup",
         canSetup: false,
         canApprove: false,
+        setupFormUrl: null,
       });
 
       const req1 = await SELF.fetch(`${apiBase}/github/request-admin`, {
@@ -216,6 +218,9 @@ describe("API access routes & per-database OAuth token isolation", () => {
         grantState: "needs_grant",
         canSetup: true,
         canApprove: true,
+        // It exists, and the site has no stored binding that would use it without a person.
+        setupFormUrl: null,
+        requestedAutomation: false,
       });
 
       // Non-admin member cannot approve

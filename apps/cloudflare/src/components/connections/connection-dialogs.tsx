@@ -33,7 +33,7 @@ import {
   registrationHosts,
   requestSummary,
 } from "./connection-helpers";
-import { BasicSecretInputs, MultiHeaderSecretInputs, SecretInput } from "./secret-inputs";
+import { SecretInput, SecretInputsForKind } from "./secret-inputs";
 import { CloudflareAgentInstructionsBanner, Permissions } from "./shared-ui";
 import {
   callConnectionsApi,
@@ -292,34 +292,35 @@ export function ConnectionActionDialog({
                         isRotation
                       />
                     )}
-                    {edit.connection.registration.kind === "basic" ? (
-                      <BasicSecretInputs />
-                    ) : edit.connection.registration.kind === "headers" ? (
-                      <MultiHeaderSecretInputs fixedFields={edit.connection.registration.fields} />
-                    ) : (
-                      <>
-                        {rotatePrefixHint && (
-                          <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
-                            <Info className="mt-0.5 size-3.5 shrink-0" />
-                            <span>
-                              Paste your raw token — Flamingo adds{" "}
-                              <code className="rounded bg-background/80 px-1 py-0.5 font-mono text-[11px] text-foreground">
-                                {rotatePrefixHint}
-                              </code>{" "}
-                              automatically.
-                            </span>
-                          </div>
-                        )}
-                        <SecretInput
-                          label="New secret"
-                          placeholder={
-                            rotatePrefixHint
-                              ? "Paste raw token (without prefix)"
-                              : "Paste new secret"
-                          }
-                        />
-                      </>
-                    )}
+                    <SecretInputsForKind
+                      kind={edit.connection.registration.kind}
+                      fixedFields={
+                        edit.connection.registration.kind === "headers"
+                          ? edit.connection.registration.fields
+                          : undefined
+                      }
+                    >
+                      {rotatePrefixHint && (
+                        <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+                          <Info className="mt-0.5 size-3.5 shrink-0" />
+                          <span>
+                            Paste your raw token — Flamingo adds{" "}
+                            <code className="rounded bg-background/80 px-1 py-0.5 font-mono text-[11px] text-foreground">
+                              {rotatePrefixHint}
+                            </code>{" "}
+                            automatically.
+                          </span>
+                        </div>
+                      )}
+                      <SecretInput
+                        label="New secret"
+                        placeholder={
+                          rotatePrefixHint
+                            ? "Paste raw token (without prefix)"
+                            : "Paste new secret"
+                        }
+                      />
+                    </SecretInputsForKind>
                   </div>
                 )}
 

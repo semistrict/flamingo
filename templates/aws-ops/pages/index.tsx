@@ -38,12 +38,12 @@ function Dashboard() {
         <title>AWS Ops</title>
         <PageHeader>
           <PageTitle>
-            Keyless AWS Ops <Badge variant={connected ? "success" : "warning"}>{connected ? "OIDC Connected" : "Sample Snapshot"}</Badge>
+            AWS Ops <Badge variant={connected ? "success" : "warning"}>{connected ? "Connected" : "Sample Snapshot"}</Badge>
           </PageTitle>
           <PageDescription>
             {snapshot?.lastSyncedAt
               ? `${snapshot.accountLabel} · Updated ${new Date(snapshot.lastSyncedAt).toLocaleString()} (${snapshot.lastSyncedBy})`
-              : "Connect a keyless AWS IAM Role (OIDC) to sync live snapshots."}
+              : "Connect AWS to sync live snapshots."}
           </PageDescription>
           <PageAction>
             <Select value={region} onValueChange={aws.setRegion}>

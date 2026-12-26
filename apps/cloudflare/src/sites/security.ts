@@ -9,8 +9,9 @@ export { SITE_SANDBOX_FLAGS };
  */
 const EMBED_ANCESTORS = ["http:", "https:", ...EMBED_APP_SCHEMES].join(" ");
 
-export function shellCsp(url: URL): string {
-  return shellPolicy(url, "'self'");
+/** `consoleOrigin`: where the shell's dialogs may frame forms of the Console from (`lib/connection-setup-frame.ts`). */
+export function shellCsp(url: URL, consoleOrigin: string = url.origin): string {
+  return shellPolicy(url, "'self'", consoleOrigin === url.origin ? [] : [consoleOrigin]);
 }
 
 /** For the document of an embedded page's frame, in place of the shell. */
@@ -18,7 +19,7 @@ export function embedCsp(url: URL): string {
   return shellPolicy(url, EMBED_ANCESTORS);
 }
 
-function shellPolicy(url: URL, frameAncestors: string): string {
+function shellPolicy(url: URL, frameAncestors: string, frames: readonly string[] = []): string {
   const wsOrigin = url.origin.replace(/^http/, "ws");
   return [
     "default-src 'none'",
@@ -28,7 +29,7 @@ function shellPolicy(url: URL, frameAncestors: string): string {
     "img-src 'self' data:",
     // The shell talks to Flamingo for the page: RPC, live queries, uploads (files go through Flamingo, never straight to storage).
     `connect-src 'self' ${wsOrigin}`,
-    "frame-src 'self'",
+    ["frame-src 'self'", ...frames].join(" "),
     `frame-ancestors ${frameAncestors}`,
     "base-uri 'none'",
     "form-action 'none'",

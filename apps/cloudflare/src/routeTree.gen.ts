@@ -24,6 +24,7 @@ import { Route as ConsoleSettingsIndexRouteImport } from './routes/console.setti
 import { Route as ConsoleSettingsSectionRouteImport } from './routes/console.settings.$section'
 import { Route as ConsoleSitesSiteIdRouteImport } from './routes/console.sites.$siteId'
 import { Route as ConsoleWorkspaceFoldersFolderIdRouteImport } from './routes/console._workspace.folders.$folderId'
+import { Route as ConsoleConnectSiteIdApiIdRouteImport } from './routes/console.connect.$siteId.$apiId'
 import { Route as ConsoleSitesSiteIdIndexRouteImport } from './routes/console.sites.$siteId.index'
 import { Route as ConsoleSitesSiteIdTabRouteImport } from './routes/console.sites.$siteId.$tab'
 import { Route as ConsoleSitesSiteIdSourceSplatRouteImport } from './routes/console.sites.$siteId.source.$'
@@ -104,6 +105,12 @@ const ConsoleWorkspaceFoldersFolderIdRoute =
     path: '/folders/$folderId',
     getParentRoute: () => ConsoleWorkspaceRoute,
   } as any)
+const ConsoleConnectSiteIdApiIdRoute =
+  ConsoleConnectSiteIdApiIdRouteImport.update({
+    id: '/console/connect/$siteId/$apiId',
+    path: '/console/connect/$siteId/$apiId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ConsoleSitesSiteIdIndexRoute = ConsoleSitesSiteIdIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -137,6 +144,7 @@ export interface FileRoutesByFullPath {
   '/console/': typeof ConsoleWorkspaceIndexRoute
   '/console/settings/': typeof ConsoleSettingsIndexRoute
   '/console/folders/$folderId': typeof ConsoleWorkspaceFoldersFolderIdRoute
+  '/console/connect/$siteId/$apiId': typeof ConsoleConnectSiteIdApiIdRoute
   '/console/sites/$siteId/$tab': typeof ConsoleSitesSiteIdTabRoute
   '/console/sites/$siteId/': typeof ConsoleSitesSiteIdIndexRoute
   '/console/sites/$siteId/source/$': typeof ConsoleSitesSiteIdSourceSplatRoute
@@ -154,6 +162,7 @@ export interface FileRoutesByTo {
   '/console': typeof ConsoleWorkspaceIndexRoute
   '/console/settings': typeof ConsoleSettingsIndexRoute
   '/console/folders/$folderId': typeof ConsoleWorkspaceFoldersFolderIdRoute
+  '/console/connect/$siteId/$apiId': typeof ConsoleConnectSiteIdApiIdRoute
   '/console/sites/$siteId/$tab': typeof ConsoleSitesSiteIdTabRoute
   '/console/sites/$siteId': typeof ConsoleSitesSiteIdIndexRoute
   '/console/sites/$siteId/source/$': typeof ConsoleSitesSiteIdSourceSplatRoute
@@ -175,6 +184,7 @@ export interface FileRoutesById {
   '/console/_workspace/': typeof ConsoleWorkspaceIndexRoute
   '/console/settings/': typeof ConsoleSettingsIndexRoute
   '/console/_workspace/folders/$folderId': typeof ConsoleWorkspaceFoldersFolderIdRoute
+  '/console/connect/$siteId/$apiId': typeof ConsoleConnectSiteIdApiIdRoute
   '/console/sites/$siteId/$tab': typeof ConsoleSitesSiteIdTabRoute
   '/console/sites/$siteId/': typeof ConsoleSitesSiteIdIndexRoute
   '/console/sites/$siteId/source/$': typeof ConsoleSitesSiteIdSourceSplatRoute
@@ -197,6 +207,7 @@ export interface FileRouteTypes {
     | '/console/'
     | '/console/settings/'
     | '/console/folders/$folderId'
+    | '/console/connect/$siteId/$apiId'
     | '/console/sites/$siteId/$tab'
     | '/console/sites/$siteId/'
     | '/console/sites/$siteId/source/$'
@@ -214,6 +225,7 @@ export interface FileRouteTypes {
     | '/console'
     | '/console/settings'
     | '/console/folders/$folderId'
+    | '/console/connect/$siteId/$apiId'
     | '/console/sites/$siteId/$tab'
     | '/console/sites/$siteId'
     | '/console/sites/$siteId/source/$'
@@ -234,6 +246,7 @@ export interface FileRouteTypes {
     | '/console/_workspace/'
     | '/console/settings/'
     | '/console/_workspace/folders/$folderId'
+    | '/console/connect/$siteId/$apiId'
     | '/console/sites/$siteId/$tab'
     | '/console/sites/$siteId/'
     | '/console/sites/$siteId/source/$'
@@ -249,6 +262,7 @@ export interface RootRouteChildren {
   OauthAuthorizeRoute: typeof OauthAuthorizeRoute
   DocsIndexRoute: typeof DocsIndexRoute
   ConsoleSitesSiteIdRoute: typeof ConsoleSitesSiteIdRouteWithChildren
+  ConsoleConnectSiteIdApiIdRoute: typeof ConsoleConnectSiteIdApiIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -358,6 +372,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleWorkspaceFoldersFolderIdRouteImport
       parentRoute: typeof ConsoleWorkspaceRoute
     }
+    '/console/connect/$siteId/$apiId': {
+      id: '/console/connect/$siteId/$apiId'
+      path: '/console/connect/$siteId/$apiId'
+      fullPath: '/console/connect/$siteId/$apiId'
+      preLoaderRoute: typeof ConsoleConnectSiteIdApiIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/console/sites/$siteId/': {
       id: '/console/sites/$siteId/'
       path: '/'
@@ -438,6 +459,7 @@ const rootRouteChildren: RootRouteChildren = {
   OauthAuthorizeRoute: OauthAuthorizeRoute,
   DocsIndexRoute: DocsIndexRoute,
   ConsoleSitesSiteIdRoute: ConsoleSitesSiteIdRouteWithChildren,
+  ConsoleConnectSiteIdApiIdRoute: ConsoleConnectSiteIdApiIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

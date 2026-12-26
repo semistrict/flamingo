@@ -5,11 +5,13 @@ import {
   Link2,
   Lock,
   ShieldCheck,
+  type LucideIcon,
 } from "lucide-react";
-import type {
-  ConnectionChange,
-  ConnectionRegistration as Registration,
-  Provider,
+import {
+  isAwsRegistration,
+  type ConnectionChange,
+  type ConnectionRegistration as Registration,
+  type Provider,
 } from "@flamingo/protocol";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -117,7 +119,7 @@ export function RequestDraftSummary({
               ))}
             </div>
           )}
-          {registration.kind !== "aws_oidc" && registration.probePath && (
+          {!isAwsRegistration(registration) && registration.probePath && (
             <div>
               Test probe:{" "}
               <code className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-foreground">
@@ -146,112 +148,79 @@ export function RequestDraftSummary({
   );
 }
 
+const AUTH_MODES: Record<Registration["kind"], { label: string; icon: LucideIcon; note?: string }> = {
+  oauth2: { label: "OAuth 2.0", icon: ShieldCheck, note: "Each signed-in viewer authorizes their own account." },
+  bearer: { label: "Bearer", icon: KeyRound },
+  basic: { label: "Basic", icon: Lock },
+  header: { label: "Header", icon: KeyRound, note: "Shared organization key that you can approve per database." },
+  headers: { label: "Multi-header", icon: Layers },
+  query: { label: "Query", icon: Link2 },
+  aws_oidc: {
+    label: "Keyless (OIDC)",
+    icon: ShieldCheck,
+    note: "Recommended. Flamingo assumes your IAM role for a few minutes at a time, so there is no key to store or leak.",
+  },
+  aws_access_key: {
+    label: "Access key",
+    icon: KeyRound,
+    note: "Flamingo stores the key encrypted. It works until you deactivate it in AWS, so replace it regularly.",
+  },
+};
+
+/** Tabs to pick how a connection authenticates, from the `kinds` its provider supports. */
 export function AuthModeSelector({
-  canSwitchCatalogMode,
-  canSwitchCustomMode,
-  hasMatchedProvider,
+  kinds: offered,
+  isCustomProvider,
   kind,
   onKindChange,
-  isOAuth,
   allowCustomOAuthForRequest,
 }: {
-  canSwitchCatalogMode: boolean;
-  canSwitchCustomMode: boolean;
-  hasMatchedProvider: boolean;
+  kinds: readonly Registration["kind"][];
+  isCustomProvider: boolean;
   kind: Registration["kind"];
   onKindChange: (next: Registration["kind"]) => void;
-  isOAuth: boolean;
   allowCustomOAuthForRequest: boolean;
 }) {
-  return (
-    <>
-      {canSwitchCatalogMode && hasMatchedProvider && (
-        <div className="space-y-1.5">
-          <span className="text-sm font-medium">Authentication method</span>
-          <Tabs
-            value={kind}
-            onValueChange={(next) => {
-              if (next === "oauth2" || next === "header") onKindChange(next);
-            }}
-            className="gap-0"
-          >
-            <TabsList className="w-full sm:w-fit">
-              <TabsTrigger value="oauth2" className="flex-1 sm:flex-initial">
-                <ShieldCheck className="size-3.5" />
-                <span>OAuth 2.0</span>
-              </TabsTrigger>
-              <TabsTrigger value="header" className="flex-1 sm:flex-initial">
-                <KeyRound className="size-3.5" />
-                <span>API Key / Token</span>
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-          <p className="text-xs text-muted-foreground">
-            {isOAuth
-              ? "Each signed-in viewer authorizes their own account."
-              : "Shared organization key that you can approve per database."}
-          </p>
-        </div>
-      )}
+  if (!offered.length) return null;
+  const oauthUnavailable = isCustomProvider && !allowCustomOAuthForRequest;
+  const note = isCustomProvider
+    ? oauthUnavailable
+      ? "Custom OAuth endpoints require a single API hostname. Use Bearer, Basic, Header(s), or Query for multi-host APIs."
+      : undefined
+    : AUTH_MODES[kind].note;
 
-      {canSwitchCustomMode && (
-        <div className="space-y-1.5">
-          <span className="text-sm font-medium">Authentication method</span>
-          <Tabs
-            value={kind}
-            onValueChange={(next) => {
-              if (
-                next === "bearer" ||
-                next === "basic" ||
-                next === "header" ||
-                next === "headers" ||
-                next === "query" ||
-                next === "oauth2"
-              ) {
-                onKindChange(next);
-              }
-            }}
-            className="gap-0"
-          >
-            <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
-              <TabsTrigger value="bearer" className="px-2.5 py-1 text-xs">
-                <KeyRound className="size-3.5" />
-                <span>Bearer</span>
-              </TabsTrigger>
-              <TabsTrigger value="basic" className="px-2.5 py-1 text-xs">
-                <Lock className="size-3.5" />
-                <span>Basic</span>
-              </TabsTrigger>
-              <TabsTrigger value="header" className="px-2.5 py-1 text-xs">
-                <KeyRound className="size-3.5" />
-                <span>Header</span>
-              </TabsTrigger>
-              <TabsTrigger value="headers" className="px-2.5 py-1 text-xs">
-                <Layers className="size-3.5" />
-                <span>Multi-header</span>
-              </TabsTrigger>
-              <TabsTrigger value="query" className="px-2.5 py-1 text-xs">
-                <Link2 className="size-3.5" />
-                <span>Query</span>
-              </TabsTrigger>
+  return (
+    <div className="space-y-1.5">
+      <span className="text-sm font-medium">Authentication method</span>
+      <Tabs
+        value={kind}
+        onValueChange={(next) => {
+          const picked = offered.find((candidate) => candidate === next);
+          if (picked) onKindChange(picked);
+        }}
+        className="gap-0"
+      >
+        <TabsList
+          className={isCustomProvider ? "flex h-auto w-full flex-wrap justify-start gap-1" : "w-full sm:w-fit"}
+        >
+          {offered.map((mode) => {
+            const { label, icon: Icon } = AUTH_MODES[mode];
+            return (
               <TabsTrigger
-                value="oauth2"
-                disabled={!allowCustomOAuthForRequest}
-                className="px-2.5 py-1 text-xs"
+                key={mode}
+                value={mode}
+                disabled={mode === "oauth2" && oauthUnavailable}
+                className={isCustomProvider ? "px-2.5 py-1 text-xs" : "flex-1 sm:flex-initial"}
               >
-                <ShieldCheck className="size-3.5" />
-                <span>OAuth 2.0</span>
+                <Icon className="size-3.5" />
+                <span>{mode === "header" && !isCustomProvider ? "API Key / Token" : label}</span>
               </TabsTrigger>
-            </TabsList>
-          </Tabs>
-          {!allowCustomOAuthForRequest && (
-            <p className="text-xs text-muted-foreground">
-              Custom OAuth endpoints require a single API hostname. Use Bearer, Basic, Header(s), or Query for multi-host APIs.
-            </p>
-          )}
-        </div>
-      )}
-    </>
+            );
+          })}
+        </TabsList>
+      </Tabs>
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
+    </div>
   );
 }
 

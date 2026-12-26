@@ -597,7 +597,7 @@ describe("connection providers", () => {
   it("validates keyless aws_oidc connections and enforces partition-safe AWS hosts", () => {
     const aws = findProviderById("aws")!;
     expect(aws.category).toBe("developer");
-    expect(aws.awsOidc).toEqual({ defaultRegion: "us-east-1", defaultAudience: "sts.amazonaws.com" });
+    expect(aws.aws).toEqual({ defaultRegion: "us-east-1", defaultAudience: "sts.amazonaws.com" });
     expect(aws.setup.awsOidc).toMatch(/^https:\/\//);
 
     // Derive default STS host automatically with default audience & durationSeconds (no services field required)
@@ -671,6 +671,29 @@ describe("connection providers", () => {
     };
     expect(ConnectionChangeSchema.safeParse({ action: "create", name: "aws-prod", registration: validAwsReg }).success).toBe(true);
     expect(ConnectionChangeSchema.safeParse({ action: "create", name: "aws-prod", registration: validAwsReg, secret: "AKIA_STATIC" }).success).toBe(false);
+  });
+
+  it("validates AWS access key connections by the same host rules, with the key only in the secret", () => {
+    expect(findProviderById("aws")!.setup.awsAccessKey).toMatch(/^https:\/\//);
+    const registration = { kind: "aws_access_key", preset: "aws", region: "eu-west-1" };
+    expect(ConnectionRegistrationSchema.parse(registration)).toEqual({
+      ...registration,
+      host: "sts.eu-west-1.amazonaws.com",
+      hosts: ["sts.eu-west-1.amazonaws.com"],
+    });
+    for (const bad of [
+      { ...registration, region: "nowhere" },
+      { ...registration, host: "evil.example.org" },
+      { ...registration, host: "s3.cn-north-1.amazonaws.com.cn" },
+      { ...registration, defaultHeaders: { Authorization: "x" } },
+      { ...registration, accessKeyId: "AKIAIOSFODNN7EXAMPLE" },
+      { ...registration, roleArn: "arn:aws:iam::123456789012:role/prod" },
+    ]) {
+      expect(ConnectionRegistrationSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(ConnectionChangeSchema.safeParse({
+      action: "create", name: "aws", registration, secret: "AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    }).success).toBe(true);
   });
 
   it("matches API paths with segment-aware wildcards and rejects traversal/encoded escapes", () => {

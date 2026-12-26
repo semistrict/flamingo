@@ -1,5 +1,5 @@
 // Realistic sample AWS Ops snapshot so Day-1 installs show a live interactive dashboard
-// immediately before connecting a keyless AWS IAM Role (OIDC) in Settings -> Connections.
+// before anyone connects AWS.
 {
   "aws_meta": {
     "latest": {

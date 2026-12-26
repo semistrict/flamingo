@@ -51,10 +51,10 @@ export function buildApisCodeBackend(ctx: BackendContext): ApisCodeMethods {
       };
     },
     connectionsCatalog: async () => ({
-      providers: PROVIDER_CATALOG.map(({ id, name, hosts, oauth, service, awsOidc, setup }) => ({
+      providers: PROVIDER_CATALOG.map(({ id, name, hosts, oauth, service, aws, setup }) => ({
         id, name, category: providerCategories[id], hosts, docsUrls: setup,
         authModes: id === "custom" ? ["oauth2", "bearer", "basic", "header", "headers", "query"] : [
-          ...(oauth ? ["oauth2"] : []), ...(service ? ["service"] : []), ...(awsOidc ? ["aws_oidc"] : []),
+          ...(oauth ? ["oauth2"] : []), ...(service ? ["service"] : []), ...(aws ? ["aws_oidc", "aws_access_key"] : []),
         ],
       })),
     }),

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FlamingoError,
   classifyAwsServiceHost,
-  isAllowedAwsOidcHost,
+  isAllowedAwsHost,
   isAwsServiceEndpointHost,
   validateAwsServiceHost as validateAwsServiceHostFromProtocol,
 } from "@flamingo/protocol";
@@ -800,7 +800,7 @@ describe("SSRF-safe AWS host validation and SigV4 target resolution", () => {
 
     for (const { host, region, valid, validInAnyPartition } of cases) {
       const label = `${host} (${region})`;
-      expect(isAllowedAwsOidcHost(host, region), label).toBe(valid);
+      expect(isAllowedAwsHost(host, region), label).toBe(valid);
       expect(classifyAwsServiceHost(host, region) !== null, label).toBe(valid);
       expect(isAwsServiceEndpointHost(host), label).toBe(validInAnyPartition ?? valid);
       if (valid) {

@@ -239,6 +239,16 @@ export function resolvePrimaryOrigin(
   return requestUrl.origin;
 }
 
+/** The origin serving the Console to somebody on `requestUrl`: the apex for an org subdomain, otherwise the same one. */
+export function consoleOriginFor(
+  env: Pick<Env, "PUBLIC_ORIGIN" | "SITE_SUBDOMAIN_BASE">,
+  requestUrl: URL,
+): string {
+  return parseSubdomainHost(requestUrl.hostname, env.SITE_SUBDOMAIN_BASE)
+    ? resolvePrimaryOrigin(env, requestUrl)
+    : requestUrl.origin;
+}
+
 /* ----------------------------- Subdomain Session Cookie Domain ----------------------------- */
 
 /**

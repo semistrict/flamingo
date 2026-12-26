@@ -487,7 +487,7 @@ function stsFailureToFlamingoError(
     hint:
       action === "AssumeRoleWithWebIdentity"
         ? "Verify the AWS IAM OIDC Identity Provider (issuer URL and audience) and the IAM role's trust policy subject/audience conditions."
-        : "Verify that the assumed temporary AWS credentials are valid and have not expired.",
+        : "Verify that the AWS credentials are active: a role's temporary credentials must not have expired, and an access key must not have been deactivated or deleted.",
   });
 }
 
@@ -671,7 +671,7 @@ export interface AwsCallerIdentity {
 }
 
 /**
- * Signed `sts:GetCallerIdentity` probe helper to verify assumed AWS temporary credentials.
+ * Signed `sts:GetCallerIdentity` probe helper to verify AWS credentials, a role's temporary ones or an access key.
  */
 export async function getAwsCallerIdentity(
   input: AwsCallerIdentityInput,

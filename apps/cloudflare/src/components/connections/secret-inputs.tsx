@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Eye, EyeOff, Info, Plus, Trash2 } from "lucide-react";
 import type { ConnectionRegistration as Registration, Provider } from "@flamingo/protocol";
 import { Button } from "../ui/button";
@@ -79,6 +79,34 @@ export function BasicSecretInputs() {
           placeholder="Paste password or token"
         />
       </div>
+    </div>
+  );
+}
+
+export function AwsAccessKeyInputs() {
+  return (
+    <div className="space-y-1.5">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="grid gap-1.5 text-sm font-medium">
+          <span>Access key ID</span>
+          <Input
+            name="awsAccessKeyId"
+            required
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="AKIA..."
+            className="font-mono text-xs sm:text-sm"
+          />
+        </label>
+        <SecretInput
+          name="awsSecretAccessKey"
+          label="Secret access key"
+          placeholder="Paste secret access key"
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Both parts are encrypted together in your organization vault. Flamingo signs approved requests with them and never sends the secret to AWS.
+      </p>
     </div>
   );
 }
@@ -184,12 +212,35 @@ export function MultiHeaderSecretInputs({
   );
 }
 
+/** The inputs for one kind's secret. `children` is the single input of a kind whose secret is one value. */
+export function SecretInputsForKind({
+  kind,
+  fixedFields,
+  children,
+}: {
+  kind: Registration["kind"];
+  fixedFields?: readonly string[];
+  children: ReactNode;
+}) {
+  switch (kind) {
+    case "aws_oidc":
+      return null;
+    case "aws_access_key":
+      return <AwsAccessKeyInputs />;
+    case "basic":
+      return <BasicSecretInputs />;
+    case "headers":
+      return <MultiHeaderSecretInputs fixedFields={fixedFields} />;
+    default:
+      return children;
+  }
+}
+
 export function CredentialFieldsSection({
   registration,
   matchedProvider,
   isCustomProvider,
   isOAuth,
-  isAwsOidcKind,
   kind,
   fieldResetKey,
   defaultFieldValue,
@@ -204,7 +255,6 @@ export function CredentialFieldsSection({
   matchedProvider?: Provider;
   isCustomProvider: boolean;
   isOAuth: boolean;
-  isAwsOidcKind: boolean;
   kind: Registration["kind"];
   fieldResetKey: string;
   defaultFieldValue: string;
@@ -288,17 +338,13 @@ export function CredentialFieldsSection({
         </div>
       )}
 
-      {/* Secret Inputs (Single Secret / HTTP Basic / Multi-Header) */}
-      {isAwsOidcKind ? null : kind === "basic" ? (
-        <BasicSecretInputs key={`basic:${fieldResetKey}`} />
-      ) : kind === "headers" ? (
-        <MultiHeaderSecretInputs
-          key={`headers:${fieldResetKey}`}
-          fixedFields={registration?.kind === "headers" ? registration.fields : undefined}
-        />
-      ) : (
+      {/* Secret Inputs (Single Secret / HTTP Basic / Multi-Header / AWS Access Key) */}
+      <SecretInputsForKind
+        key={`secret:${fieldResetKey}`}
+        kind={kind}
+        fixedFields={registration?.kind === "headers" ? registration.fields : undefined}
+      >
         <SecretInput
-          key={`secret:${fieldResetKey}`}
           label={secretLabel}
           placeholder={
             isOAuth
@@ -313,7 +359,7 @@ export function CredentialFieldsSection({
               : undefined
           }
         />
-      )}
+      </SecretInputsForKind>
     </>
   );
 }

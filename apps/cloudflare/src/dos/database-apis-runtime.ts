@@ -1,4 +1,4 @@
-import type { ApiWebhook, AuthContext, SiteApi, SiteApiStatus } from "@flamingo/protocol";
+import type { ApiWebhook, AuthContext, SiteApiStatus } from "@flamingo/protocol";
 import type { Consumer } from "./connections.ts";
 import type { ApiOAuthClient, ApiOAuthStart, ApiTokens } from "./page-apis.ts";
 import type { SharedApiCallPlan } from "./shared-api.ts";
@@ -27,12 +27,14 @@ import {
   type ApisRuntimeState,
   type DatabaseApisRuntimeDependencies,
   type DatabaseApisRuntimeMeta,
+  type InspectedPageApi,
   type SecretRequestInfo,
 } from "./apis/types.ts";
 
 export type {
   DatabaseApisRuntimeDependencies,
   DatabaseApisRuntimeMeta,
+  InspectedPageApi,
   SecretRequestInfo,
 } from "./apis/types.ts";
 
@@ -62,12 +64,7 @@ export class DatabaseApisRuntimeStore {
   async inspectPageApi(
     auth: AuthContext,
     apiId: string,
-  ): Promise<{
-    id: string;
-    api: SiteApi;
-    status: Omit<SiteApiStatus, "connectUrl">;
-    consumer: Consumer | null;
-  }> {
+  ): Promise<InspectedPageApi> {
     return inspectPageApi(this.deps, auth, apiId);
   }
 

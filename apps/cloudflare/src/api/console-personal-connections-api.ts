@@ -15,7 +15,7 @@ import {
   normalizePersonalHosts,
   type StoredPersonalConnection,
 } from "../dos/personal-connections.ts";
-import { canUsePersonalConnection, probePersonalConnection } from "../dos/shared-api.ts";
+import { canUsePersonalConnection, isAwsConnection, probePersonalConnection } from "../dos/shared-api.ts";
 import type { Env } from "../env.ts";
 import { requireApiSession } from "./shared.ts";
 
@@ -150,8 +150,8 @@ export async function handleConsolePersonalConnectionsRequest(
       matchedByHosts ??
       (namedProvider && namedProvider.id !== "custom" ? namedProvider : undefined);
 
-    if (provider?.awsOidc || namedProvider?.awsOidc) {
-      throw new FlamingoError("INVALID_QUERY", "AWS connections use keyless OIDC and do not support personal tokens.");
+    if (isAwsConnection(name, provider)) {
+      throw new FlamingoError("INVALID_QUERY", "AWS connections belong to the organization and do not support personal tokens.");
     }
 
     const rawHosts = parsed.data.hosts?.length

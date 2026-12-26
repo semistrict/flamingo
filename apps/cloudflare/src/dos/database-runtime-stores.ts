@@ -195,6 +195,7 @@ export function createDatabaseRuntimeStores(hooks: DatabaseRuntimeStoreHooks): D
     secretStore: core.secretStore,
     rolesStore,
     rulesStore,
+    hasStoredBindingsSync: () => bindingsStore.hasStoredBindingsSync(),
     getMetaOrThrow: hooks.getMetaOrThrow,
     ...authDeps,
     ...quota,

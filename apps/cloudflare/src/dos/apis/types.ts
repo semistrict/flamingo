@@ -1,5 +1,6 @@
-import type { AuthContext, UsageMetric } from "@flamingo/protocol";
+import type { AuthContext, SiteApi, SiteApiStatus, UsageMetric } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
+import type { Consumer } from "../connections.ts";
 import type { DatabaseRolesStore } from "../database-roles.ts";
 import type { DatabaseRulesStore } from "../database-rules.ts";
 import type { ApiCallPlan, PageApiStore } from "../page-apis.ts";
@@ -13,6 +14,16 @@ export interface SecretRequestInfo {
   label: string | null;
   expiresAt: number;
   fulfilledAt: number | null;
+}
+
+/** One installed API as somebody who may call it sees it, with what deciding on its connection takes. */
+export interface InspectedPageApi {
+  id: string;
+  api: SiteApi;
+  status: Omit<SiteApiStatus, "connectUrl">;
+  /** The site's request for an organization connection, if it uses one. */
+  consumer: Consumer | null;
+  siteHasBindings: boolean;
 }
 
 export interface DatabaseApisRuntimeMeta {
@@ -50,6 +61,8 @@ export interface DatabaseApisRuntimeDependencies {
   rolesStore: Pick<DatabaseRolesStore, "assertOwner">;
   /** Security Rules sub-store for `allow invoke` checks. */
   rulesStore: Pick<DatabaseRulesStore, "rules">;
+  /** Whether the site has stored bindings (`bindings/*.ts`), which call outside APIs as automation. */
+  hasStoredBindingsSync(): boolean;
   /** Narrow DatabaseDO metadata, auth, quota, and metering callbacks. */
   getMetaOrThrow(): DatabaseApisRuntimeMeta;
   assertOrg(auth: AuthContext): DatabaseApisRuntimeMeta;

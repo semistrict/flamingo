@@ -12,7 +12,7 @@ import type { Env } from "../../env.ts";
 import { htmlPage } from "../../html-page.ts";
 import { jsonError } from "../../http.ts";
 import type { ServerTiming } from "../../lib/server-timing.ts";
-import { formatSiteUrl, resolvePrimaryOrigin, resolveSessionCookieDomain } from "../../lib/site-url.ts";
+import { consoleOriginFor, formatSiteUrl, resolvePrimaryOrigin, resolveSessionCookieDomain } from "../../lib/site-url.ts";
 import { isSignInConfigured, SignInSessionError } from "../../sign-in/index.ts";
 import type { ResolvedSiteTarget } from "../routing.ts";
 import { mintSandboxToken } from "../sandbox-token.ts";
@@ -248,7 +248,7 @@ export async function serveShell(
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
   };
   headers.set("Content-Type", "text/html; charset=utf-8");
-  headers.set("Content-Security-Policy", shellCsp(url));
+  headers.set("Content-Security-Policy", shellCsp(url, consoleOriginFor(env, url)));
   headers.set("X-Content-Type-Options", "nosniff");
   const shellBg = resolveShellBackgroundCss(themeState.record, themeMode);
   const shellThemeMarkup = renderShellThemeHeadMarkup(themeState.record, themeMode);
