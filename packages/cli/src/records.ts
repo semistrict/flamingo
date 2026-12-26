@@ -8,6 +8,8 @@ import {
   isReservedPath,
   parseCollectionPath,
   parseDocumentPath,
+  parseJsonc,
+  seedRecords,
   type BatchOperation,
   type CheckpointRecord,
   type QueryResponse,
@@ -108,7 +110,7 @@ function normalizeImportEntry(raw: unknown, index: number): ImportableRecord {
     throw new FlamingoError("INVALID_QUERY", `Import entry #${index + 1} must have an object 'data' field.`);
   }
 
-  // Accept `{ path: "tasks/t1", data }` (e.g. from `records export`) or `{ collection: "tasks", id?: "t1", data }` (e.g. `seed.json`).
+  // Accept `{ path: "tasks/t1", data }` (e.g. from `records export`) or `{ collection: "tasks", id?: "t1", data }`.
   if (typeof obj.path === "string" && obj.path.trim()) {
     const parsed = parseDocumentPath(obj.path);
     return { collection: parsed.collectionPath, id: parsed.id, data: data as Record<string, unknown> };
@@ -128,27 +130,20 @@ function normalizeImportEntry(raw: unknown, index: number): ImportableRecord {
 /**
  * Parse import text in any of three formats:
  * 1. JSON array of records (`[...]`)
- * 2. Seed object (`{ documents: [...] }`)
+ * 2. A seed file (`{ tasks: { t1: { ... } } }`, comments allowed)
  * 3. NDJSON (one JSON object per non-empty line, as emitted by `flamingo records export`)
  */
 export function parseImportPayload(source: string): ImportableRecord[] {
   const trimmed = source.trim();
   if (!trimmed) return [];
 
-  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (Array.isArray(parsed)) {
-        return parsed.map((entry, i) => normalizeImportEntry(entry, i));
-      }
-      if (parsed && typeof parsed === "object" && Array.isArray((parsed as { documents?: unknown }).documents)) {
-        return ((parsed as { documents: unknown[] }).documents).map((entry, i) => normalizeImportEntry(entry, i));
-      }
-      // Single JSON object line (also valid NDJSON of length 1).
-      return [normalizeImportEntry(parsed, 0)];
-    } catch {
-      // Fall through to NDJSON line-by-line parsing (e.g. `{...}\n{...}`).
-    }
+  const whole = parseWhole(trimmed);
+  if (Array.isArray(whole)) return whole.map((entry, i) => normalizeImportEntry(entry, i));
+  if (whole && typeof whole === "object") {
+    // One line of NDJSON is an object too, but a record's path is a string and a seed's collection is not.
+    const { path, collection } = whole as Record<string, unknown>;
+    const isRecord = typeof path === "string" || typeof collection === "string";
+    return isRecord ? [normalizeImportEntry(whole, 0)] : seedRecords(whole, "import").map((entry, i) => normalizeImportEntry(entry, i));
   }
 
   const lines = trimmed
@@ -164,6 +159,15 @@ export function parseImportPayload(source: string): ImportableRecord[] {
     }
     return normalizeImportEntry(parsed, i);
   });
+}
+
+/** What the whole text is as one JSON value (with comments, as in `seed.jsonc`); undefined for several lines of them. */
+function parseWhole(source: string): unknown {
+  try {
+    return parseJsonc(source);
+  } catch {
+    return undefined;
+  }
 }
 
 export interface ImportRecordsOptions {

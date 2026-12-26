@@ -213,13 +213,22 @@ Example `flamingo.jsonc`:
 }
 ```
 
-Example `seed.jsonc` (an `id` is optional; `dev --seed` and `deploy --seed` add the records that are missing):
+Example `seed.jsonc` (`dev --seed` and `deploy --seed` add the records that are missing):
 
 ```jsonc
 {
-  "documents": [
-    { "collection": "tasks", "id": "task_1", "data": { "title": "Paint the fence", "done": false } },
-  ],
+  // A collection, with its records by ID
+  "channels": {
+    "dev": {
+      "title": "Development",
+      // A collection inside the record starts with "/": this one is channels/dev/threads
+      "/threads": {
+        "t_1": { "title": "Paint the fence", "state": "open" },
+      },
+    },
+  },
+  // Records that need no ID of their own can be a list
+  "notes": [{ "text": "Buy paint" }],
 }
 ```
 
@@ -519,7 +528,7 @@ npx @semistrict/flamingo records query --collection tasks --where '{"state":{"$e
 npx @semistrict/flamingo records export backup.ndjson
 npx @semistrict/flamingo records export threads.ndjson --tree channels/dev
 
-# Import from NDJSON, JSON array, or seed.json ({ documents: [...] }) with optional checkpoint
+# Import from NDJSON, JSON array, or a seed file (seed.jsonc) with optional checkpoint
 npx @semistrict/flamingo records import backup.ndjson --mode upsert --checkpoint
 ```
 

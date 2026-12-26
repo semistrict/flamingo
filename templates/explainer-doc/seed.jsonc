@@ -1,95 +1,65 @@
 // Initial seed records for the Explainer Doc template.
 // Created by `npx @semistrict/flamingo dev --seed` and `deploy --seed`.
 {
-  "documents": [
-    {
-      "collection": "meta",
-      "id": "rfc",
-      "data": {
-        "code": "RFC-014",
-        "status": "In Review",
-        "owner": "Platform Architecture",
-        "targetRelease": "2026-Q4",
-        "revision": "v1.3",
-      },
+  "meta": {
+    "rfc": {
+      "code": "RFC-014",
+      "status": "In Review",
+      "owner": "Platform Architecture",
+      "targetRelease": "2026-Q4",
+      "revision": "v1.3",
     },
-    {
-      "collection": "checklist",
-      "id": "chk_1",
-      "data": {
-        "order": 1,
-        "label": "Confirm deterministic sequence numbers survive Durable Object hibernation",
-        "owner": "Storage",
-        "done": true,
-      },
+  },
+  "checklist": {
+    "chk_1": {
+      "order": 1,
+      "label": "Confirm deterministic sequence numbers survive Durable Object hibernation",
+      "owner": "Storage",
+      "done": true,
     },
-    {
-      "collection": "checklist",
-      "id": "chk_2",
-      "data": {
-        "order": 2,
-        "label": "Benchmark multiplexed WebSocket fan-out at 500 concurrent readers",
-        "owner": "Realtime",
-        "done": true,
-      },
+    "chk_2": {
+      "order": 2,
+      "label": "Benchmark multiplexed WebSocket fan-out at 500 concurrent readers",
+      "owner": "Realtime",
+      "done": true,
     },
-    {
-      "collection": "checklist",
-      "id": "chk_3",
-      "data": {
-        "order": 3,
-        "label": "Verify overflow resync path under 1,000 writes/sec burst",
-        "owner": "SDK",
-        "done": false,
-      },
+    "chk_3": {
+      "order": 3,
+      "label": "Verify overflow resync path under 1,000 writes/sec burst",
+      "owner": "SDK",
+      "done": false,
     },
-    {
-      "collection": "checklist",
-      "id": "chk_4",
-      "data": {
-        "order": 4,
-        "label": "Approve Security Rules audit checklist before production cutover",
-        "owner": "Security",
-        "done": false,
-      },
+    "chk_4": {
+      "order": 4,
+      "label": "Approve Security Rules audit checklist before production cutover",
+      "owner": "Security",
+      "done": false,
     },
-    {
-      "collection": "signoffs",
-      "id": "usr_maya",
-      "data": {
-        "name": "Maya Chen",
-        "role": "Storage Lead",
-        "note": "Checked WAL compaction bounds and replay window sizing.",
-      },
+  },
+  "signoffs": {
+    "usr_maya": {
+      "name": "Maya Chen",
+      "role": "Storage Lead",
+      "note": "Checked WAL compaction bounds and replay window sizing.",
     },
-    {
-      "collection": "signoffs",
-      "id": "usr_devon",
-      "data": {
-        "name": "Devon Patel",
-        "role": "Runtime",
-        "note": "Hibernation attachment size stays well under 2 KiB.",
-      },
+    "usr_devon": {
+      "name": "Devon Patel",
+      "role": "Runtime",
+      "note": "Hibernation attachment size stays well under 2 KiB.",
     },
-    {
-      "collection": "questions",
-      "id": "q_1",
-      "data": {
-        "author": "Alex Rivera",
-        "body": "What happens if a browser tab sleeps longer than the _change_log retention window?",
-        "answer": "The server returns an overflow frame with reason='backlog_expired' and resyncRequired=true; the client LiveQuery automatically re-subscribes with includeInitial=true without flashing empty UI.",
-        "resolved": true,
-      },
+  },
+  "questions": {
+    "q_1": {
+      "author": "Alex Rivera",
+      "body": "What happens if a browser tab sleeps longer than the _change_log retention window?",
+      "answer": "The server returns an overflow frame with reason='backlog_expired' and resyncRequired=true; the client LiveQuery automatically re-subscribes with includeInitial=true without flashing empty UI.",
+      "resolved": true,
     },
-    {
-      "collection": "questions",
-      "id": "q_2",
-      "data": {
-        "author": "Samira Brooks",
-        "body": "Should we expose a per-subscription rate cap override in the dashboard settings, or stick to the 250 events/sec default?",
-        "answer": "",
-        "resolved": false,
-      },
+    "q_2": {
+      "author": "Samira Brooks",
+      "body": "Should we expose a per-subscription rate cap override in the dashboard settings, or stick to the 250 events/sec default?",
+      "answer": "",
+      "resolved": false,
     },
-  ],
+  },
 }

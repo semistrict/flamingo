@@ -165,7 +165,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     await mkdir(projDir, { recursive: true });
     await writeFile(join(projDir, "flamingo.jsonc"), JSON.stringify({ name: "Demo" }));
     await writeFile(join(projDir, "flamingo.rules"), "match /{document=**} {\n  allow read: if true;\n}\n");
-    await writeFile(join(projDir, "seed.json"), JSON.stringify([{ collection: "items", id: "i1", data: { ok: true } }]));
+    await writeFile(join(projDir, "seed.json"), JSON.stringify({ items: { i1: { ok: true } } }));
     await writeFile(join(projDir, ".flamingo.json"), JSON.stringify({ site: "site_from_proj", server: "https://example.test" }));
 
     const calls: Array<{ tool: string; input: unknown }> = [];
@@ -187,7 +187,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     await writeFile(join(projDir, "flamingo.rules"), "match /{document=**} {\n  allow read: if request.auth != null;\n}\n");
     await writeFile(
       join(projDir, "seed.json"),
-      JSON.stringify([{ collection: "releases", id: "v0.13.142", data: { tag: "v0.13.142" } }]),
+      JSON.stringify({ releases: { "v0.13.142": { tag: "v0.13.142" } } }),
     );
 
     const calls: Array<{ tool: string; input: unknown }> = [];
@@ -207,7 +207,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     // Invalid seed document ID must fail offline before any server call!
     await writeFile(
       join(projDir, "seed.json"),
-      JSON.stringify([{ collection: "releases", id: "bad:id", data: { tag: "bad" } }]),
+      JSON.stringify({ releases: { "bad:id": { tag: "bad" } } }),
     );
     const createCalls: Array<{ tool: string; input: unknown }> = [];
     const io2 = captureIo(projDir);
@@ -217,7 +217,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     });
     expect(failCode).toBe(1);
     expect(createCalls).toEqual([]);
-    expect(io2.err.join("\n")).toContain("Invalid seed document #1");
+    expect(io2.err.join("\n")).toContain("Invalid seed record 'releases/bad:id'");
   });
 
   it("#16584 & #16585: accepts kebab-case options, boolean false args, --html @file, and prints did-you-mean hints", async () => {

@@ -241,26 +241,18 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
 export async function loadSeedDocuments(seedPath: string): Promise<ProjectSeedDocument[]> {
   const docs = parseSeedFile(await readFile(seedPath, "utf8"), basename(seedPath));
   const encoder = new TextEncoder();
-  for (let i = 0; i < docs.length; i++) {
-    const doc = docs[i]!;
+  for (const doc of docs) {
+    const path = doc.id === undefined ? doc.collection : `${doc.collection}/${doc.id}`;
     try {
       parseCollectionPath(doc.collection);
-      if (doc.id !== undefined) {
-        parseDocumentPath(`${doc.collection}/${doc.id}`);
-      }
+      if (doc.id !== undefined) parseDocumentPath(path);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Invalid seed document #${i + 1} in '${basename(seedPath)}': ${msg}`,
-      );
+      throw new FlamingoError("INVALID_QUERY", `Invalid seed record '${path}' in '${basename(seedPath)}': ${msg}`);
     }
     const bytes = encoder.encode(JSON.stringify(doc.data)).byteLength;
     if (bytes > MAX_DOCUMENT_BYTES) {
-      throw new FlamingoError(
-        "DOCUMENT_TOO_LARGE",
-        `Seed document #${i + 1} (${doc.collection}${doc.id ? `/${doc.id}` : ""}) exceeds 1 MiB limit.`,
-      );
+      throw new FlamingoError("DOCUMENT_TOO_LARGE", `Seed record '${path}' exceeds the 1 MiB limit.`);
     }
   }
   return docs;

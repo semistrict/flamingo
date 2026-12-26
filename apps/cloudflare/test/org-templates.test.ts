@@ -33,10 +33,10 @@ function appBuild(source: string): Awaited<ReturnType<TemplateVersion["build"]>>
 }
 
 const RULES = "match /{document=**} {\n  allow read: if request.auth != null;\n}\n";
-const SEED = JSON.stringify([
-  { collection: "tasks", id: "one", data: { title: "First" } },
-  { collection: "tasks", data: { title: "No ID of its own" } },
-]);
+const SEED = JSON.stringify({
+  tasks: { one: { title: "First" } },
+  notes: [{ title: "No ID of its own" }],
+});
 const files = (page: string) => ({
   "flamingo.jsonc": `{ "rules": "flamingo.rules", "site": { "dir": "pages" }, "seed": "seed.jsonc" }`,
   "flamingo.rules": RULES,
@@ -114,7 +114,7 @@ describe("the templates Flamingo ships, in every organization", () => {
     expect(site).toMatchObject({ name: "The tracker", ownerId: null, hasSite: true, siteRoute: "/" });
     expect((await t.org.listFolders()).find(({ id }) => id === site!.folderId)?.name).toBe("Templates");
     expect(await t.page(site!.id)).toBe("v1");
-    expect(await t.records(site!.id)).toEqual(["tasks/one", "tasks/seed-1"]);
+    expect(await t.records(site!.id)).toEqual(["notes/seed-1", "tasks/one"]);
     expect(await t.ledger()).toEqual([
       expect.objectContaining({ name: "tracker", state: "imported", applied_commit: template.commit, due_at: null }),
     ]);
@@ -135,7 +135,7 @@ describe("the templates Flamingo ships, in every organization", () => {
     const v2 = tracker.release(files("v2"));
     await t.start([v2]);
     expect(await t.page(site!.id)).toBe("v2");
-    expect(await t.records(site!.id)).toEqual(["tasks/seed-1"]);
+    expect(await t.records(site!.id)).toEqual(["notes/seed-1"]);
     expect(await t.ledger()).toMatchObject([{ state: "imported", applied_commit: v2.commit }]);
   });
 
@@ -238,7 +238,7 @@ describe("the templates Flamingo ships, in every organization", () => {
     await t.start([fixed, good]);
     const [now] = await t.ledger();
     expect(now).toMatchObject({ state: "imported", site_id: failed!.site_id, applied_commit: fixed.commit, attempts: 0 });
-    expect(await t.records(failed!.site_id)).toEqual(["tasks/one", "tasks/seed-1"]);
+    expect(await t.records(failed!.site_id)).toEqual(["notes/seed-1", "tasks/one"]);
     expect(await t.sites()).toHaveLength(2);
   });
 
