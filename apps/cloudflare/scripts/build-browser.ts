@@ -5,7 +5,6 @@
  * - `dist-browser/sandbox-bootstrap.js`: inline `<head>` bootstrap for sandboxed pages (IIFE).
  * - `dist-browser/client.js`: the Flamingo client SDK for sandboxed pages (ES module).
  * - `dist-browser/page-bridge.js`: generic Cap'n Web Page Bridge for sandboxed pages (IIFE).
- * - `dist-browser/ui.js`: Flamingo Hosted-Page UI Kit custom elements & helpers (ES module).
  * - `dist-browser/ui.css.txt`: Flamingo Hosted-Page UI Kit theme-integrated CSS primitives (minified).
  * - `dist-browser/react-manifest.json`: which files of built-in React the pages of apps load.
  * Each is built separately so none needs shared chunks. The emulator's runtime builds its own set,
@@ -41,7 +40,6 @@ const entries: Array<{
   },
   { entry: "src/browser/client.ts", fileName: "client.js", format: "es" },
   { entry: "src/browser/page-bridge.ts", fileName: "page-bridge.js", format: "iife" },
-  { entry: "src/browser/ui-kit.ts", fileName: "ui.js", format: "es" },
 ];
 
 for (const [i, { entry, fileName, format, name, alias }] of entries.entries()) {

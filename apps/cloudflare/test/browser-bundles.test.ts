@@ -2,7 +2,7 @@ import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 /** What browsers download with every hosted page, as the built Worker serves it. */
-const SCRIPTS = ["client.js", "ui.js", "shell.js", "embed.js", "page-bridge.js"] as const;
+const SCRIPTS = ["client.js", "shell.js", "embed.js", "page-bridge.js"] as const;
 const MAX_CLIENT_GZIP_BYTES = 45 * 1024;
 
 async function script(name: string): Promise<string> {

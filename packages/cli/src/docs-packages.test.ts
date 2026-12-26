@@ -20,7 +20,7 @@ const REPO_ROOT = new URL("../../../", import.meta.url).pathname;
 
 /** What people and agents outside this repository read: guides, READMEs, templates, starters and skills. */
 const PUBLIC_TEXTS = [
-  ...["README.md", "llms.txt", "packages/cli/README.md", "packages/react/README.md"],
+  ...["README.md", "packages/cli/README.md", "packages/react/README.md"],
   ...["docs", "apps/cloudflare/src/docs", "templates", "packages/cli/starters"].flatMap((dir) =>
     readdirSync(join(REPO_ROOT, dir), { recursive: true, encoding: "utf8" })
       .filter((name) => /\.(?:md|mdx|txt)$/.test(name))

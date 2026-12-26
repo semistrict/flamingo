@@ -84,7 +84,6 @@ Alongside `src/api/`, top-level Worker adapters and extracted seams live in:
   - `shell.ts`, `chrome.ts`, `comments/`, `client.ts` (`/__flamingo/client.js`), `cache.ts` (scoped IndexedDB cache), `page-bridge.ts`, `view-page.ts`, `view-edit.ts`, `view-control.ts`.
   - `embed.ts` & `embed/` (`/__flamingo/embed.js`): the shell of a page inside another app (host channel, who is looking, tool relay, history). `page-host.ts`, `page-tools.ts` and `host-theme.ts` are the page's side (`site.host`, WebMCP).
   - `ui-kit.css` (`/__flamingo/ui.css`), whose classes the components of `packages/react` use too.
-  - `ui-kit.ts` (`/__flamingo/ui.js`), kept only for sites that still load it, composed from modular Top Layer custom elements in `browser/ui-kit/` (`dialog.ts`, `menu.ts`, `popover.ts`, `select.ts`, `tabs.ts`, `toast.ts`, `toggle.ts`, `tooltip.ts`, `shared.ts`).
 
 ## Command Registry (`packages/commands/src/catalog/`)
 
@@ -118,7 +117,7 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
   - `git.ts` (`git-credential`, `clone`), `deploy.ts` (`deploy`; its steps are in `src/deploy/`: whether a build is needed, uploading it, pushing the source; `pre-push.ts` does the same for a plain `git push`), `project.ts` (`init`, `seed`), `eject.ts` (`eject`), `dev.ts` (`dev` local SQLite emulator), & `dev-preview.ts` (`dev preview` screenshots with the machine's own Chrome)
   - `site.ts` (`site create/rename/set-slug/checkpoint/rollback/audit/delete/check`) & `open.ts` (`open`), `doctor.ts` (`doctor`)
   - `cli-meta.ts` & `complete.ts` (`search`, `schema`, and shell completion generation)
-  - `docs.ts` (`docs`, `docs search`, `skill` — offline embedded guides from `src/docs/embedded.json`)
+  - `docs.ts` (`docs`, `docs search`, `skill` — offline guides embedded from `apps/cloudflare/src/docs/*.md` by `scripts/sync-docs.ts`)
   - `watch.ts` (`watch` — LiveQuery WebSocket streaming & `--once` long-polling)
   - `logs.ts` (`logs` — query & `-f` live follow)
   - `assets.ts` (`assets put`, `assets download`, `assets edit`)
@@ -144,6 +143,6 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 | Add a local CLI workflow or global CLI flag | `packages/cli/src/commands/workflows/` & `packages/cli/src/cli.ts` |
 | Change what an app and an embedded page say to each other | `packages/protocol/src/embed.ts`, then `apps/cloudflare/src/browser/embed/`; try it with `pnpm embed:demo` |
 | Let an app vouch for its own users (`TRUSTED_ISSUERS`) | `apps/cloudflare/src/trusted-issuers/`, `docs/auth-and-sessions.md#trusted-issuers` |
-| Add a hosted-page UI component (`<fl-*>`) | `apps/cloudflare/src/browser/ui-kit/` + `ui-kit.css` |
+| Add or restyle an `fl-` class of `/__flamingo/ui.css` | `apps/cloudflare/src/browser/ui-kit/*.css`, imported by `ui-kit.css` |
 | Update Console UI primitives or views | `apps/cloudflare/src/components/ui/` & `components/` |
-| Update user/agent guides (and CLI offline docs) | Edit `apps/cloudflare/src/docs/*.md`, then run `pnpm --filter @flamingo/cli sync:docs` |
+| Update user/agent guides (and CLI offline docs) | Edit `apps/cloudflare/src/docs/*.md`; the CLI's build, typecheck and tests embed them again |

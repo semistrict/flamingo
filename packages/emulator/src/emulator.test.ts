@@ -167,7 +167,7 @@ match /secrets/{secretId} {
     });
 
     // Browser bundles served directly by the emulator.
-    for (const bundlePath of ["/__flamingo/client.js", "/__flamingo/shell.js", "/__flamingo/ui.js", "/__flamingo/ui.css", "/__flamingo/emulator-bar.js"]) {
+    for (const bundlePath of ["/__flamingo/client.js", "/__flamingo/shell.js", "/__flamingo/ui.css", "/__flamingo/emulator-bar.js"]) {
       const res = await fetch(`${emu.url}${bundlePath}`);
       expect(res.status, bundlePath).toBe(200);
       if (bundlePath === "/__flamingo/emulator-bar.js") {

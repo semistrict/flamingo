@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Flamingo is an agent-native, reactive site + document BaaS built as a TypeScript `pnpm` monorepo targeting Cloudflare Workers, SQLite-backed Durable Objects (Workers RPC only; zero D1), and R2, with a local SQLite emulator (`@flamingo/emulator`) and adapter seams for a future Node + Postgres (+ optional Redis) runtime.
+Flamingo is an agent-native, reactive site + document BaaS built as a TypeScript `pnpm` monorepo targeting Cloudflare Workers, SQLite-backed Durable Objects (Workers RPC only; zero D1), and R2, with a local SQLite emulator (`@flamingo/emulator`).
 
 ## Non-Negotiable Invariants
 
@@ -31,7 +31,7 @@ Flamingo is an agent-native, reactive site + document BaaS built as a TypeScript
 - **OAuth 2.1 on `/mcp`:** Require OAuth 2.1 bearer tokens for all `/mcp` callers (both interactive coding agents and headless runtime agents).
 - **First-class agents & sessions:** Model `Agent` and `AgentSession` (with `0..N` human participants) as first-class primitives across auth, Security Rules evaluation (`request.auth.token.flamingo`), accounting, and audit logs.
 - **Self-healing errors:** Every HTTP and MCP failure must return the canonical error envelope `{ code, message, details, hint }` from [docs/errors.md](docs/errors.md).
-- **Adapter seams:** Keep `@flamingo/core` runtime-agnostic behind `StorageAdapter`, `RealtimeBus`, `AssetStore`, `MeterSink`, and `CodeRuntime` interfaces so `apps/server-node` can plug in later without core rewrites.
+- **Runtime-agnostic core:** Keep `@flamingo/core` free of Cloudflare APIs: it reaches object storage through `AssetStore` and code sandboxes through `CodeRuntime`. Add an interface there only when something implements and calls it.
 
 ## Monorepo Layout
 
@@ -48,7 +48,6 @@ Flamingo is an agent-native, reactive site + document BaaS built as a TypeScript
 - `packages/emulator`: `@flamingo/emulator`, local SQLite (`node:sqlite`) + disk R2 runtime running the exact Worker & DOs for `flamingo dev` and local integration tests.
 - `packages/cli`: `npx @semistrict/flamingo` CLI, an MCP client of `/mcp` (OAuth 2.1 `login`): every command is a subcommand (`records_query` → `npx @semistrict/flamingo records query`), plus local Git & dev workflows (`init`, `clone`, `dev`, `dev preview`, `deploy`, `seed`, `watch`, `logs`, `assets`, `records`). `init --template` starts from `packages/cli/starters/*` or from any `templates/*` with a `flamingo.jsonc`; the package ships them all, so their paths and commands must hold in a user's directory. Build the public Node.js package with `pnpm build:cli`.
 - `apps/cloudflare`: Cloudflare Worker entrypoint, 4 SQLite Durable Objects, R2 bindings, built-in per-site Git Smart HTTP, `/console/*` UI, OAuth 2.1 `/mcp`.
-- `apps/server-node`: Future self-hosted Node + Postgres (+ optional Redis) runtime.
 - `tests/e2e`: Playwright end-to-end suite against the built Worker and CLI. CI runs it before every deploy, and a failure stops the deploy.
 - `tests/git-compat`: `@flamingo/git-compat`, the site Git server compared with Git's own (`git http-backend`) by real `git` clients, with fuzzing. CI runs it before every deploy.
 - `tests/evals`: `@flamingo/evals`, agent evals: a real headless coding agent does a user's job against a fresh emulator, and a grader checks what the site then does.
@@ -57,7 +56,7 @@ Flamingo is an agent-native, reactive site + document BaaS built as a TypeScript
 
 Read only the doc matching the branch you are working on:
 
-- **DO topology, routing, PITR, Alarms, or adapter seams** → [docs/architecture.md](docs/architecture.md)
+- **DO topology, routing, PITR, Alarms, or the core's runtime interfaces** → [docs/architecture.md](docs/architecture.md)
 - **Collections, nested paths, `$asset`/`$ref`/`$siteRef`/`$user`/`$ts` markers, atomic ops, queries, opt-in indexing, the query scan cap, or idempotency** → [docs/data-model.md](docs/data-model.md)
 - **OIDC/JWKS user delegation, `UserDO`/`MemberDO`, first-class `Agent`/`AgentSession`, or Security Rules (`request.auth`, `resource`, rules are not filters)** → [docs/auth-and-sessions.md](docs/auth-and-sessions.md)
 - **R2 object-storage assets, Worker-signed upload/download URLs (multipart above 32 MiB), `<1MB` proxy uploads, ref-counting, orphan GC, or the `AssetStore` seam and per-object encryption keys** → [docs/assets.md](docs/assets.md), `apps/cloudflare/src/dos/database-objects.ts`, `apps/cloudflare/src/asset-store.ts`
@@ -77,4 +76,4 @@ Read only the doc matching the branch you are working on:
 - **What a site serves, site builds, or CLI 0.7.0's deploy pushes** → [docs/architecture.md](docs/architecture.md#site-builds), `packages/protocol/src/site-builds.ts`
 - **Site Git server (`packages/core/src/git/`: packs, `upload-pack`, `receive-pack`, ref updates) or its fuzz tests** → [tests/git-compat/README.md](tests/git-compat/README.md)
 - **What agents read (command descriptions, MCP instructions, `apps/cloudflare/src/docs`, error hints), or agent evals (`pnpm evals`, spends tokens)** → [tests/evals/README.md](tests/evals/README.md)
-- **Consumer-facing agent index (served at `/llms.txt`)** → [llms.txt](llms.txt)
+- **Consumer-facing agent index (served at `/llms.txt`)** → [apps/cloudflare/src/docs/llms.md](apps/cloudflare/src/docs/llms.md)

@@ -1,59 +1,4 @@
-import type {
-  ActiveRulesBundle,
-  AuthContext,
-  BatchOperation,
-  SiteRulesBundle,
-  QueryRequest,
-  QueryResponse,
-  RecordEnvelope,
-  StoredObjectRef,
-  UsageEvent,
-} from "@flamingo/protocol";
-
-export interface MutationEventEnvelope {
-  orgId: string;
-  siteId: string;
-  seq: number;
-  collectionPath: string;
-  collectionName: string;
-  before: RecordEnvelope | null;
-  after: RecordEnvelope | null;
-}
-
-/** Adapter seam for Cloudflare DO SQLite (v1) and a future self-hosted Postgres runtime. */
-export interface StorageAdapter {
-  getRecord(path: string, auth: AuthContext): Promise<RecordEnvelope | null>;
-  queryRecords(req: QueryRequest, auth: AuthContext): Promise<QueryResponse>;
-  createRecord(
-    collection: string,
-    data: Record<string, unknown>,
-    auth: AuthContext,
-    opts?: { id?: string; idempotencyKey?: string },
-  ): Promise<RecordEnvelope>;
-  updateRecord(
-    path: string,
-    patch: Record<string, unknown>,
-    auth: AuthContext,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
-  ): Promise<RecordEnvelope>;
-  deleteRecord(
-    path: string,
-    auth: AuthContext,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
-  ): Promise<{ deleted: true; path: string }>;
-  batch(
-    operations: BatchOperation[],
-    auth: AuthContext,
-    opts?: { idempotencyKey?: string },
-  ): Promise<{ results: unknown[] }>;
-  getRules(): Promise<ActiveRulesBundle>;
-  applyRules(bundle: SiteRulesBundle, auth: AuthContext): Promise<{ version: number }>;
-}
-
-/** Adapter seam for in-DO hibernating WebSockets (v1) and future Node/Redis Pub/Sub. */
-export interface RealtimeBus {
-  publish(event: MutationEventEnvelope): Promise<void>;
-}
+import type { StoredObjectRef } from "@flamingo/protocol";
 
 /** What the asset store knows about a stored object (never its contents). */
 export interface StoredObjectInfo {
@@ -160,9 +105,4 @@ export interface AssetStore {
   ): Promise<StoredObjectInfo | null>;
   /** Discard an upload and its parts (one that no longer exists is not an error; aborting needs no key). */
   abortMultipartUpload(objectKey: string, uploadId: string): Promise<void>;
-}
-
-/** Adapter seam for DatabaseDO -> OrgDO RPC (v1) and future Stripe/OpenMeter/Postgres sinks. */
-export interface MeterSink {
-  ingest(events: UsageEvent[]): Promise<void>;
 }
