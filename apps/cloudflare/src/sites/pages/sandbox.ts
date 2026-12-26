@@ -1,39 +1,44 @@
-import { FlamingoError, renderSiteThemeHeadMarkup, type OrgThemeRecord, type SiteThemeMode } from "@flamingo/protocol";
+import { FlamingoError, renderSiteThemeHeadMarkup, type OrgThemeRecord } from "@flamingo/protocol";
 import { assetStore } from "../../asset-store.ts";
-import type { ResolvedSitePage } from "../../dos/database-do.ts";
 import type { Env } from "../../env.ts";
 import { jsonError } from "../../http.ts";
 import type { ServerTiming } from "../../lib/server-timing.ts";
 import { serveStoredObject } from "../../object-response.ts";
 import { contentVersion, UI_CSS_URL } from "../bundles.ts";
 import { reactRuntime } from "../react-runtime.ts";
-import { readSandboxToken } from "../sandbox-token.ts";
+import { readSandboxToken, type SandboxPageGrant } from "../sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp } from "../security.ts";
-import { currentSiteAuth } from "../viewer.ts";
 import { renderAppDocument } from "./app-document.ts";
 import { expiredSandboxHtml, injectSandboxBootstrap } from "./html.ts";
 import { loadFromSiteRoot } from "./nested-route.ts";
-import { resolveServedPage } from "./served-page.ts";
-import { isHtml, loadTheme } from "./shared.ts";
+import { findSandboxPage, type SandboxAnswer, type SandboxPage } from "./sandbox-page.ts";
+import { isHtml } from "./shared.ts";
+import { readStoredText } from "./stored-text.ts";
+import { loadThemeVersion } from "./theme.ts";
 
-/** An app's page has no file: its HTML is written here, and changes with whatever goes into it. */
-function withAppDocument(page: ResolvedSitePage, env: Env, sandboxBase: string): ResolvedSitePage {
-  if (!page.app) return page;
-  const body = renderAppDocument({
-    descriptor: page.app,
-    runtime: reactRuntime(env.EMULATOR ? "development" : "production", page.app.packages),
-    base: sandboxBase,
-    title: page.databaseName,
-    uiCss: UI_CSS_URL,
-  });
-  return { ...page, body, etag: `"app-${contentVersion(body)}"` };
+/** Change it with what is added to HTML pages, for browsers to fetch those they have again. */
+const PAGE_FORMAT = "sandbox11";
+
+/** A request for a site's file, and what its URL says of the page it is for. */
+interface SandboxRequest {
+  request: Request;
+  env: Env;
+  grant: SandboxPageGrant;
+  /** `/sandbox/<token>` */
+  base: string;
+  siteBase: string;
+  route: string;
+  /** What every answer has. */
+  headers: Headers;
+  timing: ServerTiming;
+  ctx?: ExecutionContext;
 }
 
-/** Inside another app, that app decides between light and dark, whatever the organization's theme says. */
-function followingApp(record: OrgThemeRecord | null): OrgThemeRecord | null {
-  return record && { ...record, theme: { ...record.theme, appearance: "system" } };
-}
-
+/**
+ * A site's own files, for the page the shell frames. No Durable Object has a part in it: the URL
+ * names the version of the site, the version's manifest names the files, and those come from
+ * Cloudflare's cache or object storage.
+ */
 export async function serveSandbox(
   request: Request,
   env: Env,
@@ -43,155 +48,156 @@ export async function serveSandbox(
   timing: ServerTiming,
   ctx?: ExecutionContext,
 ): Promise<Response> {
-  const sandbox = await timing.measure("token", () => readSandboxToken(env, token));
-  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp(sandbox?.embed) });
-  if (!sandbox) {
-    // Whether it was an embed's can no longer be told; the document holds nothing but a request to reload.
-    headers.set("Content-Security-Policy", sandboxCsp(true));
-    headers.set("Content-Type", "text/html; charset=utf-8");
-    headers.set("Cache-Control", "no-store");
-    return new Response(expiredSandboxHtml(), { status: 403, headers });
-  }
+  const grant = await timing.measure("token", () => readSandboxToken(env, token));
+  if (!grant) return expiredSandbox();
 
-  const sandboxBase = `/sandbox/${token}`;
+  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp(grant.embed) });
   const siteBase =
-    sandbox.siteBase ?? `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
+    grant.siteBase ?? `/sites/${encodeURIComponent(grant.orgId)}/${encodeURIComponent(grant.databaseId)}`;
+  const context: SandboxRequest = { request, env, grant, base: `/sandbox/${token}`, siteBase, route, headers, timing, ctx };
 
-  if (env.EMULATOR?.serveUpstreamSandbox) {
-    try {
-      await timing.measure("auth", () => currentSiteAuth(env, sandbox.auth, sandbox.databaseId));
-    } catch (err) {
-      headers.set("Cache-Control", "no-store");
-      return jsonError(err, headers);
-    }
-    const themeState = await loadTheme(env, sandbox.orgId, timing);
-    const injectPageBridge = !sandbox.hideChrome;
-    const themeRecord = sandbox.embed ? followingApp(themeState.record) : themeState.record;
-    return env.EMULATOR.serveUpstreamSandbox({
-      request,
-      sandbox,
-      token,
-      route,
-      search,
-      themeRecord,
-      themeMode: "inherit",
-      injectPageBridge,
-      injectHtml: (html, themeMarkup) =>
-        injectSandboxBootstrap(html, { siteBase, sandboxBase, pageBridge: injectPageBridge }, themeMarkup),
-    });
-  }
+  if (env.EMULATOR?.serveUpstreamSandbox) return serveUpstream(context, token, search);
 
-  let page: ResolvedSitePage | null = null;
+  let answer: SandboxAnswer | "gone" | null;
   try {
-    const auth = await timing.measure("auth", () => currentSiteAuth(env, sandbox.auth, sandbox.databaseId));
-    page = await timing.measure("page", () => resolveServedPage(env, auth, sandbox, route));
+    answer = await timing.measure("page", () => findSandboxPage(env, grant, route));
   } catch (err) {
-    headers.set("Cache-Control", "no-store");
-    return jsonError(err, headers);
+    return failed(headers, err);
   }
-  if (!page) {
+  if (answer === "gone") return expiredSandbox();
+  if (!answer) {
     headers.set("Content-Type", "text/plain; charset=utf-8");
+    headers.set("Cache-Control", "no-store");
     return new Response("Page not found", { status: 404, headers });
   }
-  if (page.redirectTo) {
-    headers.set("Location", `/sandbox/${encodeURIComponent(token)}${page.redirectTo}${search}`);
+  if (answer.kind === "redirect") {
+    headers.set("Location", `/sandbox/${encodeURIComponent(token)}${answer.to}${search}`);
     headers.set("Cache-Control", "no-store");
     return new Response(null, { status: 308, headers });
   }
+  // By its content type, since even a .js URL can match an HTML SPA fallback.
+  return isHtml(answer.contentType) ? serveDocument(context, answer) : serveFile(context, answer);
+}
 
-  page = withAppDocument(page, env, sandboxBase);
-
-  const inject = isHtml(page.contentType);
-  const themeMode: SiteThemeMode = page.themeMode ?? "inherit";
-  const object = page.object;
-  const conditional = request.headers.get("If-None-Match");
-
-  // Non-HTML R2-backed Git site blobs (> 64 KiB) are immutable and served through the shared
-  // edge-cached object path (`caches.default`, Range/206/416, If-Range, conditional headers).
-  if (!inject && object) {
-    headers.set("ETag", page.etag);
-    headers.set("Cache-Control", page.cacheControl);
-    if (conditional === page.etag) {
-      return new Response(null, { status: 304, headers });
-    }
-    headers.set("Content-Type", page.contentType);
-    let served: Response | null;
-    try {
-      served = await timing.measure("asset", () =>
-        serveStoredObject(assetStore(env), object, request, headers, { ctx, etagOverride: page.etag }),
-      );
-    } catch (err) {
-      headers.set("Cache-Control", "no-store");
-      return jsonError(err, headers);
-    }
-    if (!served) {
-      headers.delete("ETag");
-      headers.set("Cache-Control", "no-store");
-      headers.set("Content-Type", "application/json");
-      return jsonError(
-        new FlamingoError("NOT_FOUND", `The file of the page at '/${route}' is missing from storage.`, {
-          details: { route: `/${route}` },
-          hint: "Redeploy the site (`npx @semistrict/flamingo deploy` or `git push`).",
-        }),
-        headers,
-      );
-    }
-    return served;
-  }
-
-  // Use the resolved content type, since even a .js URL can match an HTML SPA fallback.
-  // Start R2 alongside HTML metadata unless a conditional request could avoid the read.
-  const readAsset = () => timing.measure("asset", () => assetStore(env).get(object!));
-  const metadata = await Promise.all([
-    inject && themeMode === "inherit" ? loadTheme(env, sandbox.orgId, timing) : { record: null, version: 0 },
-    object && !conditional ? readAsset() : undefined,
-  ]).catch((err) => {
-    headers.set("Cache-Control", "no-store");
-    return jsonError(err, headers);
+/** The document holds nothing but a request to load the site again. */
+function expiredSandbox(): Response {
+  return new Response(expiredSandboxHtml(), {
+    status: 403,
+    headers: {
+      ...SANDBOX_RESOURCE_HEADERS,
+      // Whether it was an embed's can no longer be told.
+      "Content-Security-Policy": sandboxCsp(true),
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
   });
-  if (metadata instanceof Response) return metadata;
-  const [themeState, asset] = metadata;
-  const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
-  const injectPageBridge = inject && !page.hideChrome && page.comments !== false && !sandbox.hideChrome;
-  const etag = inject
-    ? page.etag.replace(/"$/, `-sandbox10-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
-    : page.etag;
-  headers.set("ETag", etag);
-  headers.set("Cache-Control", page.cacheControl);
-  if (conditional === etag) {
-    return new Response(null, { status: 304, headers });
-  }
-  headers.set("Content-Type", page.contentType);
+}
 
-  let body: ReadableStream | Uint8Array<ArrayBuffer> | string;
-  if (object) {
-    const obj = conditional ? await readAsset() : asset;
-    if (!obj || !obj.body) {
-      headers.delete("ETag");
-      headers.set("Cache-Control", "no-store");
-      headers.set("Content-Type", "application/json");
-      return jsonError(
-        new FlamingoError("NOT_FOUND", `The file of the page at '/${route}' is missing from storage.`, {
-          details: { route: `/${route}` },
-          hint: "Redeploy the site (`npx @semistrict/flamingo deploy` or `git push`).",
-        }),
-        headers,
-      );
-    }
-    body = await new Response(obj.body).text();
-  } else if (page.bodyBytes) {
-    body = page.bodyBytes;
-  } else {
-    body = page.body ?? "";
-  }
-  if (request.method === "HEAD") return new Response(null, { headers });
-  if (inject && typeof body === "string") {
-    if (page.pageId === "/index.html" && route.includes("/")) body = loadFromSiteRoot(body, sandboxBase);
-    const themeMarkup = renderSiteThemeHeadMarkup(
-      sandbox.embed ? followingApp(themeState.record) : themeState.record,
-      themeMode,
+async function serveUpstream(context: SandboxRequest, token: string, search: string): Promise<Response> {
+  const { request, env, grant, base, siteBase, route } = context;
+  const theme = await pageTheme(context);
+  const injectPageBridge = !grant.hideChrome;
+  return env.EMULATOR!.serveUpstreamSandbox!({
+    request,
+    sandbox: grant,
+    token,
+    route,
+    search,
+    themeRecord: theme.record,
+    themeMode: "inherit",
+    injectPageBridge,
+    injectHtml: (html, themeMarkup) =>
+      injectSandboxBootstrap(html, { siteBase, sandboxBase: base, pageBridge: injectPageBridge }, themeMarkup),
+  });
+}
+
+async function serveFile({ request, env, route, headers, timing, ctx }: SandboxRequest, page: SandboxPage): Promise<Response> {
+  headers.set("ETag", page.etag);
+  headers.set("Cache-Control", page.cacheControl);
+  if (request.headers.get("If-None-Match") === page.etag) return new Response(null, { status: 304, headers });
+  headers.set("Content-Type", page.contentType);
+  const { content } = page;
+  if ("body" in content) return new Response(request.method === "HEAD" ? null : content.body, { headers });
+  if (!("object" in content)) throw new TypeError(`'${page.file}' is an app's page, not a file.`);
+  try {
+    const served = await timing.measure("asset", () =>
+      serveStoredObject(assetStore(env), content.object, request, headers, { ctx, etagOverride: page.etag }),
     );
-    body = injectSandboxBootstrap(body, { siteBase, sandboxBase, pageBridge: injectPageBridge }, themeMarkup);
+    return served ?? missingFile(headers, route);
+  } catch (err) {
+    return failed(headers, err);
   }
-  return new Response(body, { headers });
+}
+
+async function serveDocument(context: SandboxRequest, page: SandboxPage): Promise<Response> {
+  const { request, grant, base, siteBase, route, headers } = context;
+  const pageBridge = !page.hideChrome && page.comments && !grant.hideChrome;
+  // An app's page has no file: it is written here, and changes with whatever goes into it.
+  const appHtml = "app" in page.content ? writeAppDocument(context, page.content.app) : null;
+  const contentEtag = appHtml === null ? page.etag : `"app-${contentVersion(appHtml)}"`;
+  try {
+    const theme = page.themeMode === "inherit" ? await pageTheme(context) : { record: null, version: 0 };
+    const themeTag = { none: "n", flamingo: "f", inherit: `t${theme.version}` }[page.themeMode];
+    const etag = contentEtag.replace(/"$/, `-${PAGE_FORMAT}-${themeTag}${pageBridge ? "-pb1" : ""}"`);
+    headers.set("ETag", etag);
+    headers.set("Cache-Control", page.cacheControl);
+    if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
+
+    const html = appHtml ?? (await readDocument(context, page));
+    if (html === null) return missingFile(headers, route);
+    headers.set("Content-Type", page.contentType);
+    if (request.method === "HEAD") return new Response(null, { headers });
+    const isNested = page.file === "/index.html" && route.includes("/");
+    return new Response(
+      injectSandboxBootstrap(
+        isNested ? loadFromSiteRoot(html, base) : html,
+        { siteBase, sandboxBase: base, pageBridge },
+        renderSiteThemeHeadMarkup(theme.record, page.themeMode),
+      ),
+      { headers },
+    );
+  } catch (err) {
+    return failed(headers, err);
+  }
+}
+
+function writeAppDocument({ env, grant, base }: SandboxRequest, descriptor: Parameters<typeof renderAppDocument>[0]["descriptor"]): string {
+  return renderAppDocument({
+    descriptor,
+    runtime: reactRuntime(env.EMULATOR ? "development" : "production", descriptor.packages),
+    base,
+    title: grant.siteName,
+    uiCss: UI_CSS_URL,
+  });
+}
+
+async function readDocument({ request, env, timing, ctx }: SandboxRequest, { content, contentType }: SandboxPage): Promise<string | null> {
+  if ("body" in content) return typeof content.body === "string" ? content.body : new TextDecoder().decode(content.body);
+  if (!("object" in content)) return null;
+  return timing.measure("asset", () => readStoredText(env, content.object, contentType, { url: request.url, ctx }));
+}
+
+/** The organization's theme. Inside another app, that app decides between light and dark, whatever the theme says. */
+async function pageTheme({ request, env, grant, timing, ctx }: SandboxRequest): Promise<{ record: OrgThemeRecord | null; version: number }> {
+  const origin = new URL(request.url).origin;
+  const { record, version } = await loadThemeVersion(env, grant.orgId, grant.themeVersion, { origin, ctx }, timing);
+  if (!grant.embed || !record) return { record, version };
+  return { record: { ...record, theme: { ...record.theme, appearance: "system" } }, version };
+}
+
+function missingFile(headers: Headers, route: string): Response {
+  return failed(
+    headers,
+    new FlamingoError("NOT_FOUND", `The file of the page at '/${route}' is missing from storage.`, {
+      details: { route: `/${route}` },
+      hint: "Redeploy the site (`npx @semistrict/flamingo deploy` or `git push`).",
+    }),
+  );
+}
+
+function failed(headers: Headers, err: unknown): Response {
+  headers.delete("ETag");
+  headers.set("Cache-Control", "no-store");
+  headers.set("Content-Type", "application/json");
+  return jsonError(err, headers);
 }

@@ -1,18 +1,23 @@
-/**
- * How browsers may keep a response that carries a database's content (a file, a hosted page, the
- * site preview).
- *
- * Every database encrypts its data, and must stop serving its content within the revocation
- * window once its organization's key is revoked, browser caches included: every such response is
- * revalidated on each use (`no-cache`; its `ETag` makes revalidation a cheap `304`, and the
- * revalidating request reaches the database, which refuses it once the key is revoked), or not
- * stored at all where the response asks for that.
- */
+/** How browsers may keep a response that carries a site's content. */
 
-/** Revalidated on every use. */
+/** Asked for again on every use; its `ETag` makes that a cheap `304`. */
 export const REVALIDATE_EACH_USE = "private, no-cache";
+const NOT_STORED = "private, no-store";
+const NEVER_CHANGES = "private, max-age=31536000, immutable";
 
-/** The `Cache-Control` of a response carrying a database's content, given what it asks for (if anything). */
+/**
+ * For what may change, or be taken from its viewer, under the same URL: files in records, HTML
+ * pages, a site's preview image. `requested` is what the site asks for (if anything).
+ */
 export function contentCacheControl(requested: string | null = null): string {
-  return requested !== null && /(^|,)\s*no-store\s*(,|$)/i.test(requested) ? "private, no-store" : REVALIDATE_EACH_USE;
+  return asksNotToStore(requested) ? NOT_STORED : REVALIDATE_EACH_USE;
+}
+
+/** For a file whose URL names the version of the site it belongs to. */
+export function versionedFileCacheControl(requested: string | null = null): string {
+  return asksNotToStore(requested) ? NOT_STORED : NEVER_CHANGES;
+}
+
+function asksNotToStore(requested: string | null): boolean {
+  return requested !== null && /(^|,)\s*no-store\s*(,|$)/i.test(requested);
 }

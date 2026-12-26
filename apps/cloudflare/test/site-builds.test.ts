@@ -359,9 +359,10 @@ describe("builds that go", () => {
     expect(await site.usedBytes()).toBe(used - large("0").length + deployed.length);
 
     // A checkpoint may still restore the oldest build, so its object stays until none can.
-    const [shared] = await objectKeys(site);
+    const inUse = await objectKeys(site);
     const queued = await site.sql<{ object_key: string; delete_after: number }>("SELECT object_key, delete_after FROM _object_deletes");
-    expect(queued.map((row) => row.object_key)).toEqual(oldestKeys.filter((key) => key !== shared));
+    expect(queued.map((row) => row.object_key)).toEqual(oldestKeys.filter((key) => !inUse.includes(key)));
+    expect(queued).toHaveLength(1);
     expect(queued[0]!.delete_after).toBeGreaterThan(Date.now() + RESTORE_WINDOW_MS - 60_000);
     expect(await site.page("shared.txt")).toEqual([200, large("shared")]);
   });

@@ -198,7 +198,7 @@ Good defaults for most apps:
 
 - Every organization member reads every document — all collections at any depth. Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
 - Writes need no rule: the site's owners, org `admin`s, and service principals write through the bypass; everyone else is denied until a rule grants them.
-- Hosted sites act as their signed-in org-member viewer: unauthenticated visitors are redirected to `/auth/login`, and users signed in to another organization are denied. Hosted pages are always served with private caching (`Cache-Control: private, no-store` by default).
+- Hosted sites act as their signed-in org-member viewer: unauthenticated visitors are redirected to `/auth/login`, and users signed in to another organization are denied. Hosted pages are always served with private caching. The files of a page (its HTML, scripts and images) are served to whoever has the sealed address of its frame, without asking who they are ([architecture.md](architecture.md#site-builds)); everything else, data included, goes through the shell as the viewer.
 - Outside APIs (`apis/*.jsonc`) and stored bindings (`bindings/*.ts`) need the separate `invoke` method: `match /flamingo:apis/{api} { allow invoke: if ...; }` and `match /flamingo:bindings/<NAME> { allow invoke: if ...; }`. `read`/`write` never grant it; owners bypass as usual.
 
 ### Global Rules: Start Broad, Add What Differs

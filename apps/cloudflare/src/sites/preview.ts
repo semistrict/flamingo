@@ -10,7 +10,6 @@ import {
   type AuthContext,
   type BrowserRoleInfo,
   type OrgOverview,
-  type OrgThemeRecord,
   type SitePreviewConsoleEntry,
   type SitePreviewFailedRequest,
   type SitePreviewInput,
@@ -19,8 +18,11 @@ import {
 } from "@flamingo/protocol";
 import { assertDatabaseGrant } from "../auth.ts";
 import type { Env } from "../env.ts";
+import type { SiteVersion } from "../site-files/manifest.ts";
 import { injectSandboxBootstrap, renderShell } from "./pages.ts";
 import { resolveServedPage } from "./pages/served-page.ts";
+import { databaseStub } from "./pages/shared.ts";
+import type { OrgThemeState } from "./pages/theme.ts";
 import {
   defaultLauncher,
   isNavigationTimeout,
@@ -203,15 +205,22 @@ export async function preparePreview(
   // Mode 2: Draft inline HTML rendered inside this site's live Flamingo sandbox.
   if (input.html !== undefined) {
     const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
-    const [overview, themeRecord] = (await Promise.all([
+    const [overview, { record: themeRecord, version: themeVersion }, version] = (await Promise.all([
       orgStub.getOverview(auth),
-      orgStub.getOrgTheme(),
-    ])) as [OrgOverview, OrgThemeRecord | null];
+      orgStub.getOrgThemeState(),
+      databaseStub(env, auth.orgId, databaseId).liveSiteVersion(),
+    ])) as [OrgOverview, OrgThemeState, SiteVersion | null];
     const dbMeta = overview.sites.find((d) => d.id === databaseId);
     if (!dbMeta) {
       throw siteNotFound(databaseId);
     }
-    const sandboxBase = `/sandbox/${await mintSandboxToken(env, previewAuth, databaseId)}`;
+    const sandboxBase = `/sandbox/${await mintSandboxToken(env, {
+      orgId: auth.orgId,
+      databaseId,
+      version,
+      siteName: dbMeta.name,
+      themeVersion,
+    })}`;
     const sandboxPathname = `${sandboxBase}${route.pathname}`;
     const sandboxUrl = `${sandboxPathname}${route.search}`;
     const apiBase = `/v1/orgs/${encodeURIComponent(auth.orgId)}/sites/${encodeURIComponent(databaseId)}`;

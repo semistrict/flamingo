@@ -7,9 +7,7 @@ import {
   type SiteBuildInfo,
   type SiteBuildList,
 } from "@flamingo/protocol";
-import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 import { ORIGIN, setupOrg } from "./encryption-helpers.ts";
-import { env } from "./env.ts";
 import {
   deployTestSiteDo,
   moveBranchesHttp,
@@ -21,6 +19,7 @@ import {
   type DeployTestSiteOptions,
   type TestSiteFiles,
 } from "./git-site-helper.ts";
+import { liveSandboxToken } from "./sandbox-helper.ts";
 
 export type BuildFile = Awaited<ReturnType<typeof testBuildFile>>;
 
@@ -83,10 +82,10 @@ export async function openSite(label: string) {
     gitStatus: async () => await dbStub.getGitStatus(org.owner),
     /** What a visitor's browser gets for a route. */
     open: async (route: string, headers?: HeadersInit): Promise<Response> =>
-      SELF.fetch(`${ORIGIN}/sandbox/${await mintSandboxToken(env, org.owner, databaseId)}/${route}`, { headers }),
+      SELF.fetch(`${ORIGIN}/sandbox/${await liveSandboxToken({ orgId: org.orgId, databaseId })}/${route}`, { headers }),
     /** The status and text visitors get for a route. */
     page: async (route: string): Promise<[number, string]> => {
-      const token = await mintSandboxToken(env, org.owner, databaseId);
+      const token = await liveSandboxToken({ orgId: org.orgId, databaseId });
       const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/${route}`);
       const text = await res.text();
       return [res.status, res.ok ? text : ""];

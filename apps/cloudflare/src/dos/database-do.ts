@@ -89,6 +89,7 @@ import type { ApiOAuthClient, ApiOAuthStart, ApiTokens } from "./page-apis.ts";
 import type { SharedApiCallPlan } from "./shared-api.ts";
 import type { SiteBuildRequest } from "./site-builds.ts";
 import { importSite, type SiteImportInput } from "./site-import.ts";
+import type { SiteManifest, SiteVersion } from "../site-files/manifest.ts";
 import type { DatabaseSiteSummary, ResolvedSitePage } from "./site-serving.ts";
 
 export type {
@@ -773,6 +774,16 @@ export class DatabaseDO extends FlamingoDurableObject {
     rawRoute: string,
   ): Promise<ResolvedSitePage | null> {
     return this.stores.siteStore.resolvePage(auth, rawRoute);
+  }
+
+  /** The version of the site visitors get now. */
+  async liveSiteVersion(): Promise<SiteVersion | null> {
+    return this.stores.siteStore.liveVersion();
+  }
+
+  /** What the Worker serves a version of the site from, for when KV does not have it. */
+  async siteManifest(version: SiteVersion): Promise<SiteManifest | null> {
+    return this.stores.siteStore.manifest(version);
   }
 
   /* ----------------------------- Site Builds ----------------------------- */

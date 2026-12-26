@@ -1,18 +1,8 @@
-import { doNames, type OrgThemeRecord } from "@flamingo/protocol";
+import { doNames } from "@flamingo/protocol";
 import type { Env } from "../../env.ts";
-import type { ServerTiming } from "../../lib/server-timing.ts";
 
 export function databaseStub(env: Env, orgId: string, databaseId: string) {
   return env.DATABASE_DO.getByName(doNames.site(orgId, databaseId));
-}
-
-export function loadTheme(env: Env, orgId: string, timing: ServerTiming) {
-  return timing.measure("theme", () =>
-    env.ORG_DO.getByName(doNames.org(orgId)).getOrgThemeState() as Promise<{
-      record: OrgThemeRecord | null;
-      version: number;
-    }>,
-  );
 }
 
 export function isHtml(contentType: string): boolean {

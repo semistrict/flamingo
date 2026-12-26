@@ -1,13 +1,26 @@
 import type { BrowserWorker } from "@cloudflare/puppeteer";
 import type { SiteCompiler } from "@flamingo/core";
-import type { OrgThemeRecord, SiteThemeMode } from "@flamingo/protocol";
+import type { OrgThemeRecord, SiteAppDescriptor, SiteThemeMode } from "@flamingo/protocol";
 import type { RpcSessionOptions } from "capnweb";
 import type { BrowserSession } from "./bouncer/types.ts";
 import type { OrgDO } from "./dos/org-do.ts";
 import type { UserDO } from "./dos/user-do.ts";
 import type { MemberDO } from "./dos/member-do.ts";
 import type { DatabaseDO, ResolvedSitePage } from "./dos/database-do.ts";
-import type { VerifiedSandboxToken } from "./sites/sandbox-token.ts";
+import type { SandboxPageGrant } from "./sites/sandbox-token.ts";
+
+/** A page of the site in a project's directory, with what is in its file. */
+export interface LocalSitePage extends ResolvedSitePage {
+  cacheControl: string;
+  /** Changes whenever the file's content changes. */
+  etag: string;
+  /** The page is an app's: it has no file, and its HTML is written from this when it is served. */
+  app?: SiteAppDescriptor;
+  /** The file, as text. */
+  body?: string;
+  /** A file that is not text (e.g. PNG, ICO, WOFF2). */
+  bodyBytes?: Uint8Array<ArrayBuffer>;
+}
 
 /**
  * In-memory runtime hooks attached exclusively by `@flamingo/emulator` (Node local emulator).
@@ -29,7 +42,7 @@ export interface EmulatorHooks {
     siteId: string;
     route: string;
     viewerIsOwner: boolean;
-  }): Promise<ResolvedSitePage | null>;
+  }): Promise<LocalSitePage | null>;
   /** Compiles pushed apps where there is no {@link Env.LOADER} to do it in. */
   siteCompiler?: SiteCompiler;
   /** True when proxying sandbox requests to a local upstream dev server (e.g. Vite HMR). */
@@ -37,7 +50,7 @@ export interface EmulatorHooks {
   /** Serve `/sandbox/<token>/*` from the upstream dev server while preserving Flamingo's sandbox contract. */
   serveUpstreamSandbox?(input: {
     request: Request;
-    sandbox: VerifiedSandboxToken;
+    sandbox: SandboxPageGrant;
     token: string;
     route: string;
     search: string;
@@ -58,6 +71,8 @@ export interface Env {
   MEMBER_DO: DurableObjectNamespace<MemberDO>;
   DATABASE_DO: DurableObjectNamespace<DatabaseDO>;
   ASSETS_BUCKET: R2Bucket;
+  /** Where the manifests of sites' versions are near every visitor (`site-files/manifest.ts`). Without it, sites' Durable Objects are asked. */
+  SITE_MANIFESTS?: KVNamespace;
   /** Cloudflare Browser Rendering binding for `site_preview` (headless Chromium). */
   BROWSER?: BrowserWorker;
   /** Optional `workerd` external-service binding to a private-network CDP server (e.g. Chromium sidecar or host `agent-browser`). */

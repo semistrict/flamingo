@@ -47,9 +47,6 @@ function createBearerShellFixture(opts: {
     route: "/",
     databaseName: "Demo App",
     contentType,
-    body: "<!doctype html><html><body>Hi</body></html>",
-    etag: '"p-abc"',
-    cacheControl: "no-store",
     ...(opts.viewerIsOwner !== undefined ? { viewerIsOwner: opts.viewerIsOwner } : {}),
   };
 
@@ -219,9 +216,6 @@ describe("Wave 31A — Hosted site shell DO waterfalls & duplicate role RPC elim
       route: "/",
       databaseName: "Demo App",
       contentType: "text/html; charset=utf-8",
-      body: "<!doctype html><html><body>SPA</body></html>",
-      etag: '"p-spa"',
-      cacheControl: "no-store",
       viewerIsOwner: false,
     };
     const gate = Promise.withResolvers<typeof htmlPage>();

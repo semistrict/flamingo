@@ -98,7 +98,7 @@ export interface DatabaseGitDependencies {
   flushUsageOutbox(): Promise<{ flushed: number }>;
   /** Run {@link DatabaseGitStore.runScheduledGc} soon. */
   scheduleGcSync(): void;
-  syncSiteSummaryToOrg(dbMeta: Pick<DbMeta, "orgId" | "databaseId">): Promise<void>;
+  publishLiveSite(dbMeta: Pick<DbMeta, "orgId" | "databaseId">): Promise<void>;
   broadcastInvalidation(areas: readonly SiteChangeArea[]): void;
 }
 
@@ -336,7 +336,7 @@ export class DatabaseGitStore {
         orphanedCommits = true;
       }
     }
-    if (siteChanged) await this.#deps.syncSiteSummaryToOrg(dbMeta);
+    if (siteChanged) await this.#deps.publishLiveSite(dbMeta);
     this.#deps.broadcastInvalidation([
       "git",
       "audit",
@@ -434,7 +434,7 @@ export class DatabaseGitStore {
       throw err;
     }
     if (effect.indexSignatureChanged) this.#deps.startIndexRebuildSync();
-    if (input.syncOrg !== false) await this.#deps.syncSiteSummaryToOrg(this.#deps.getMetaOrThrow());
+    if (input.syncOrg !== false) await this.#deps.publishLiveSite(this.#deps.getMetaOrThrow());
     return { commitOid: commit.oid, treeOid: rootTreeOid };
   }
 

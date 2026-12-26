@@ -10,8 +10,8 @@ import {
 import type { AssetStore, StoredObjectRead } from "@flamingo/core";
 import { serveStoredObject } from "../src/object-response.ts";
 import { parseSingleByteRange } from "../src/object-edge-cache.ts";
-import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 import { env } from "./env.ts";
+import { liveSandboxToken } from "./sandbox-helper.ts";
 import { ORIGIN, setupOrg, type DbStub } from "./encryption-helpers.ts";
 import { deployTestSiteDo } from "./git-site-helper.ts";
 
@@ -450,7 +450,7 @@ describe("Worker-signed assets and sandbox Git assets edge caching", () => {
       "index.html": "<!doctype html><title>app</title><p>hi</p>",
       "runtime.bin": bigPayload,
     });
-    const token = await mintSandboxToken(env, org.owner, databaseId);
+    const token = await liveSandboxToken({ orgId: org.orgId, databaseId });
 
     const first = await countR2Gets(async () => {
       const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/runtime.bin`);

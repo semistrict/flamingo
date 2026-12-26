@@ -32,6 +32,7 @@ export const SITE_BUILD_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _site_build_contents (
     hash TEXT PRIMARY KEY,
     size INTEGER NOT NULL,
+    -- Small contents of builds from before all of them went to object storage.
     inline_body BLOB,
     object_key TEXT,
     object_key_id TEXT,
@@ -222,6 +223,18 @@ export class SiteBuildRows {
         stored.object_key,
         stored.object_key_id,
         nowIso,
+      ).rowsWritten > 0
+    );
+  }
+
+  /** `false` when the content is gone, or has an object already. */
+  recordObjectSync(hash: string, objectKey: string, keyId: string): boolean {
+    return (
+      this.#sql.exec(
+        "UPDATE _site_build_contents SET object_key = ?, object_key_id = ? WHERE hash = ? AND object_key IS NULL",
+        objectKey,
+        keyId,
+        hash,
       ).rowsWritten > 0
     );
   }

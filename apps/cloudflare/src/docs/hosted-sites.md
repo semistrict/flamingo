@@ -43,7 +43,7 @@ Every hosted site, database document, realtime stream, and installed API require
 
 - Unauthenticated browsers opening a site URL are redirected to `/auth/login` and returned to the app once signed in.
 - Users signed in to a different organization are denied before Security Rules run.
-- Hosted pages are always served with private caching (`Cache-Control: private, no-store` by default; `public` caching is never permitted).
+- Hosted pages are always served with private caching (`public` caching is never permitted): browsers check for a newer page on every visit, and keep its scripts, styles and images until you deploy again.
 
 See [Auth, Permissions & Security Rules](auth-and-permissions.md) for the default rules and how to restrict data access further within your organization.
 
@@ -90,7 +90,7 @@ Configure site serving options under `"site"` in `flamingo.jsonc`:
     "spa": true,             // only with an index.html: it answers addresses that no file does
     "hideChrome": false,     // set true for white-label apps (hides Flamingo top bar & comments)
     "theme": "inherit",      // "inherit" | "flamingo" | "none"
-    "cacheControl": "private, no-store",
+    "cacheControl": "private, no-cache",
   },
 }
 ```
@@ -323,7 +323,7 @@ site.navigate("?filter=closed", { replace: true });
 | `comments` | `boolean` | Set `false` to disable built-in Comments on HTML pages (enabled by default whenever `hideChrome` is not `true`). |
 | `presence` | `boolean` | Set `false` to disable built-in live collaboration overlays (cursors, follow mode, cursor chat, reactions, live selection) on HTML pages (enabled by default whenever `hideChrome` is not `true`). |
 | `theme` | `"inherit" \| "flamingo" \| "none"` | Theme injection mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
-| `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`; `public` caching is never permitted). Any cacheable directive becomes `private, no-cache` so browsers revalidate membership and permissions on every use. |
+| `cacheControl` | `string` | Set `no-store` to have browsers keep none of the site's files. With anything else, and by default, they check for a newer page on every visit and keep its scripts, styles and images until you deploy again. Caching is always `private`. |
 | `ignore` | `string[]` | Files in `dir` that are not served: a name, a path within `dir`, or `*.ext`. Dotfiles and `node_modules` are never served. |
 
 ## Built-In Live Collaboration (Multiplayer Presence)
@@ -397,5 +397,5 @@ What changes for the page is that somebody is around it, and an agent may be wor
 - **Leaving the page:** pages cannot open windows, navigate the browser tab, or start downloads, since any of those could carry data elsewhere. Call `site.open(url)` (or click `http://` / `https://` links to other sites) to show a Flamingo prompt with the full URL, opening in a new tab only when the viewer clicks **Open**. Non-HTTP schemes such as `mailto:` and `tel:` are not opened by the shell prompt and remain blocked by the sandbox. Save files with `site.download(data, filename)`.
 - **Not available in pages:** network requests (use the database, `site.fetch()` for outside APIs, and `site.readFile(url)` for the bytes of the site's own files and of assets), cookies, `localStorage`/`IndexedDB`/service workers (store per-user state in the database instead), and embedding other sites in frames.
 - **Framing:** only Flamingo frames a page at its normal address. Other apps show it [as a side panel](#side-panels-pages-inside-another-app).
-- **Who the page acts as:** each request is checked against the viewer's current membership, so removing someone from the organization or site ends their access immediately.
+- **Who the page acts as:** everything a page reads, writes or calls is checked against the viewer's current membership, so removing someone from the organization or site ends their access to its data immediately, and they can no longer open the site. A page they had open may still load the files (HTML, scripts, images) of the version they saw, so keep what must stay private in the database, not in the site's files.
 - **Security headers:** the shell and the page are each served with a strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and a no-leak `Referrer-Policy`.

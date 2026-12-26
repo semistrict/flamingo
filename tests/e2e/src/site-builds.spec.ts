@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { runCli } from "./support/cli.ts";
 import { expect, test } from "./support/fixtures.ts";
 import { bootstrapOrg, createSite, type Org } from "./support/flamingo.ts";
-import { signInToSite, siteUrl } from "./support/site.ts";
+import { deploySiteFiles, signInToSite, siteUrl } from "./support/site.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -117,6 +117,32 @@ test("the output of site.build goes live outside Git, and an earlier build can b
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a browser that comes back has the site's files already, until the next deploy", async ({ page, flamingo }) => {
+  const org = await bootstrapOrg(flamingo.url);
+  const siteId = await createSite(org, "Kept files");
+  await signInToSite(page, org, siteId);
+  const deploy = (version: string) =>
+    deploySiteFiles(org, siteId, {
+      "site/index.html": `<!doctype html><h1></h1><script src="./app.js"></script>`,
+      "site/app.js": `document.querySelector("h1").textContent = ${JSON.stringify(version)};`,
+    });
+  /** Opens the site, and tells one answer of the server to the script's request from another. */
+  const visit = async (version: string) => {
+    const script = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/app.js"));
+    await page.goto(siteUrl(org, siteId));
+    await expect(page.frameLocator("#flamingo-site").locator("h1")).toHaveText(version);
+    const response = await script;
+    return { url: response.url(), answer: (await response.allHeaders())["server-timing"] };
+  };
+
+  await deploy("First");
+  const first = await visit("First");
+  expect(first.answer).toBeTruthy();
+  expect(await visit("First")).toEqual(first);
+  await deploy("Second");
+  expect((await visit("Second")).url).not.toBe(first.url);
 });
 
 function pushArgs(org: Org, siteId: string, refspec: string): string[] {

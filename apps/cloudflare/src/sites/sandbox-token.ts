@@ -1,18 +1,25 @@
-import { FlamingoError, type AuthContext } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { sealJson, unsealJson } from "../sealed.ts";
+import { sealStableJson, unsealJson } from "../sealed.ts";
+import type { SiteAddress, SiteVersion } from "../site-files/manifest.ts";
 
 /**
- * Sandboxed pages have an opaque origin, so their requests for their own files (scripts,
- * styles, images) carry no cookies. The shell instead puts a sealed, expiring token in the
- * sandbox URL (`/sandbox/<token>/...`) that serves the site's Git-deployed files as the viewer it was minted
- * for, and nothing else. Each use re-checks that viewer's current membership (`currentSiteAuth`).
+ * Sandboxed pages have an opaque origin, so their requests for their own files (scripts, styles,
+ * images) carry no cookies. The shell, which has checked who the viewer is, puts a sealed token in
+ * the sandbox URL instead (`/sandbox/<token>/...`).
+ *
+ * The token opens the files of one version of one site and nothing else, to whoever has the URL,
+ * and for as long as the version is kept: nobody can guess it, and whoever has it was once shown
+ * those files. It grants nothing of the site's data, which the page gets through its shell. So
+ * files need no check of the viewer, and hence no Durable Object, and as the same page always has
+ * the same token, browsers and Cloudflare can keep them.
  */
-interface SandboxTokenPayload {
-  v: 1;
-  databaseId: string;
-  auth: AuthContext;
-  exp: number;
+export interface SandboxPageGrant extends SiteAddress {
+  /** `null` in the emulator, for files served from the project's directory. */
+  version: SiteVersion | null;
+  /** The site's name: an app's title until it sets one. */
+  siteName: string;
+  /** The version of the organization's theme that pages get. */
+  themeVersion: number;
   hideChrome?: boolean;
   /** Minted for a page shown inside another app. */
   embed?: boolean;
@@ -20,62 +27,27 @@ interface SandboxTokenPayload {
   siteBase?: string;
 }
 
-export const SANDBOX_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const FORMAT = 2;
 
-export function mintSandboxToken(
-  env: Env,
-  auth: AuthContext,
-  databaseId: string,
-  opts?: { hideChrome?: boolean; embed?: boolean; siteBase?: string },
-): Promise<string> {
-  const now = Date.now();
-  const callerExp = auth.expiresAt ?? null;
-  if (callerExp !== null && callerExp <= now) {
-    return Promise.reject(new FlamingoError("TOKEN_EXPIRED", "Authentication token has expired."));
-  }
-  const exp = callerExp !== null ? Math.min(now + SANDBOX_TOKEN_TTL_MS, callerExp) : now + SANDBOX_TOKEN_TTL_MS;
-  return sealJson(env, "sandbox-token", {
-    v: 1,
-    databaseId,
-    auth,
-    exp,
-    ...(opts?.hideChrome ? { hideChrome: true } : {}),
-    ...(opts?.embed ? { embed: true } : {}),
-    ...(opts?.siteBase ? { siteBase: opts.siteBase } : {}),
-  } satisfies SandboxTokenPayload);
+export function mintSandboxToken(env: Env, grant: SandboxPageGrant): Promise<string> {
+  // Always in this order, for the same grant to have the same token.
+  return sealStableJson(env, "sandbox-token", {
+    v: FORMAT,
+    orgId: grant.orgId,
+    databaseId: grant.databaseId,
+    version: grant.version && { kind: grant.version.kind, id: grant.version.id },
+    siteName: grant.siteName,
+    themeVersion: grant.themeVersion,
+    ...(grant.hideChrome ? { hideChrome: true } : {}),
+    ...(grant.embed ? { embed: true } : {}),
+    ...(grant.siteBase ? { siteBase: grant.siteBase } : {}),
+  } satisfies SandboxPageGrant & { v: number });
 }
 
-export interface VerifiedSandboxToken {
-  auth: AuthContext;
-  orgId: string;
-  databaseId: string;
-  hideChrome?: boolean;
-  embed?: boolean;
-  siteBase?: string;
-}
-
-export async function readSandboxToken(
-  env: Env,
-  token: string,
-): Promise<VerifiedSandboxToken | null> {
-  const now = Date.now();
-  const payload = await unsealJson<SandboxTokenPayload>(env, "sandbox-token", token);
-  if (
-    !payload ||
-    payload.v !== 1 ||
-    payload.exp <= now ||
-    (payload.auth.expiresAt != null && payload.auth.expiresAt <= now)
-  ) {
-    return null;
-  }
-  const effectiveExp =
-    payload.auth.expiresAt != null ? Math.min(payload.auth.expiresAt, payload.exp) : payload.exp;
-  return {
-    auth: { ...payload.auth, expiresAt: effectiveExp },
-    orgId: payload.auth.orgId,
-    databaseId: payload.databaseId,
-    ...(payload.hideChrome ? { hideChrome: true } : {}),
-    ...(payload.embed ? { embed: true } : {}),
-    ...(typeof payload.siteBase === "string" && payload.siteBase ? { siteBase: payload.siteBase } : {}),
-  };
+/** `null` for anything Flamingo did not mint, or minted before tokens were like this. */
+export async function readSandboxToken(env: Env, token: string): Promise<SandboxPageGrant | null> {
+  const payload = await unsealJson<SandboxPageGrant & { v: number }>(env, "sandbox-token", token);
+  if (payload?.v !== FORMAT) return null;
+  const { v: _, ...grant } = payload;
+  return grant;
 }

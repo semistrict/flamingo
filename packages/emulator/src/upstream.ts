@@ -83,7 +83,7 @@ export async function serveUpstreamSandboxRequest(
   emulatorOrigin: string,
   input: {
     request: Request;
-    sandbox: { auth: unknown; orgId: string; siteId: string; hideChrome?: boolean; embed?: boolean };
+    sandbox: { orgId: string; databaseId: string; hideChrome?: boolean; embed?: boolean };
     token: string;
     route: string;
     search: string;

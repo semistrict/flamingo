@@ -16,11 +16,11 @@ import { StoredContents, type StoredContentsDeps } from "./stored-contents.ts";
 const GIT_GC_DELAY_MS = 15_000;
 
 export interface SiteCodeStoreDeps
-  extends Omit<DatabaseGitDependencies, "refs" | "objects" | "deploys" | "branchSites" | "access" | "legacyDeploys" | "scheduleGcSync" | "syncSiteSummaryToOrg">,
+  extends Omit<DatabaseGitDependencies, "refs" | "objects" | "deploys" | "branchSites" | "access" | "legacyDeploys" | "scheduleGcSync" | "publishLiveSite">,
     Omit<DatabaseSiteDeps, "gitObjects" | "deploys" | "builds" | "legacyDeploys" | "assertOrg" | "broadcastInvalidation">,
     Omit<StoredContentsDeps, "objects"> {
   sql: SqlStorage;
-  env: Pick<Env, "LOADER" | "EMULATOR">;
+  env: Pick<Env, "LOADER" | "EMULATOR" | "SITE_MANIFESTS" | "SESSION_SECRET">;
   objects: DatabaseObjects;
   assertOrg: ConstructorParameters<typeof SiteCodeAccess>[0]["assertOrg"];
   recordStorageFreedSync(bytes: number): void;
@@ -87,7 +87,7 @@ export function createSiteCodeStores(deps: SiteCodeStoreDeps): SiteCodeStores {
     access,
     legacyDeploys,
     scheduleGcSync,
-    syncSiteSummaryToOrg: (dbMeta) => siteStore.syncSummaryToOrg(dbMeta),
+    publishLiveSite: (dbMeta) => siteStore.publishLive(dbMeta),
   });
   return { gitStore, siteBuilds, siteStore, siteCodeStorage: new SiteCodeStorage(sql, gitObjects, siteBuilds, contents) };
 }

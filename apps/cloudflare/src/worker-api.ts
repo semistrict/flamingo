@@ -111,7 +111,7 @@ export async function handleWorkerApiRequest(
       handleReactRuntimeRequest(url) ??
       (await handleFontsRequest(request, url)) ??
       (await handleSitePageRequest(request, env, url, ctx)) ??
-      (await handleEmbedRequest(request, env, url)) ??
+      (await handleEmbedRequest(request, env, url, ctx)) ??
       (await handleApiRequest(request, env, url)) ??
       (await handleWebhookRequest(request, env, url)) ??
       (await handleSecretRequestPage(request, env, url)) ??

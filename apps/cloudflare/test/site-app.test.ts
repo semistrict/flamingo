@@ -93,8 +93,7 @@ describe("pushing an app", () => {
     const page = await site.open("");
     expect(page.headers.get("Cache-Control")).toBe("private, no-cache");
     const etag = page.headers.get("ETag")!;
-    const token = /\/sandbox\/([^"/]+)\//.exec(await page.text())![1]!;
-    const again = () => SELF.fetch(`${ORIGIN}/sandbox/${token}/`, { headers: { "If-None-Match": etag } });
+    const again = () => site.open("", { "If-None-Match": etag });
     expect((await again()).status).toBe(304);
     await site.push({ ...PROJECT, "flamingo.jsonc": manifest({ cacheControl: "private, no-cache" }), "site/app.jsx": `import "./new.css";\n${APP}`, "site/new.css": "" });
     expect((await again()).status).toBe(200);

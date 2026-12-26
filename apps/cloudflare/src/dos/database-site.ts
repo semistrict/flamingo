@@ -1,21 +1,26 @@
 import { toFlamingoError, type AuthContext, type SiteChangeArea } from "@flamingo/protocol";
+import type { Env } from "../env.ts";
+import type { SiteManifest, SiteVersion } from "../site-files/manifest.ts";
 import type { DbMeta } from "./database-lifecycle.ts";
 import type { GitObjects } from "./git-objects.ts";
 import { readCommitSite } from "./git-site-serving.ts";
 import type { LegacyDeployRef } from "./legacy-deploy-ref.ts";
 import type { SiteBuilds } from "./site-builds.ts";
-import type { LiveSite, SiteDeploys } from "./site-deploys.ts";
+import { isSameSite, type SiteDeploys } from "./site-deploys.ts";
+import { SiteManifests } from "./site-manifests.ts";
 import {
   listSitePages,
   resolveSitePage,
   summarizeSite,
   type DatabaseSiteSummary,
   type ResolvedSitePage,
+  type ServedSite,
   type SiteIndex,
   type SiteServingDeps,
 } from "./site-serving.ts";
 
 export interface DatabaseSiteDeps extends SiteServingDeps {
+  env: Pick<Env, "SITE_MANIFESTS" | "SESSION_SECRET">;
   gitObjects: GitObjects;
   deploys: Pick<SiteDeploys, "liveSync">;
   builds: Pick<SiteBuilds, "indexSync">;
@@ -31,18 +36,32 @@ export interface DatabaseSiteDeps extends SiteServingDeps {
 /** What the site serves: its live build, or the files of a commit while there is none. */
 export class DatabaseSiteStore {
   readonly #deps: DatabaseSiteDeps;
-  #loaded: { key: string; index: SiteIndex | null } | null = null;
+  readonly #manifests: SiteManifests;
+  #loaded: ServedSite | null = null;
 
   constructor(deps: DatabaseSiteDeps) {
     this.#deps = deps;
+    this.#manifests = new SiteManifests({ env: deps.env, loadIndex: (version) => this.#loadVersion(version) });
   }
 
   async resolvePage(auth: AuthContext, rawRoute: string): Promise<ResolvedSitePage | null> {
-    return resolveSitePage(this.#deps, () => this.#index(), auth, rawRoute);
+    return resolveSitePage(this.#deps, () => this.#served(), auth, rawRoute);
+  }
+
+  /** The version visitors get now, if there is one. */
+  async liveVersion(): Promise<SiteVersion | null> {
+    const site = await this.#served();
+    return site && { kind: site.live.kind, id: site.live.id };
+  }
+
+  /** Everything the Worker needs to serve a version; `null` when the site does not have it (any more). */
+  async manifest(version: SiteVersion): Promise<SiteManifest | null> {
+    const dbMeta = this.#deps.getMetaSync();
+    return dbMeta && this.#manifests.publish(dbMeta, version);
   }
 
   async computeSummary(): Promise<DatabaseSiteSummary> {
-    return summarizeSite(this.#deps.getMetaSync() ? await this.#index() : null);
+    return summarizeSite(this.#deps.getMetaSync() ? await this.#served() : null);
   }
 
   /** The summary the organization stores, which names no route but the root. */
@@ -56,7 +75,7 @@ export class DatabaseSiteStore {
   }
 
   async listPages(): Promise<Array<{ route: string; contentType: string }>> {
-    return listSitePages(await this.#index());
+    return listSitePages((await this.#served())?.index ?? null);
   }
 
   async syncSummaryToOrg(dbMeta: Pick<DbMeta, "orgId" | "databaseId">): Promise<void> {
@@ -68,44 +87,51 @@ export class DatabaseSiteStore {
     }
   }
 
-  /** Tell the organization and open pages that something else is live. */
+  /**
+   * Something else is live: have its files where visitors get them before anyone asks, and tell the
+   * organization. Files that cannot be put there now are when someone opens the site.
+   */
+  async publishLive(dbMeta: Pick<DbMeta, "orgId" | "databaseId">): Promise<void> {
+    const published = this.liveVersion().then((version) => version && this.manifest(version));
+    const [synced] = await Promise.all([
+      this.syncSummaryToOrg(dbMeta).then(() => null, (error: unknown) => ({ error })),
+      published.catch((err: unknown) => console.error(`Publishing the files of site '${dbMeta.databaseId}' failed:`, err)),
+    ]);
+    if (synced) throw synced.error;
+  }
+
+  /** {@link publishLive}, and tell open pages. */
   async announceDeploy(): Promise<void> {
     const dbMeta = this.#deps.getMetaSync();
     if (!dbMeta) return;
     try {
-      await this.syncSummaryToOrg(dbMeta);
+      await this.publishLive(dbMeta);
     } finally {
       this.#deps.broadcastInvalidation(["site", "meta", "git", "audit"]);
     }
   }
 
   /** The files are read again only when something else is live. */
-  async #index(): Promise<SiteIndex | null> {
+  async #served(): Promise<ServedSite | null> {
     await this.#deps.legacyDeploys.settle();
     const live = this.#deps.deploys.liveSync();
     if (!live) return null;
-    const key = `${live.kind} ${live.id} ${live.since}`;
-    if (this.#loaded?.key !== key) this.#loaded = { key, index: await this.#load(live) };
-    return this.#loaded.index;
+    if (!isSameSite(this.#loaded?.live ?? null, live)) {
+      const index = await this.#loadIndex(live);
+      this.#loaded = index && { live, index };
+    }
+    return this.#loaded && { live, index: this.#loaded.index };
   }
 
-  async #load({ kind, id, since }: LiveSite): Promise<SiteIndex | null> {
-    if (kind === "build") return this.#deps.builds.indexSync(id, since);
-    if (kind === "unmoved-deploy") return this.#deps.legacyDeploys.readSite(id, since);
-    return this.#readCommit(id, since);
+  async #loadVersion(version: SiteVersion): Promise<SiteIndex | null> {
+    return isSameSite(this.#loaded?.live ?? null, version) ? this.#loaded!.index : this.#loadIndex(version);
   }
 
-  async #readCommit(oid: string, updatedAt: string): Promise<SiteIndex | null> {
+  async #loadIndex({ kind, id }: SiteVersion): Promise<SiteIndex | null> {
+    if (kind === "build") return this.#deps.builds.indexSync(id);
+    if (kind === "unmoved-deploy") return this.#deps.legacyDeploys.readSite(id);
     const { gitObjects } = this.#deps;
-    const site = await readCommitSite(gitObjects, oid);
-    return (
-      site && {
-        revision: oid,
-        updatedAt,
-        files: site.files,
-        settings: site.settings,
-        locate: (blobOid) => gitObjects.locateBlob(blobOid),
-      }
-    );
+    const site = await readCommitSite(gitObjects, id);
+    return site && { files: site.files, settings: site.settings, object: (oid) => gitObjects.servedBlob(oid) };
   }
 }

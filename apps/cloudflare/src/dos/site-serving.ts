@@ -1,20 +1,24 @@
-import { isDatabaseOwner, normalizeSiteRoute, SITE_PAGE_CONTENT_TYPE, siteContentType, siteRouteAnswers } from "@flamingo/core";
+import { isDatabaseOwner, normalizeSiteRoute, SITE_PAGE_CONTENT_TYPE, siteContentType } from "@flamingo/core";
 import {
   FlamingoError,
   hasScope,
   SiteBuildSettingsSchema,
   type AuthContext,
-  type SiteAppDescriptor,
-  type SiteBuildSettings,
   type SiteThemeMode,
   type StoredObjectRef,
   type UsageMetric,
 } from "@flamingo/protocol";
-import { contentCacheControl } from "../content-cache.ts";
-import type { LocatedContent } from "./stored-contents.ts";
+import { answerSiteRoute, type ServedFiles, type SiteFileEntry, type SiteServingSettings } from "../site-files/answer.ts";
+import type { SiteVersion } from "../site-files/manifest.ts";
+import type { LiveSite } from "./site-deploys.ts";
 
-/** Answering requests for a site's pages from an index of its files, whether a build or a Git branch holds them. */
+/**
+ * What a site's Durable Object knows of the pages it serves, whether a build or a Git branch holds
+ * them: who may open them, and what the shell around them needs. The files themselves are served by
+ * the Worker, from the version's manifest.
+ */
 
+/** A page as the shell around it is told of it. */
 export interface ResolvedSitePage {
   pageId: string;
   route: string;
@@ -23,23 +27,15 @@ export interface ResolvedSitePage {
   redirectTo?: string;
   databaseName: string;
   contentType: string;
-  /** Revalidated on every use, or not stored where the site asks (see `contentCacheControl`). */
-  cacheControl: string;
-  /** Changes whenever the file's content changes. */
-  etag: string;
   /** Whether the resolved viewer holds database owner privileges (respecting role simulation). */
   viewerIsOwner?: boolean;
   hideChrome?: boolean;
   comments?: boolean;
   presence?: boolean;
   themeMode?: SiteThemeMode;
-  /** The page is an app's: it has no file, and its HTML is written from this when it is served. */
-  app?: SiteAppDescriptor;
-  /** The body of a small file, as text. */
-  body?: string;
-  /** The body of a small file that is not text (e.g. PNG, ICO, WOFF2). */
-  bodyBytes?: Uint8Array<ArrayBuffer>;
-  /** A large file, streamed from object storage by the Worker without passing through the Durable Object. */
+  /** The version of the site it was found in, whose files the page is served from. */
+  version?: SiteVersion;
+  /** The file of an HTML page, which has its title. */
   object?: StoredObjectRef;
 }
 
@@ -50,22 +46,16 @@ export interface DatabaseSiteSummary {
   siteRevision: string | null;
 }
 
-export type SiteServingSettings = Omit<SiteBuildSettings, "redirects"> & { redirects?: Record<string, string> };
-
-export interface SiteFileEntry {
-  /** Names the file's content: another content has another name. */
-  contentId: string;
-  contentType: string;
+/** The files of a version of the site. */
+export interface SiteIndex extends ServedFiles {
+  /** The object that holds a content; `null` when the content is gone. */
+  object(contentId: string): Promise<StoredObjectRef | null>;
 }
 
-/** The files a site serves, by route (`/assets/app.js`). */
-export interface SiteIndex {
-  /** Names this version of the site. */
-  revision: string;
-  updatedAt: string;
-  files: ReadonlyMap<string, SiteFileEntry>;
-  settings: SiteServingSettings;
-  locate(contentId: string): Promise<LocatedContent | null>;
+/** What visitors get now. */
+export interface ServedSite {
+  live: LiveSite;
+  index: SiteIndex;
 }
 
 export interface SiteServingDeps {
@@ -77,25 +67,6 @@ export interface SiteServingDeps {
 
 const MAX_LISTED_PAGES = 100;
 const NO_SITE: DatabaseSiteSummary = { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
-
-const textDecoder = new TextDecoder();
-
-function isTextContentType(contentType: string): boolean {
-  const mime = contentType.split(";", 1)[0]!.trim().toLowerCase();
-  return (
-    mime.startsWith("text/") ||
-    mime === "application/javascript" ||
-    mime === "application/json" ||
-    mime === "application/xml" ||
-    mime === "image/svg+xml"
-  );
-}
-
-function extractHtmlTitle(html: string): string | undefined {
-  const match = /<title[^>]*>([^<]{1,200})<\/title>/i.exec(html);
-  const title = match?.[1]?.trim();
-  return title || undefined;
-}
 
 /** `raw` as `site` in `flamingo.jsonc`, or in what an old CLI deployed, has it: settings that make no sense are left out. */
 export function readSiteSettings(raw: Record<string, unknown>): SiteServingSettings {
@@ -131,8 +102,9 @@ export function siteFileEntries(
   );
 }
 
-export function summarizeSite(index: SiteIndex | null): DatabaseSiteSummary {
-  if (!index) return NO_SITE;
+export function summarizeSite(site: ServedSite | null): DatabaseSiteSummary {
+  if (!site) return NO_SITE;
+  const { live, index } = site;
   const siteRoute =
     index.settings.app || index.files.has("/index.html")
       ? "/"
@@ -141,7 +113,7 @@ export function summarizeSite(index: SiteIndex | null): DatabaseSiteSummary {
           .map(([route]) => route)
           .sort()[0];
   if (siteRoute === undefined) return NO_SITE;
-  return { hasSite: true, siteRoute, siteUpdatedAt: index.updatedAt, siteRevision: index.revision };
+  return { hasSite: true, siteRoute, siteUpdatedAt: live.since, siteRevision: live.id };
 }
 
 /** Routes of the site's files, and of an app's page, which has none. */
@@ -152,21 +124,9 @@ export function listSitePages(index: SiteIndex | null): Array<{ route: string; c
   return pages.sort((a, b) => a.route.localeCompare(b.route)).slice(0, MAX_LISTED_PAGES);
 }
 
-type Answer = { file: string; entry: SiteFileEntry } | { app: SiteAppDescriptor };
-
-/** What the index has for `route`. */
-function findAnswer({ files, settings: { app, spa } }: SiteIndex, route: string): Answer | null {
-  const answers = siteRouteAnswers(route, { app: app !== undefined, spa });
-  for (const file of answers.files) {
-    const entry = files.get(file);
-    if (entry) return { file, entry };
-  }
-  return answers.app && app ? { app } : null;
-}
-
 export async function resolveSitePage(
   deps: SiteServingDeps,
-  loadIndex: () => Promise<SiteIndex | null>,
+  loadSite: () => Promise<ServedSite | null>,
   auth: AuthContext,
   rawRoute: string,
 ): Promise<ResolvedSitePage | null> {
@@ -177,68 +137,43 @@ export async function resolveSitePage(
     });
   }
   const hydrated = deps.hydrateAuth(auth);
-  const [index] = await Promise.all([loadIndex(), deps.ensureQuota(meta, 1)]);
+  const [site] = await Promise.all([loadSite(), deps.ensureQuota(meta, 1)]);
   deps.chargeUsageSync(hydrated, "op.read", 1);
+  if (!site) return null;
 
-  const requested = normalizeSiteRoute(rawRoute);
-  if (!requested || !index) return null;
-  const { settings } = index;
-
-  const redirectTo = settings.redirects?.[requested];
-  if (redirectTo) {
+  const { live, index } = site;
+  const answer = answerSiteRoute(index, rawRoute);
+  if (!answer) return null;
+  if (answer.kind === "redirect") {
     return {
-      pageId: requested,
-      route: redirectTo,
-      redirectTo,
+      pageId: answer.from,
+      route: answer.to,
+      redirectTo: answer.to,
       databaseName: meta.name,
-      contentType: siteContentType(redirectTo, { app: false }),
-      cacheControl: "no-store",
-      etag: "",
+      contentType: siteContentType(answer.to, { app: false }),
     };
   }
 
-  const answer = findAnswer(index, requested);
-  if (!answer) return null;
+  const { settings } = index;
   const themeMode = settings.theme === "inherit" ? undefined : settings.theme;
   const served = {
     databaseName: meta.name,
-    cacheControl: contentCacheControl(settings.cacheControl ?? "no-store"),
+    version: { kind: live.kind, id: live.id },
     viewerIsOwner: isDatabaseOwner(hydrated),
     ...(settings.hideChrome === true ? { hideChrome: true } : {}),
     ...(settings.comments === false ? { comments: false } : {}),
     ...(settings.presence === false ? { presence: false } : {}),
     ...(themeMode ? { themeMode } : {}),
   };
-  if ("app" in answer) {
-    return {
-      ...served,
-      pageId: "/",
-      route: "/",
-      contentType: SITE_PAGE_CONTENT_TYPE,
-      etag: `"${index.revision}"`,
-      app: answer.app,
-    };
-  }
+  if (answer.kind === "app") return { ...served, pageId: "/", route: "/", contentType: SITE_PAGE_CONTENT_TYPE };
 
-  const { file, entry } = answer;
-  const content = await index.locate(entry.contentId);
-  if (!content) return null;
+  const { route, file } = answer;
+  const object = file.contentType === SITE_PAGE_CONTENT_TYPE ? await index.object(file.contentId) : null;
   return {
     ...served,
-    pageId: file,
-    route: file === "/index.html" ? "/" : file,
-    contentType: entry.contentType,
-    etag: `"${entry.contentId}"`,
-    ...("object" in content ? { object: content.object } : pageBody(content.bytes, entry.contentType)),
+    pageId: route,
+    route: route === "/index.html" ? "/" : route,
+    contentType: file.contentType,
+    ...(object ? { object } : {}),
   };
-}
-
-function pageBody(
-  bytes: Uint8Array<ArrayBuffer>,
-  contentType: string,
-): Pick<ResolvedSitePage, "title" | "body" | "bodyBytes"> {
-  if (!isTextContentType(contentType)) return { bodyBytes: bytes };
-  const body = textDecoder.decode(bytes);
-  const title = contentType.startsWith("text/html") ? extractHtmlTitle(body) : undefined;
-  return { ...(title ? { title } : {}), body };
 }

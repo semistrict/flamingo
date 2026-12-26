@@ -42,7 +42,7 @@ Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`
 | `database-logs.ts`, `change-log.ts`, `checkpoint-parts.ts` | Unified site log (`page`, `request`, `api`, `code`), LiveQuery sequence log, and PITR checkpoint snapshots |
 | `database-git.ts`, `git-refs.ts`, `git-objects.ts`, `git-browse.ts`, `git-config-activation.ts` | The site's Git repository: pushes and garbage collection; refs and `HEAD`; stored objects; reading files, the log, all of a commit's paths and its changes for the Console; activating pushed configuration |
 | `database-schedules.ts`, `schedules/`, `database-triggers.ts`, `triggers/`, `binding-call.ts` | Calls Flamingo makes to stored bindings: on a schedule, when documents are written, or when a time they hold comes |
-| `database-site.ts`, `site-deploys.ts`, `site-builds.ts`, `site-serving.ts`, `git-site-serving.ts` | What a site serves ([how](architecture.md#site-builds)): picking what is live; the record of it; builds, their upload and clean-up; answering page requests; the files of a commit |
+| `database-site.ts`, `site-deploys.ts`, `site-builds.ts`, `site-serving.ts`, `git-site-serving.ts`, `site-manifests.ts` | What a site serves ([how](architecture.md#site-builds)): picking what is live; the record of it; builds, their upload and clean-up; answering page requests; the files of a commit; the manifests from which the Worker serves a version's files |
 | `site-code-stores.ts`, `site-code-access.ts`, `stored-contents.ts` | Shared by the repository and the builds: assembling their stores; who may read and change a site's code; storing contents in SQLite or R2 and counting them |
 | `legacy-deploy-ref.ts` | Turns the deploys of CLI 0.7.0 and older, and of sites from then, into builds |
 | `page-apis.ts`, `page-views.ts`, `scheduled-tasks.ts` | Git-activated outside API declarations, shared live page views, and DO alarm/scheduled tasks |
@@ -72,7 +72,7 @@ Alongside `src/api/`, top-level Worker adapters and extracted seams live in:
 - `src/trusted-issuers/` (apps that vouch for their own users: assertions, keys, provisioning, the JWT bearer grant) and `src/identity-ids.ts` (ids derived from an issuer).
 - `src/workload-identity.ts` (short-lived RS256 OIDC workload identity token issuer for keyless AWS/cloud federation) and `src/lib/startup-secrets.ts` (fail-closed startup validation of deployment secrets and forbidden dev defaults).
 - `src/server/inspector-query.ts` (extracted server-side Inspector cursor pagination, search, and query-explain shaping used by `src/server/inspector-fns.ts`) and `src/server/inspector-git.ts` (what the Source tab shows: file views and unified diffs, worked out in the Worker).
-- `src/code/` (Dynamic Worker Loader isolate runner & bindings harness) and `src/sites/` (hosted site shell/sandbox serving, Connections Hub API broker, `oidc-discovery.ts` OIDC/RFC 8414 metadata discovery, the `/fonts/` proxy, and headless Chromium `site_preview`).
+- `src/code/` (Dynamic Worker Loader isolate runner & bindings harness) and `src/sites/` (hosted site shell, the pages' files without a Durable Object (with `src/site-files/`), Connections Hub API broker, `oidc-discovery.ts` OIDC/RFC 8414 metadata discovery, the `/fonts/` proxy, and headless Chromium `site_preview`).
 
 ### Console UI (`apps/cloudflare/src/components/`) & Hosted-Page UI Kit (`apps/cloudflare/src/browser/`)
 
@@ -136,7 +136,7 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
 | Change self-host startup secret validation | `apps/cloudflare/src/lib/startup-secrets.ts` & `deploy/workerd/entrypoint.sh` |
 | Change query execution, scan caps, or indexes | `apps/cloudflare/src/dos/database-query.ts`, `database-indexes.ts`, & `apps/cloudflare/src/server/inspector-query.ts` |
 | Change how sites speak Git (packs, clones, fetches, pushes) | `packages/core/src/git/` (`upload-pack.ts`, `shallow.ts`, `receive-pack.ts`, `ref-updates.ts`, `pack.ts`), `apps/cloudflare/src/dos/database-git.ts`, & `tests/git-compat/` |
-| Change what a site serves, or how builds are stored | `packages/protocol/src/site-builds.ts` & `site-files.ts`, `apps/cloudflare/src/dos/site-builds.ts`, `site-deploys.ts` & `site-serving.ts`, `packages/cli/src/deploy/` ([how](architecture.md#site-builds)) |
+| Change what a site serves, or how builds are stored | `packages/protocol/src/site-builds.ts` & `site-files.ts`, `apps/cloudflare/src/dos/site-builds.ts`, `site-deploys.ts` & `site-serving.ts`, `apps/cloudflare/src/site-files/` & `src/sites/pages/sandbox.ts`, `packages/cli/src/deploy/` ([how](architecture.md#site-builds)) |
 | Change what the Console shows of a site's Git repository | `packages/core/src/git/history.ts` & `trees.ts`, `apps/cloudflare/src/dos/git-browse.ts`, `apps/cloudflare/src/server/inspector-git.ts`, & `apps/cloudflare/src/components/inspector/git/` |
 | Change Security Rules syntax or evaluation | `packages/core/src/rules/` |
 | Change `flamingo.jsonc` load, build, validate, init, or seed | `packages/cli/src/project/` (`project.ts` thin barrel) & `packages/cli/src/commands/workflows/deploy.ts` |
