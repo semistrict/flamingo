@@ -26,7 +26,9 @@ import {
 import { renderShell } from "./html.ts";
 import { isLikelyHtmlSiteRoute, resolveServedPage } from "./served-page.ts";
 import { shellConfigFor } from "./shell-config.ts";
-import { escapeHtml, isHtml, loadTheme } from "./shared.ts";
+import { escapeHtml, isHtml } from "./shared.ts";
+import { resolvePageTitle } from "./stored-text.ts";
+import { loadTheme } from "./theme.ts";
 
 export async function serveShell(
   request: Request,
@@ -126,7 +128,7 @@ export async function serveShell(
     Boolean(session);
   const fetchShellMetadata = () =>
     Promise.all([
-      loadTheme(env, site.orgId, timing),
+      loadTheme(env, site.orgId, { origin: url.origin, ctx }, timing),
       timing.measure("name", () => resolveViewerName(env, auth, session?.name ?? null)),
       canStar
         ? timing
@@ -181,31 +183,40 @@ export async function serveShell(
     return new Response(null, { status: 308, headers: redirectHeaders });
   }
 
-  const hideSandboxChrome = Boolean(previewHideChrome || page.hideChrome || page.comments === false);
-  const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId, {
-    ...(hideSandboxChrome ? { hideChrome: true } : {}),
-    siteBase: site.siteBase,
-  })}`;
-  const sandboxUrl = `${sandboxBase}/${site.route}${url.search}`;
   const headers = new Headers({ "Cache-Control": "no-store", "Referrer-Policy": "same-origin" });
   for (const cookie of setCookie) headers.append("Set-Cookie", cookie);
+  const mintSandboxBase = async (themeVersion: number) =>
+    `/sandbox/${await mintSandboxToken(env, {
+      orgId: site.orgId,
+      databaseId: site.databaseId,
+      version: page.version ?? null,
+      siteName: page.databaseName,
+      themeVersion,
+      hideChrome: Boolean(previewHideChrome || page.hideChrome || page.comments === false),
+      siteBase: site.siteBase,
+    })}`;
 
-  // A site's files (scripts, images) opened directly are served from the sandbox.
+  // A site's files (scripts, images) opened directly are served from the sandbox, which needs no theme for them.
   if (!isHtml(page.contentType)) {
     if (eagerMetadata && ctx) ctx.waitUntil(eagerMetadata);
-    headers.set("Location", sandboxUrl);
+    headers.set("Location", `${await mintSandboxBase(0)}/${site.route}${url.search}`);
     return new Response(null, { status: 302, headers });
   }
 
   const themeMode: SiteThemeMode = page.themeMode ?? "inherit";
-  const [themeState, viewerName, memberDbState] = await (async () => {
-    if (eagerMetadata) {
-      const settled = await eagerMetadata;
-      if (!settled.ok) throw settled.error;
-      return settled.value;
-    }
-    return fetchShellMetadata();
-  })();
+  const [[themeState, viewerName, memberDbState], pageTitle] = await Promise.all([
+    (async () => {
+      if (eagerMetadata) {
+        const settled = await eagerMetadata;
+        if (!settled.ok) throw settled.error;
+        return settled.value;
+      }
+      return fetchShellMetadata();
+    })(),
+    timing.measure("title", () => resolvePageTitle(env, page, { url: request.url, ctx })),
+  ]);
+  const sandboxBase = await mintSandboxBase(themeState.version);
+  const sandboxUrl = `${sandboxBase}/${site.route}${url.search}`;
 
   if (trackMemberOpen) {
     const recordOpen = env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!))
@@ -258,7 +269,7 @@ export async function serveShell(
           shellBg,
           shellThemeMarkup,
           canonicalUrl,
-          page.title,
+          pageTitle,
           // The emulator's user switcher is a tool for people: a screenshot shows the page without it.
           previewHideChrome === undefined ? env.EMULATOR?.shellBarScriptUrl : undefined,
         ),

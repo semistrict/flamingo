@@ -15,6 +15,9 @@ export default defineConfig((ctx) => {
       compatibilityDate: "2026-12-04",
       compatibilityFlags: ["nodejs_compat"],
       entrypoint: "./src/server.ts",
+      // Publishing a site puts each of its files into object storage: up to `MAX_SITE_BUILD_FILES`, and
+      // then some. The default is 10,000.
+      limits: { subrequests: 50_000 },
       observability: {
         enabled: true,
         traces: { enabled: true },
@@ -57,6 +60,9 @@ export default defineConfig((ctx) => {
           : { PLATFORM_ADMIN_SECRET: bindings.secret() }),
         // An R2 bucket is shared by name: Previews keep their files out of production's bucket.
         ASSETS_BUCKET: bindings.r2({ name: target === "preview" ? "flamingo-assets-preview" : "flamingo-assets" }),
+        // What each version of a site consists of (`src/site-files/manifest.ts`). The first deploy
+        // creates the namespace. Previews do without: their sites' Durable Objects are asked instead.
+        ...(target === "preview" ? {} : { SITE_MANIFESTS: bindings.kv() }),
         BROWSER: bindings.browser(),
         // Runs `code_execute` code and each database's stored bindings (`flamingo:bindings`) in isolates of their own.
         LOADER: bindings.workerLoader(),

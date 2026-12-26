@@ -5,7 +5,6 @@ import type { Env } from "../src/env.ts";
 import { ServerTiming } from "../src/lib/server-timing.ts";
 import { handleSitePageRequest } from "../src/sites/pages.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
-import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 
 const auth: AuthContext = {
   orgId: "org", uid: "viewer", principalType: "user", issuer: null,
@@ -15,7 +14,7 @@ const auth: AuthContext = {
 
 function siteFixture(contentType: string) {
   const page = {
-    databaseName: "Test", contentType, body: "test", etag: '"v1"', cacheControl: "no-store",
+    databaseName: "Test", contentType, version: { kind: "build", id: "build" },
   };
   const db = {
     resolveSitePage: vi.fn(async () => page),
@@ -51,46 +50,12 @@ describe("hosted site request stages", () => {
     expect(timing.header()).toMatch(/^read;dur=\d+\.\d, total;dur=\d+\.\d$/);
   });
 
-  it("skips HTML metadata for assets, including conditional reads, and rechecks membership", async () => {
-    const { db, org, member, env, serve } = siteFixture("application/javascript");
-    const path = `/sandbox/${await mintSandboxToken(env, auth, "db")}/app.js`;
-    const asset = await serve(path);
-    expect(await asset.text()).toBe("test");
-    expect(asset.headers.get("ETag")).toBe('"v1"');
-    expect(asset.headers.get("Server-Timing")).toMatch(/auth;dur=.*page;dur=.*total;dur=/);
-    const cached = await serve(path, { "If-None-Match": '"v1"' });
-    expect(cached.status).toBe(304);
-    member.getMemberContext.mockResolvedValueOnce(null);
-    expect((await serve(path, { "If-None-Match": '"v1"' })).status).toBe(403);
-    expect(db.resolveSitePage).toHaveBeenCalledTimes(2);
-    expect(org.getOrgThemeState).not.toHaveBeenCalled();
-  });
-
   it("redirects direct site assets without fetching shell metadata", async () => {
     const { org, env, serve } = siteFixture("application/javascript");
     const token = await mintSitePreviewToken(env, { auth, orgId: "org", databaseId: "db", hideChrome: false });
     const response = await serve("/sites/org/db/app.js", { Cookie: `${SITE_PREVIEW_COOKIE}=${token}` });
     expect(response.status).toBe(302);
     expect(org.getOrgThemeState).not.toHaveBeenCalled();
-  });
-
-  it("loads theme for HTML even at a script-like SPA route with zero extension RPCs", async () => {
-    const { org, env, serve } = siteFixture("text/html");
-    const theme = Promise.withResolvers<{ record: null; version: number }>();
-    org.getOrgThemeState.mockReturnValueOnce(theme.promise);
-    const pending = serve(`/sandbox/${await mintSandboxToken(env, auth, "db")}/fallback.js`);
-    theme.resolve({ record: null, version: 3 });
-    const response = await pending;
-    expect(response.headers.get("ETag")).toContain("-t3-pb1");
-    expect(response.headers.get("Server-Timing")).toContain("theme;dur=");
-    expect(response.headers.get("Server-Timing")).not.toContain("extensions;");
-    expect(response.headers.get("Content-Security-Policy")).toContain("connect-src 'none'");
-
-    // Chrome-less preview tokens skip eager page-bridge.js injection and omit -pb1 from the ETag.
-    const chromeless = await serve(`/sandbox/${await mintSandboxToken(env, auth, "db", { hideChrome: true })}/fallback.js`);
-    expect(chromeless.headers.get("ETag")).toContain("-t3\"");
-    expect(chromeless.headers.get("ETag")).not.toContain("-pb1");
-    expect(await chromeless.text()).not.toContain('<script src="/__flamingo/page-bridge.js');
   });
 
   it("overlaps org theme on HTML routes, gates recents write on page authorization, and skips all extension/context RPCs", async () => {

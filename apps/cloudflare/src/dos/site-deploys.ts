@@ -1,4 +1,5 @@
 import { isCommitAncestor, isValidOid, type GitObjectReader } from "@flamingo/core/git";
+import type { SiteVersion } from "../site-files/manifest.ts";
 import { GitMeta, servedBranch, type GitRefs } from "./git-refs.ts";
 import type { UnmovedDeploy } from "./legacy-deploy-ref.ts";
 
@@ -21,10 +22,7 @@ export interface SiteDeploy {
 }
 
 /** What visitors get: a build, the files of a commit, or a deploy of before there were builds. */
-export interface LiveSite {
-  kind: "build" | "commit" | "unmoved-deploy";
-  /** Of the build, or of the commit. */
-  id: string;
+export interface LiveSite extends SiteVersion {
   since: string;
 }
 
@@ -44,7 +42,7 @@ const KEYS = {
 /** The commit that was live before someone went back to a kept build. */
 const LEFT_COMMIT_KEY = "deploy_left_commit";
 
-export function isSameSite(a: LiveSite | null, b: LiveSite | null): boolean {
+export function isSameSite(a: SiteVersion | null, b: SiteVersion | null): boolean {
   return a?.kind === b?.kind && a?.id === b?.id;
 }
 

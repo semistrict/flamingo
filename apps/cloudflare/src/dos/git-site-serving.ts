@@ -6,18 +6,17 @@ import {
   parseJsonc,
   PROJECT_MANIFEST_FILENAMES,
 } from "@flamingo/protocol";
-import { readSiteSettings, siteFileEntries, type SiteFileEntry, type SiteServingSettings } from "./site-serving.ts";
+import type { ServedFiles } from "../site-files/answer.ts";
+import { readSiteSettings, siteFileEntries } from "./site-serving.ts";
 
 /** The site a commit holds: the files of its site directory, and the `site` settings of its `flamingo.jsonc`. */
-export interface CommitSite {
+export interface CommitSite extends ServedFiles {
   /** The commit's root tree: commits with the same one hold the same site. */
   treeOid: string;
   /** Whether `site.build` makes what the site is to serve, so that these files are not all of it. */
   declaresBuild: boolean;
   /** The site's directory, from the project's root: empty when it is all of the project. */
   dir: string;
-  files: ReadonlyMap<string, SiteFileEntry>;
-  settings: SiteServingSettings;
 }
 
 /** `null` when there is no such commit. */

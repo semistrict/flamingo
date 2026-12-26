@@ -19,8 +19,8 @@ export function isLikelyHtmlSiteRoute(route: string): boolean {
 }
 
 /**
- * The file a site serves at `route`: the deployed one, or in the local emulator the one in the
- * project directory (or, with a frontend dev server in front, whatever that one answers).
+ * What the shell needs to know of the page at `route`: the deployed one, or in the local emulator the
+ * one in the project directory (or, with a frontend dev server in front, whatever that one answers).
  */
 export async function resolveServedPage(
   env: Env,
@@ -45,9 +45,6 @@ export async function resolveServedPage(
     pageId: "upstream-dev",
     route: route || "/",
     contentType: "text/html; charset=utf-8",
-    body: "",
-    cacheControl: "private, no-store",
-    etag: '"upstream-dev"',
     hideChrome: false,
     comments: true,
     themeMode: "inherit",

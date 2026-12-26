@@ -1,5 +1,6 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "./env.ts";
+import { liveSandboxToken } from "./sandbox-helper.ts";
 import { applyTestRulesDo } from "./git-site-helper.ts";
 import { describe, expect, it } from "vitest";
 import {
@@ -10,7 +11,6 @@ import {
   RESTORE_WINDOW_MS,
 } from "@flamingo/protocol";
 import type { DatabaseSitePreviewState } from "../src/dos/org-do.ts";
-import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
 import { fakeSsec, useFakeSsec } from "./fake-r2-ssec.ts";
@@ -188,7 +188,7 @@ describe("file encryption", () => {
 
     // Everything still reads back, through the Worker and the site.
     expect((await download(await downloadUrl(dbStub, org.owner, "files/f1", "notes"))).text).toBe(`edited ${CANARY}`);
-    const token = await mintSandboxToken(env, org.owner, databaseId);
+    const token = await liveSandboxToken({ orgId: org.orgId, databaseId });
     const page = await SELF.fetch(`${ORIGIN}/sandbox/${token}/`);
     expect(page.status).toBe(200);
     expect(await page.text()).toContain(`edited ${CANARY}`);
@@ -364,7 +364,7 @@ describe("file encryption", () => {
     );
     expect(buildKeys.length).toBeGreaterThan(0);
     for (const key of buildKeys) await env.ASSETS_BUCKET.delete(key);
-    const token = await mintSandboxToken(env, org.owner, databaseId);
+    const token = await liveSandboxToken({ orgId: org.orgId, databaseId });
     await expectEnvelope(await SELF.fetch(`${ORIGIN}/sandbox/${token}/`), 404, "NOT_FOUND");
 
     // A site preview whose object is gone is rendered again (and stored under the database's key).
@@ -375,12 +375,12 @@ describe("file encryption", () => {
     await expectUnreadableWithoutItsKey((await previewState(org, databaseId))!.sitePreviewKey!);
   });
 
-  it("has browsers revalidate a database's pages and site preview on every use", async () => {
+  it("has browsers revalidate a site's pages and preview on every use, and keep its other files", async () => {
     const caching = async (org: Org, label: string) => {
       const { databaseId, dbStub } = await org.createDatabase(label);
       await populate(org, databaseId, dbStub);
-      const token = await mintSandboxToken(env, org.owner, databaseId);
       const page = async (route: string, headers: Record<string, string> = {}) => {
+        const token = await liveSandboxToken({ orgId: org.orgId, databaseId });
         const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/${route}`, { headers });
         await res.text();
         return { status: res.status, cacheControl: res.headers.get("Cache-Control"), etag: res.headers.get("ETag") };
@@ -389,11 +389,14 @@ describe("file encryption", () => {
       await deployTestSiteDo(
         dbStub,
         org.owner,
-        { "index.html": "<p>home</p>", "cached.html": "<p>cached</p>" },
+        { "index.html": "<p>home</p>", "cached.html": "<p>cached</p>", "app.js": "1" },
         { settings: { cacheControl: "max-age=600" } },
       );
       const cached = await page("cached");
       const revalidated = await page("cached", { "If-None-Match": cached.etag! });
+      const file = await page("app.js");
+      await deployTestSiteDo(dbStub, org.owner, { "index.html": "<p>home</p>", "app.js": "1" }, { settings: { cacheControl: "no-store" } });
+      const notStored = [(await page("")).cacheControl, (await page("app.js")).cacheControl];
       const preview = await renderPreview(org, databaseId);
       const previewHit = await renderPreview(org, databaseId);
       const previewNotModified = await renderOrServeSitePreview({
@@ -407,15 +410,19 @@ describe("file encryption", () => {
       return {
         home,
         cached: cached.cacheControl,
+        file: file.cacheControl,
+        notStored,
         revalidated: [revalidated.status, revalidated.cacheControl],
         preview: [preview.headers.get("Cache-Control"), previewHit.headers.get("Cache-Control")],
         previewNotModified: [previewNotModified.status, previewNotModified.headers.get("Cache-Control")],
       };
     };
-    // A page that asks to be cached is revalidated on every use; one that says nothing is not stored.
+    // Whatever the site asks for, except that a site can ask for nothing to be stored.
     expect(await caching(await setupOrg("caching"), "caching")).toEqual({
-      home: "private, no-store",
+      home: "private, no-cache",
       cached: "private, no-cache",
+      file: "private, max-age=31536000, immutable",
+      notStored: ["private, no-store", "private, no-store"],
       revalidated: [304, "private, no-cache"],
       preview: ["private, no-cache", "private, no-cache"],
       previewNotModified: [304, "private, no-cache"],
@@ -430,8 +437,8 @@ describe("file encryption", () => {
     await write("one");
     const checkpoint = await dbStub.createCheckpoint(org.owner, "one");
     await write("two");
-    const token = await mintSandboxToken(env, org.owner, databaseId);
     const page = async (headers: Record<string, string> = {}) => {
+      const token = await liveSandboxToken({ orgId: org.orgId, databaseId });
       const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/notes.txt`, { headers });
       return { status: res.status, text: await res.text(), etag: res.headers.get("ETag")! };
     };

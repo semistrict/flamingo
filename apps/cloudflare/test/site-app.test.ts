@@ -83,8 +83,7 @@ describe("pushing an app", () => {
     const page = await site.open("");
     expect(page.headers.get("Cache-Control")).toBe("private, no-cache");
     const etag = page.headers.get("ETag")!;
-    const token = /\/sandbox\/([^"/]+)\//.exec(await page.text())![1]!;
-    const again = () => SELF.fetch(`${ORIGIN}/sandbox/${token}/`, { headers: { "If-None-Match": etag } });
+    const again = () => site.open("", { "If-None-Match": etag });
     expect((await again()).status).toBe(304);
     // Files of a build are named after their contents, so that a page changes with its app.
     const more = { files: { "assets/more.js": "export default () => \"More\";" }, settings: { app: { entry: "assets/more.js", modules: ["assets/more.js"], styles: [] } } };

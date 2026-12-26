@@ -1,8 +1,11 @@
 import { FlamingoError } from "@flamingo/protocol";
 import type { ResolvedSitePage } from "../dos/database-do.ts";
 import type { Env } from "../env.ts";
+import { ServerTiming } from "../lib/server-timing.ts";
 import { resolvePrimaryOrigin } from "../lib/site-url.ts";
 import { databaseStub } from "../sites/pages/shared.ts";
+import { resolvePageTitle } from "../sites/pages/stored-text.ts";
+import { loadTheme } from "../sites/pages/theme.ts";
 import { shellConfigFor } from "../sites/pages/shell-config.ts";
 import { parseSiteRoute, resolveSlugSiteTarget, type ResolvedSiteTarget } from "../sites/routing.ts";
 import { mintSandboxToken } from "../sites/sandbox-token.ts";
@@ -35,18 +38,33 @@ function noSuchPage(): FlamingoError {
 
 export async function openEmbeddedPage(
   env: Env,
-  input: { url: unknown; credential: string; origin: string },
+  input: { url: unknown; credential: string; origin: string; ctx?: ExecutionContext },
 ): Promise<OpenedEmbed> {
   const site = await siteAt(env, input.url, input.origin);
   if (!site) throw noSuchPage();
   const auth = await resolveEmbedAuth(env, input.credential, site);
-  const [{ page, route }, viewerName] = await Promise.all([resolvePage(env, site, auth), resolveViewerName(env, auth)]);
-  // The page's files outlast the grant they were opened with, as its next grants do not reload it.
-  const filesFor = { ...auth, expiresAt: null };
-  const sandboxBase = `/sandbox/${await mintSandboxToken(env, filesFor, site.databaseId, { hideChrome: true, embed: true })}`;
+  const request = { origin: input.origin, ctx: input.ctx };
+  const [{ page, route }, viewerName, theme] = await Promise.all([
+    resolvePage(env, site, auth),
+    resolveViewerName(env, auth),
+    loadTheme(env, site.orgId, request, new ServerTiming()),
+  ]);
+  const [token, title] = await Promise.all([
+    mintSandboxToken(env, {
+      orgId: site.orgId,
+      databaseId: site.databaseId,
+      version: page.version ?? null,
+      siteName: page.databaseName,
+      themeVersion: theme.version,
+      hideChrome: true,
+      embed: true,
+    }),
+    resolvePageTitle(env, page, { url: input.origin, ctx: input.ctx }),
+  ]);
+  const sandboxBase = `/sandbox/${token}`;
   return {
     config: shellConfigFor({ origin: input.origin, site, page, auth, viewerName, sandboxBase, chrome: false }),
-    title: page.title ?? null,
+    title: title ?? null,
     route,
     sandboxUrl: `${sandboxBase}/${route}`,
   };

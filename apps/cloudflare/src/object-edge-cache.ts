@@ -16,8 +16,8 @@ import { evaluatePreconditions, ifRangeMatches } from "./object-response.ts";
  *   `ReadableStream.tee()` or `response.clone()`, avoiding Worker isolate memory / tee buffer
  *   limits on >100 MiB binaries: instead, a single coalesced background `store.get(ref)` streams
  *   straight from R2 into `cache.put()` via `ctx.waitUntil`.
- * - Callers always enforce authentication, token validation, and `DatabaseDO` access checks
- *   before consulting this cache; client-facing `Cache-Control` stays `private, no-cache`.
+ * - Callers always check the request first: a download's token with its `DatabaseDO`, a site file's
+ *   sealed token by itself. The `Cache-Control` clients get is the caller's, and never `public`.
  */
 
 const EDGE_OBJECT_CACHE_PREFIX = "/__flamingo_cache/objects/";

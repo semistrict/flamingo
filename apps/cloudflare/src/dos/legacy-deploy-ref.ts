@@ -18,7 +18,8 @@ import type { DbMeta } from "./database-lifecycle.ts";
 import type { GitRefs } from "./git-refs.ts";
 import type { SiteBuilds, SiteBuildSourceFile } from "./site-builds.ts";
 import type { SiteDeploys } from "./site-deploys.ts";
-import { readSiteSettings, siteFileEntries, type SiteIndex, type SiteServingSettings } from "./site-serving.ts";
+import type { SiteServingSettings } from "../site-files/answer.ts";
+import { readSiteSettings, siteFileEntries, type SiteIndex } from "./site-serving.ts";
 
 /**
  * Before sites had builds, `flamingo deploy` committed what a site serves to a ref of its Git
@@ -110,16 +111,14 @@ export class LegacyDeployRef {
   }
 
   /** The files of a deploy that is not a build yet, as the site serves them. */
-  async readSite(commitOid: string, updatedAt: string): Promise<SiteIndex | null> {
+  async readSite(commitOid: string): Promise<SiteIndex | null> {
     const { gitObjects } = this.#deps;
     const commit = await readDeployCommit(gitObjects, commitOid);
     return (
       commit && {
-        revision: commitOid,
-        updatedAt,
         settings: commit.settings,
         files: siteFileEntries([...commit.files].map(([path, contentId]) => ({ path, contentId })), { app: false }),
-        locate: (oid) => gitObjects.locateBlob(oid),
+        object: (oid) => gitObjects.servedBlob(oid),
       }
     );
   }

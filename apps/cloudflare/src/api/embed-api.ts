@@ -12,7 +12,12 @@ const MAX_BODY_BYTES = 16 * 1024;
  * Pages shown inside other apps: access for the viewer an app's trusted issuer vouches for, and
  * opening the page. Nothing here reads cookies: everything a frame calls goes by what it sends.
  */
-export async function handleEmbedRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
+export async function handleEmbedRequest(
+  request: Request,
+  env: Env,
+  url: URL,
+  ctx?: ExecutionContext,
+): Promise<Response | null> {
   if (request.method !== "POST") return null;
   if (url.pathname === EMBED_GRANT_PATH) {
     const { organization, origin, assertion } = await readBody(request);
@@ -21,7 +26,8 @@ export async function handleEmbedRequest(request: Request, env: Env, url: URL): 
   if (url.pathname === EMBED_OPEN_PATH) {
     const credential = request.headers.get(EMBED_CREDENTIAL_HEADER);
     if (!credential) throw new FlamingoError("UNAUTHENTICATED", "Nobody has vouched for this page's viewer.");
-    return answer(await openEmbeddedPage(env, { url: (await readBody(request)).url, credential, origin: url.origin }));
+    const page = await readBody(request);
+    return answer(await openEmbeddedPage(env, { url: page.url, credential, origin: url.origin, ctx }));
   }
   return null;
 }

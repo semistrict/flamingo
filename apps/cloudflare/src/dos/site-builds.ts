@@ -65,7 +65,7 @@ export interface GoLiveOptions {
 export interface SiteBuildsDeps {
   sql: SqlStorage;
   transactionSync<T>(fn: () => T): T;
-  contents: Pick<StoredContents, "storeAll" | "locate">;
+  contents: Pick<StoredContents, "storeAll" | "object">;
   objects: Pick<DatabaseObjects, "queueDeletesSync">;
   access: Pick<SiteCodeAccess, "assertRead" | "assertWrite">;
   deploys: SiteDeploys;
@@ -308,21 +308,22 @@ export class SiteBuilds {
 
   /* ----------------------------- Serving ----------------------------- */
 
-  /** The files of build `buildId`, as the site serves them. */
-  indexSync(buildId: string, updatedAt: string): SiteIndex {
-    const { settings } = this.#buildSync(buildId);
+  /** The files of build `buildId`, as the site serves them; `null` when it is not kept. */
+  indexSync(buildId: string): SiteIndex | null {
+    const build = this.#rows.getSync(buildId);
+    if (!build) return null;
     return {
-      revision: buildId,
-      updatedAt,
-      settings: readSiteSettings(settings),
+      settings: readSiteSettings(build.settings),
       files: siteFileEntries(
         this.#rows.filesSync(buildId).map(({ path, hash }) => ({ path, contentId: hash })),
-        { app: settings.app !== undefined },
+        { app: build.settings.app !== undefined },
       ),
-      locate: async (hash) => {
-        const row = this.#rows.contentSync(hash);
-        return row && this.#deps.contents.locate(row);
-      },
+      object: (hash) =>
+        this.#deps.contents.object({
+          objectName: contentObjectName(hash),
+          rowSync: () => this.#rows.contentSync(hash),
+          recordObjectSync: (objectKey, keyId) => this.#rows.recordObjectSync(hash, objectKey, keyId),
+        }),
     };
   }
 
@@ -361,6 +362,7 @@ export class SiteBuilds {
     });
   }
 
+  /** All of them go to object storage: visitors get them from there, without asking this Durable Object. */
   #storeContents(
     buildId: string,
     contents: ReadonlyArray<{ hash: string; content: Uint8Array }>,
@@ -369,7 +371,7 @@ export class SiteBuilds {
     const unknown = contents.filter(({ hash }) => !this.#rows.hasContentSync(hash));
     return this.#deps.contents.storeAll(unknown, {
       ignoreQuota,
-      objectName: ({ hash }) => `builds/${hash}`,
+      objectName: ({ hash }) => contentObjectName(hash),
       // Contents belong to a build that lists them: without it, nothing would ever delete them.
       assertSync: () => void this.#buildSync(buildId),
       insertSync: ({ hash, content }, stored, now) =>
@@ -426,6 +428,8 @@ export class SiteBuilds {
     };
   }
 }
+
+const contentObjectName = (hash: string) => `builds/${hash}`;
 
 type HashedSourceFile = SiteBuildSourceFile & { hash: string; size: number };
 

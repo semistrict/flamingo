@@ -4,9 +4,9 @@ import {
   type GitObjectReader,
   type GitObjectType,
 } from "@flamingo/core/git";
-import { RESTORE_WINDOW_MS } from "@flamingo/protocol";
+import { RESTORE_WINDOW_MS, type StoredObjectRef } from "@flamingo/protocol";
 import type { DatabaseObjects } from "./database-objects.ts";
-import type { LocatedContent, StoredContentRow, StoredContents } from "./stored-contents.ts";
+import { INLINE_CONTENT_MAX_BYTES, type StoredContentRow, type StoredContents } from "./stored-contents.ts";
 
 export const GIT_OBJECTS_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS _git_objects (
@@ -28,12 +28,15 @@ type GitObjectRow = StoredContentRow & { oid: string; type: GitObjectType };
 export interface GitObjectsDeps {
   sql: SqlStorage;
   transactionSync<T>(fn: () => T): T;
-  contents: Pick<StoredContents, "storeAll" | "locate" | "read">;
+  contents: Pick<StoredContents, "storeAll" | "object" | "read">;
   objects: Pick<DatabaseObjects, "queueDeletesSync">;
   recordStorageFreedSync(bytes: number): void;
 }
 
-/** The objects of a site's Git repository: inline in `_git_objects`, or in object storage when large. */
+/**
+ * The objects of a site's Git repository: inline in `_git_objects`, or in object storage when large.
+ * Blobs the site serves as they are are in object storage whatever their size.
+ */
 export class GitObjects implements GitObjectReader {
   readonly #deps: GitObjectsDeps;
   /** Writers under way, and how many there have ever been. */
@@ -71,10 +74,22 @@ export class GitObjects implements GitObjectReader {
     return new Map(rows.map((row) => [row.oid, Number(row.size)]));
   }
 
-  /** Where the content of blob `oid` is, for serving it; `null` when there is no such blob. */
-  async locateBlob(oid: string): Promise<LocatedContent | null> {
-    const row = this.#rowSync(oid);
-    return row?.type === "blob" ? this.#deps.contents.locate(row) : null;
+  /** The object in object storage that holds blob `oid`, for serving it; `null` when there is no such blob. */
+  async servedBlob(oid: string): Promise<StoredObjectRef | null> {
+    return this.#deps.contents.object({
+      objectName: `git/${oid}`,
+      rowSync: () => {
+        const row = this.#rowSync(oid);
+        return row?.type === "blob" ? row : null;
+      },
+      recordObjectSync: (objectKey, keyId) =>
+        this.#deps.sql.exec(
+          "UPDATE _git_objects SET object_key = ?, object_key_id = ? WHERE oid = ? AND object_key IS NULL",
+          objectKey,
+          keyId,
+          oid,
+        ).rowsWritten > 0,
+    });
   }
 
   /** Run `write`, keeping every object it stores until it ends: until then, no ref may lead to them. */
@@ -96,6 +111,7 @@ export class GitObjects implements GitObjectReader {
     }
     if (missing.size === 0) return;
     await this.#deps.contents.storeAll([...missing.values()], {
+      inlineMaxBytes: INLINE_CONTENT_MAX_BYTES,
       objectName: ({ oid }) => `git/${oid}`,
       insertSync: ({ oid, type, content }, stored, now) =>
         this.#deps.sql.exec(

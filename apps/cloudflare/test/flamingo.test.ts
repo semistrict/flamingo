@@ -1032,7 +1032,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     const pageRes = await SELF.fetch(`https://flamingo.test${config.sandboxBase}/`);
     expect(pageRes.status).toBe(200);
     expect(pageRes.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
-    expect(pageRes.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(pageRes.headers.get("Cache-Control")).toBe("private, no-cache");
     expect(pageRes.headers.get("Access-Control-Allow-Origin")).toBe("*");
     const sandboxCsp = pageRes.headers.get("Content-Security-Policy")!;
     expect(sandboxCsp).toMatch(/^sandbox allow-scripts allow-forms allow-modals; /);
@@ -1050,10 +1050,11 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     expect(pageHtml).toContain("unhandledrejection");
     expect(pageHtml.endsWith("<h1>Flamingo Site</h1><script src='./app.js'></script>")).toBe(true);
 
-    // The sandbox URL re-checks the viewer on every request: losing access to the database ends it.
+    // The files of a page stay with whoever has its URL, but losing access to the site ends everything else.
     const endUserMember = env.MEMBER_DO.getByName(doNames.member(ctx.orgId, ctx.endUserId));
     await endUserMember.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], siteGrants: ["db_other"] });
-    expect((await SELF.fetch(`https://flamingo.test${config.sandboxBase}/`)).status).toBe(403);
+    expect((await SELF.fetch(`https://flamingo.test${config.sandboxBase}/`)).status).toBe(200);
+    expect((await SELF.fetch(siteUrl, { headers: authHeaders })).status).toBe(403);
     await endUserMember.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], siteGrants: ["*"] });
 
     const jsRes = await SELF.fetch(`https://flamingo.test${config.sandboxBase}/app.js`);
@@ -1067,7 +1068,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     expect(shellJsRes.status).toBe(302);
     expect(shellJsRes.headers.get("Location")).toMatch(/^\/sandbox\/[\w-]+\.[\w-]+\/app\.js$/);
 
-    // A forged or expired sandbox token asks the shell to reload (and mint a fresh one).
+    // A forged sandbox token asks the shell to reload (and mint a fresh one).
     const forgedRes = await SELF.fetch(`https://flamingo.test/sandbox/AAAA.BBBB/`);
     expect(forgedRes.status).toBe(403);
     expect(await forgedRes.text()).toContain("flamingo:sandbox-expired");
@@ -1594,10 +1595,13 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const legacyPage = await SELF.fetch(`https://flamingo.test${legacyCfg.sandboxBase}/legacy`);
       expect(legacyPage.status).toBe(200);
       expect(legacyPage.headers.get("Cache-Control")).toBe("private, no-cache");
-      // Even with `allow read: if true`, revoking a member's siteGrants immediately blocks their sandbox URL.
+      // Even with `allow read: if true`, revoking a member's siteGrants immediately blocks the site.
       const memberDo = env.MEMBER_DO.getByName(doNames.member(ctx.orgId, ctx.endUserId));
       await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], siteGrants: ["db_other"] });
-      expect((await SELF.fetch(`https://flamingo.test${legacyCfg.sandboxBase}/legacy`)).status).toBe(403);
+      const revokedShell = await SELF.fetch(`https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}/legacy`, {
+        headers: { Authorization: `Bearer ${ctx.endUserKey}` },
+      });
+      expect(revokedShell.status).toBe(403);
       await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], siteGrants: ["*"] });
       // Built-in comment documents cannot use $onDelete 'cascade'.
       await expect(

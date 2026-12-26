@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { runScheduledTasksNow } from "./encryption-helpers.ts";
 import { useFakeSsec } from "./fake-r2-ssec.ts";
+import { INLINE_CONTENT_MAX_BYTES } from "../src/dos/stored-contents.ts";
 import { exhaustStorage, large, openSite, type TestSite } from "./site-builds-helper.ts";
 
 useFakeSsec();
@@ -89,6 +90,8 @@ describe("a site that cannot be moved", () => {
       const { store } = (instance as unknown as { objects: { store: { put(...args: unknown[]): Promise<unknown> } } }).objects;
       const put = store.put;
       store.put = (...args) => {
+        const { sizeBytes } = args[2] as { sizeBytes: number };
+        if (sizeBytes <= INLINE_CONTENT_MAX_BYTES) return put.apply(store, args);
         storage.attempts += 1;
         return storage.isDown ? Promise.reject(new Error("storage is down")) : put.apply(store, args);
       };

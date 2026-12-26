@@ -1,5 +1,6 @@
 import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "./env.ts";
+import { liveSandboxToken } from "./sandbox-helper.ts";
 import { applyTestRulesDo } from "./git-site-helper.ts";
 import { describe, expect, it } from "vitest";
 import {
@@ -13,7 +14,6 @@ import {
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import { DEFAULT_RULES_SOURCE, sha256Hex } from "@flamingo/core";
-import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 import { ORIGIN, rejection, restartFromStorage, setupOrg, type DbStub } from "./encryption-helpers.ts";
 import { deployTestSiteDo } from "./git-site-helper.ts";
 
@@ -183,7 +183,7 @@ describe("files and the restore window", () => {
       if (init.method !== "HEAD") expect((await envelope(res)).error).toMatchObject({ code: "NOT_FOUND" });
     }
     expect(await rejection(dbStub.readRecordAssetText(org.owner, { path: "files/f", field: "file" }))).toMatchObject({ code: "NOT_FOUND" });
-    const token = await mintSandboxToken(env, org.owner, databaseId);
+    const token = await liveSandboxToken({ orgId: org.orgId, databaseId });
     expect(await envelope(await SELF.fetch(`${ORIGIN}/sandbox/${token}/`))).toEqual({
       status: 404,
       error: expect.objectContaining({ code: "NOT_FOUND", hint: expect.stringContaining("flamingo deploy") }),
