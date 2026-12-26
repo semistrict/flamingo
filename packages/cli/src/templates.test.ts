@@ -30,6 +30,8 @@ async function run(args: string[]) {
   return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
 }
 
+const templates = await listTemplates();
+
 describe("flamingo init --template", () => {
   it("lists every template with a line on each, starters first", async () => {
     const { code, stdout } = await run(["init", "--list-templates"]);
@@ -42,21 +44,17 @@ describe("flamingo init --template", () => {
     for (const line of lines) expect(line).toMatch(/^[a-z-]+ {2,}\S.{10,}/);
   });
 
-  it("makes a valid project of its own from every template", async () => {
-    await Promise.all(
-      (await listTemplates()).map(async ({ name }) => {
-        const dir = join(tmpDir, name);
-        await initProject(dir, { name: `my "${name}"`, template: name });
-        const manifest = parseJsonc<Record<string, unknown>>(await readFile(join(dir, "flamingo.jsonc"), "utf8"));
-        expect(manifest, name).toMatchObject({ name: `my "${name}"` });
-        // The template's description is not the new project's.
-        expect(manifest, name).not.toHaveProperty("description");
-        const validation = await validateProjectOffline(dir);
-        expect(validation.rules, name).toMatchObject({ valid: true });
-        const { seedPath } = await loadProject(dir);
-        if (seedPath) expect((await loadSeedDocuments(seedPath)).length, name).toBeGreaterThan(0);
-      }),
-    );
+  it.each(templates)("makes a valid project of its own from $name", async ({ name }) => {
+    const dir = join(tmpDir, name);
+    await initProject(dir, { name: `my "${name}"`, template: name });
+    const manifest = parseJsonc<Record<string, unknown>>(await readFile(join(dir, "flamingo.jsonc"), "utf8"));
+    expect(manifest).toMatchObject({ name: `my "${name}"` });
+    // The template's description is not the new project's.
+    expect(manifest).not.toHaveProperty("description");
+    const validation = await validateProjectOffline(dir);
+    expect(validation.rules).toMatchObject({ valid: true });
+    const { seedPath } = await loadProject(dir);
+    if (seedPath) expect((await loadSeedDocuments(seedPath)).length).toBeGreaterThan(0);
   });
 
   it("starts a page that stores nothing without a collection anyone can write", async () => {
