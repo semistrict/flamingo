@@ -1,5 +1,6 @@
 import { watch, type FSWatcher } from "node:fs";
 import { stat } from "node:fs/promises";
+import { basename } from "node:path";
 
 /** What a watcher looks at each time something changes. */
 export interface WatchedState {
@@ -16,7 +17,7 @@ export interface WatchedState {
 export class ChangeWatcher {
   readonly #look: () => Promise<WatchedState>;
   readonly #onChange: (revision: string) => Promise<void>;
-  /** By path and inode: a directory that was replaced is another one. */
+  /** By path and inode: a directory that was replaced is another one. Once deleted it is gone from here, as Linux soon gives its inode to the next. */
   readonly #watchers = new Map<string, FSWatcher>();
   #revision: string | null = null;
   #looking = false;
@@ -67,6 +68,11 @@ export class ChangeWatcher {
     if (!isFirst && !this.#closed) await this.#onChange(revision);
   }
 
+  #stopWatching(key: string, watcher: FSWatcher): void {
+    watcher.close();
+    if (this.#watchers.get(key) === watcher) this.#watchers.delete(key);
+  }
+
   /** Watch these directories and no others. True when some were not watched before. */
   async #watchOnly(directories: readonly string[]): Promise<boolean> {
     const wanted = new Map<string, string>();
@@ -76,15 +82,15 @@ export class ChangeWatcher {
     }
     if (this.#closed) return false;
     for (const [key, watcher] of this.#watchers) {
-      if (wanted.has(key)) continue;
-      watcher.close();
-      this.#watchers.delete(key);
+      if (!wanted.has(key)) this.#stopWatching(key, watcher);
     }
     let added = false;
     for (const [key, directory] of wanted) {
       if (this.#watchers.has(key)) continue;
       try {
-        const watcher = watch(directory, () => {
+        const watcher = watch(directory, (event, name) => {
+          // Its own name: the directory itself was deleted or moved.
+          if (event === "rename" && name === basename(directory)) this.#stopWatching(key, watcher);
           // What fails is reading a file that has just gone, and that is another change.
           this.#update().catch(() => {});
         });

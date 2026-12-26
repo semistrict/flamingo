@@ -368,7 +368,8 @@ test("templates/workspace-calendar: explains setup and renders a read-only agend
   await expect(page.locator("flamingo-access-modal")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.locator("flamingo-access-modal")).toBeHidden();
-  await expect(site.locator("#week li")).toHaveCount(7);
+  const week = site.getByRole("list", { name: "Next seven days" }).getByRole("listitem");
+  await expect(week).toHaveCount(7);
   await expect(site.getByRole("button", { name: "Connect Google Calendar" })).toBeHidden();
   await page.route("**/apis", route => route.fulfill({ json: { apis: [
     { id: "agenda", auth: "oauth2", tokens: "viewer", connected: true, grantState: "ready", hosts: ["calendarmcp.googleapis.com"] },
@@ -390,7 +391,7 @@ test("templates/workspace-calendar: explains setup and renders a read-only agend
   await expect(site.locator("article")).toHaveCount(2);
   await expect(site.locator("article").first()).toContainText("All dayPlanning day");
   await expect(site.locator("article").last()).toContainText("Lunch");
-  await expect(site.locator("#week li").first()).toContainText("Lunch");
+  await expect(week.first()).toContainText("Lunch");
   await expect(site.getByText("Sample", { exact: true })).toHaveCount(0);
   // What changes in the calendar shows when it is asked again.
   lunch = "Late lunch";
