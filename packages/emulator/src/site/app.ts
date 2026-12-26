@@ -24,23 +24,53 @@ export interface LocalApp {
   files: SiteListing["files"];
 }
 
+/** When files are saved during every build, what this many of them make has to do. */
+const MAX_BUILDS = 5;
+
+interface Build {
+  /** What it was made from. */
+  key: string;
+  app: Promise<LocalApp>;
+  /** Whether the files were the same when it was done. A build reads them for a while, and one may be half-saved then. */
+  isWhole: Promise<boolean>;
+}
+
 /** Builds a site directory's app when asked for it, and anything has changed since it was last asked for. */
 export class LocalAppBuilder {
-  #last: { key: string; app: Promise<LocalApp> } | null = null;
+  #last: Build | null = null;
 
   /** The app, or null when the directory holds none. */
   async build(directory: SiteDirectory, options: LocalAppOptions): Promise<LocalApp | null> {
-    const listing = await listSiteFiles(directory);
-    if (!findSiteAppEntry(listing.files.keys())) return null;
-    const key = JSON.stringify([listing.revision, options]);
-    if (this.#last?.key !== key) this.#last = { key, app: buildLocalApp(directory, listing, options) };
-    try {
-      return await this.#last.app;
-    } catch (err) {
-      // A file that went away meanwhile, for one: what is there next time is another matter.
-      this.#last = null;
-      throw err;
+    for (let builds = 1; ; builds++) {
+      const listing = await listSiteFiles(directory);
+      if (!findSiteAppEntry(listing.files.keys())) return null;
+      const build = this.#buildOf(directory, listing, options);
+      try {
+        const app = await build.app;
+        if ((await build.isWhole) || builds === MAX_BUILDS) return app;
+      } catch (err) {
+        // A file that went away meanwhile, for one: what is there next time is another matter.
+        this.#forget(build);
+        throw err;
+      }
+      this.#forget(build);
     }
+  }
+
+  /** The last build, if it is of these files, or a new one. */
+  #buildOf(directory: SiteDirectory, listing: SiteListing, options: LocalAppOptions): Build {
+    const key = JSON.stringify([listing.revision, options]);
+    if (this.#last?.key === key) return this.#last;
+    const app = buildLocalApp(directory, listing, options);
+    const isWhole = app.then(
+      async () => (await listSiteFiles(directory)).revision === listing.revision,
+      () => false,
+    );
+    return (this.#last = { key, app, isWhole });
+  }
+
+  #forget(build: Build): void {
+    if (this.#last === build) this.#last = null;
   }
 }
 
