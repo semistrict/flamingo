@@ -147,7 +147,7 @@ const recordsExportCommand: CliCommand = {
 const recordsImportCommand: CliCommand = {
   path: ["records", "import"],
   category: "Records",
-  summary: "Import records from CSV, NDJSON, JSON array, or seed.json (or - for stdin)",
+  summary: "Import records from CSV, NDJSON, JSON array, or seed.jsonc (or - for stdin)",
   supportsDryRun: true,
   positionals: [{ name: "file" }],
   options: {

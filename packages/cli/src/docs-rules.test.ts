@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { compileRules, prepareRulesBundle } from "@flamingo/core";
-import { parseCollectionPath, parseDocumentPath, parseJsonc } from "@flamingo/protocol";
+import { parseCollectionPath, parseDocumentPath, parseSeedFile } from "@flamingo/protocol";
 import { buildEmbeddedDocsJson } from "../scripts/sync-docs.ts";
 
 /** Every ```rules block in the developer docs and the user guides must compile. */
@@ -34,9 +34,7 @@ describe("documented rules", () => {
 
 describe("templates/agent-board template source", () => {
   const dir = new URL("../../../templates/agent-board/", import.meta.url).pathname;
-  const seed = parseJsonc(readFileSync(join(dir, "seed.jsonc"), "utf8")) as {
-    documents: Array<{ collection: string; id: string; data: Record<string, unknown> }>;
-  };
+  const seed = parseSeedFile(readFileSync(join(dir, "seed.jsonc"), "utf8"), "seed.jsonc");
 
   it("has rules that form a valid bundle", () => {
     const rules = readFileSync(join(dir, "flamingo.rules"), "utf8");
@@ -45,7 +43,7 @@ describe("templates/agent-board template source", () => {
   });
 
   it("seeds documents at valid paths, without $identity values", () => {
-    for (const doc of seed.documents) {
+    for (const doc of seed) {
       parseCollectionPath(doc.collection);
       parseDocumentPath(`${doc.collection}/${doc.id}`);
       expect(JSON.stringify(doc.data)).not.toContain("$identity");
@@ -53,9 +51,9 @@ describe("templates/agent-board template source", () => {
   });
 
   it("seeds no reply or task without what it belongs to, and no task that waits for one that is not there", () => {
-    const paths = new Set(seed.documents.map((doc) => `${doc.collection}/${doc.id}`));
-    expect(paths.size).toBe(seed.documents.length);
-    for (const { collection, data } of seed.documents) {
+    const paths = new Set(seed.map((doc) => `${doc.collection}/${doc.id}`));
+    expect(paths.size).toBe(seed.length);
+    for (const { collection, data } of seed) {
       const parent = collection.split("/").slice(0, -1).join("/");
       if (parent) expect(paths).toContain(parent);
       for (const { $ref } of (data.dependsOn as { $ref: string }[] | undefined) ?? []) expect(paths).toContain($ref);

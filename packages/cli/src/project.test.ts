@@ -156,9 +156,9 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
       join(projectDir, "seed.jsonc"),
       `// Initial seed data
 {
-  "documents": [
-    { "collection": "channels", "id": "general", "data": { "title": "General" } },
-  ],
+  "channels": {
+    "general": { "title": "General" },
+  },
 }
 `,
     );

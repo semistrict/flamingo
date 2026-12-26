@@ -99,7 +99,7 @@ writeFileSync("dist/bundle.js", "import { createSiteClient } from '/__flamingo/c
     );
     writeFileSync(
       join(projectDir, "seed.jsonc"),
-      JSON.stringify([{ collection: "items", id: "welcome", data: { title: "Seeded item" } }]),
+      JSON.stringify({ items: { welcome: { title: "Seeded item" } } }),
       "utf8",
     );
 
@@ -144,7 +144,7 @@ createServer((_, res) => res.setHeader("Content-Type", "text/html").end("<!docty
       const dir = makeTempDir("flamingo-proj-");
       const upstream = `http://localhost:${await freePort()}`;
       writeFileSync(join(dir, "server.mjs"), SERVER);
-      writeFileSync(join(dir, "seed.jsonc"), `[{ "collection": "items", "data": {} }]`);
+      writeFileSync(join(dir, "seed.jsonc"), `{ "items": [{}] }`);
       // As in a fresh clone, site.build has not made the site's directory yet.
       writeFileSync(
         join(dir, "flamingo.jsonc"),
