@@ -35,7 +35,7 @@ function findProviders(search: string, category: ProviderCategory): Provider[] {
       ...provider.hosts,
       provider.oauth ? "oauth oauth2" : "",
       provider.service ? `api key token ${provider.service.label}` : "",
-      provider.awsOidc ? "oidc keyless sigv4 iam sts aws_oidc zero static keys" : "",
+      provider.aws ? "oidc keyless sigv4 iam sts role access key id secret aws_oidc aws_access_key" : "",
     ]
       .join(" ")
       .toLowerCase();

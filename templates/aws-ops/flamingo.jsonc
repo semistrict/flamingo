@@ -1,7 +1,7 @@
 // Its bindings need a deployed site: npx @semistrict/flamingo deploy --create --seed
 {
   "name": "AWS Ops",
-  "description": "An AWS dashboard with no stored keys: service health, Lambda metrics, spend, S3 and EC2.",
+  "description": "An AWS dashboard: service health, Lambda metrics, spend, S3 and EC2.",
   "indexedFields": [
     { "match": "aws_services/{serviceId}", "fields": ["region", "status"] },
     { "match": "aws_lambdas/{fnId}", "fields": ["region", "runtime"] },
@@ -9,8 +9,8 @@
     { "match": "aws_buckets/{bucketId}", "fields": ["region"] },
     { "match": "aws_instances/{instanceId}", "fields": ["region", "state"] },
   ],
-  // Keyless AWS OIDC connection: Flamingo exchanges a short-lived workload OIDC JWT via STS
-  // and signs AWS API requests with SigV4 — zero static access keys anywhere.
+  // The organization's AWS connection: an IAM role that trusts Flamingo (no stored key), or an access key.
+  // Flamingo signs each request to AWS with it; this site never sees a credential.
   "apis": {
     "aws": {
       "name": "AWS Read-Only Ops",

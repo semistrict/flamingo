@@ -204,6 +204,12 @@
     background-repeat: no-repeat;
   }
 
+  /* In a frame of another Flamingo page, whose own surface shows through (`staticData.framed`). */
+  html:has(> body[data-framed]),
+  body[data-framed] {
+    background: transparent;
+  }
+
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;

@@ -14,8 +14,10 @@ export interface ProviderOAuth extends ResolvedOAuthConfig {
   };
 }
 
-export interface ProviderAwsOidc {
+/** AWS signs each request instead of taking a token: with a role's temporary credentials, or an access key. */
+export interface ProviderAws {
   defaultRegion: string;
+  /** The audience of the OIDC token a keyless connection assumes its role with. */
   defaultAudience: string;
 }
 
@@ -26,8 +28,8 @@ export interface ApiProvider {
   hosts: string[];
   oauth?: ProviderOAuth;
   service?: { label: string; field: string; valuePrefix?: string; secretPlaceholder?: string };
-  awsOidc?: ProviderAwsOidc;
-  setup: { oauth?: string; service?: string; awsOidc?: string };
+  aws?: ProviderAws;
+  setup: { oauth?: string; service?: string; awsOidc?: string; awsAccessKey?: string };
   probe?: ProviderRequest;
   /** Optional probe used for service-key credentials (e.g. API tokens that cannot call a user-only endpoint). */
   serviceProbe?: ProviderRequest;
@@ -192,12 +194,13 @@ const providers = [
       "ecs.us-east-1.amazonaws.com",
       "sqs.us-east-1.amazonaws.com",
     ],
-    awsOidc: {
+    aws: {
       defaultRegion: "us-east-1",
       defaultAudience: "sts.amazonaws.com",
     },
     setup: {
       awsOidc: "https://console.aws.amazon.com/iam/home#/roles",
+      awsAccessKey: "https://console.aws.amazon.com/iam/home#/users",
     },
     allowedRequestHeaders: [
       "x-amz-target",
@@ -238,7 +241,7 @@ export function matchProviderByHosts(hosts: readonly string[]): Provider | undef
   return PROVIDER_CATALOG.find(provider =>
     hosts.every(host => {
       const lower = host.toLowerCase();
-      return provider.hosts.includes(lower) || (!!provider.awsOidc && isAwsServiceEndpointHost(lower));
+      return provider.hosts.includes(lower) || (!!provider.aws && isAwsServiceEndpointHost(lower));
     }),
   );
 }

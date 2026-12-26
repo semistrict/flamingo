@@ -105,7 +105,7 @@ export function approveGrant(
   return storage.transactionSync(() => {
     const sql = storage.sql;
     const current = readConnectionRow(sql, name)?.connection;
-    if (!current) denied("Set up this organization connection in Settings before approving access.");
+    if (!current) denied("Set up this organization connection before approving access.");
     if (current.suspended) denied("Resume this connection before granting access.");
     const isAdmin = Boolean(auth.member?.roles.includes("admin"));
     if (!isAdmin && !current.maintainers.includes(uid)) {

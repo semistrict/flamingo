@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import {
+  isAwsRegistration,
   matchProviderByHosts,
   type ConnectionChange,
   type ConnectionRegistration as Registration,
@@ -20,6 +21,7 @@ import {
 } from "./connections/agent-instructions";
 import { AwsOidcFields } from "./connections/aws-oidc-fields";
 import {
+  authKindsFor,
   AWS_REGION_OPTIONS,
   defaultKindForProvider,
   deriveConnectionSetupFields,
@@ -34,6 +36,7 @@ import {
   suggestConnectionName,
   type AccessRequest,
 } from "./connections/connection-helpers";
+import { AwsRegionField } from "./connections/aws-region-field";
 import { OAuthFields } from "./connections/oauth-fields";
 import {
   BasicSecretInputs,
@@ -112,7 +115,7 @@ export function ConnectionSetup({
 
   const registration = draft?.registration;
   const oauthApp = registration?.kind === "oauth2" ? registration : undefined;
-  const awsDraft = registration?.kind === "aws_oidc" ? registration : undefined;
+  const awsDraft = registration && isAwsRegistration(registration) ? registration : undefined;
   const fixedHosts = registration
     ? registrationHosts(registration)
     : request
@@ -131,8 +134,8 @@ export function ConnectionSetup({
     registration
       ? registration.kind === "oauth2"
       : request
-        ? request.scopes.length > 0 || (matchedProvider && !matchedProvider.service && !matchedProvider.awsOidc && !!matchedProvider.oauth)
-        : matchedProvider && matchedProvider.id !== "custom" && !matchedProvider.service && !matchedProvider.awsOidc && !!matchedProvider.oauth,
+        ? request.scopes.length > 0 || (matchedProvider && !matchedProvider.service && !matchedProvider.aws && !!matchedProvider.oauth)
+        : matchedProvider && matchedProvider.id !== "custom" && !matchedProvider.service && !matchedProvider.aws && !!matchedProvider.oauth,
   );
 
   const [kind, setKind] = useState<Registration["kind"]>(() =>
@@ -164,7 +167,7 @@ export function ConnectionSetup({
       setKind(registration.kind);
       if (registration.kind === "oauth2") {
         setGrantType(registration.grantType ?? "authorization_code");
-      } else if (registration.kind === "aws_oidc") {
+      } else if (isAwsRegistration(registration)) {
         setAwsRegion(registration.region);
       }
       return;
@@ -185,14 +188,14 @@ export function ConnectionSetup({
 
   const effectiveWorkloadIssuer = (workloadIssuer || origin).replace(/\/+$/, "");
   const isCustomProvider = !matchedProvider || matchedProvider.id === "custom";
-  const isAwsOidcKind = kind === "aws_oidc";
+  const isAws = isAwsRegistration({ kind });
   const preset = registration
     ? registration.preset ?? ""
     : matchedProvider && matchedProvider.id !== "custom"
       ? matchedProvider.id
       : "";
 
-  const effectiveHosts = isAwsOidcKind
+  const effectiveHosts = isAws
     ? fixedHosts ?? []
     : fixedHosts ?? (matchedProvider && !isCustomProvider ? [...matchedProvider.hosts] : []);
   const callbackUrl = `${origin}/oauth/apis/callback`;
@@ -202,15 +205,7 @@ export function ConnectionSetup({
   const isClientCreds = customOAuth && grantType === "client_credentials";
   const isInteractive = isOAuth && !isClientCreds;
 
-  const canSwitchCatalogMode = Boolean(
-    !registration &&
-      matchedProvider &&
-      !isCustomProvider &&
-      matchedProvider.oauth &&
-      matchedProvider.service &&
-      !requiresOAuth,
-  );
-  const canSwitchCustomMode = Boolean(!registration && isCustomProvider && !requiresOAuth);
+  const authKinds = registration ? [] : authKindsFor(matchedProvider, requiresOAuth);
   const allowCustomOAuthForRequest = !request || request.api.hosts.length === 1;
   const fieldResetKey = `${matchedProvider?.id ?? "custom"}:${kind}:${grantType}`;
 
@@ -231,7 +226,6 @@ export function ConnectionSetup({
     matchedProvider,
     kind,
     isCustomProvider,
-    isAwsOidcKind,
     isOAuth,
     customPrefix,
   });
@@ -265,16 +259,16 @@ export function ConnectionSetup({
       {/* Hidden fields preserving validated registration & multi-host targets */}
       <input type="hidden" name="kind" value={kind} />
       {preset && <input type="hidden" name="preset" value={preset} />}
-      {!isAwsOidcKind && effectiveHosts.map((host) => (
+      {!isAws && effectiveHosts.map((host) => (
         <input key={host} type="hidden" name="hosts" value={host} />
       ))}
-      {!isOAuth && !isAwsOidcKind && draftValuePrefix !== undefined && (
+      {!isOAuth && !isAws && draftValuePrefix !== undefined && (
         <input type="hidden" name="valuePrefix" value={draftValuePrefix} />
       )}
-      {!isOAuth && !isAwsOidcKind && draftValuePrefix === undefined && catalogValuePrefix !== undefined && (
+      {!isOAuth && !isAws && draftValuePrefix === undefined && catalogValuePrefix !== undefined && (
         <input type="hidden" name="valuePrefix" value={catalogValuePrefix} />
       )}
-      {!isOAuth && !isAwsOidcKind && !registration && isCustomProvider && kind === "header" && customPrefix.length > 0 && (
+      {!isOAuth && !isAws && !registration && isCustomProvider && kind === "header" && customPrefix.length > 0 && (
         <input type="hidden" name="valuePrefix" value={customPrefix} />
       )}
       {draftDefaultHeaders && Object.keys(draftDefaultHeaders).length > 0 && (
@@ -284,7 +278,7 @@ export function ConnectionSetup({
           value={JSON.stringify(draftDefaultHeaders)}
         />
       )}
-      {registration && registration.kind !== "aws_oidc" && registration.probePath && (
+      {registration && !isAwsRegistration(registration) && registration.probePath && (
         <input type="hidden" name="probePath" value={registration.probePath} />
       )}
 
@@ -323,7 +317,7 @@ export function ConnectionSetup({
           </label>
 
           {/* Show fixed hosts for catalog providers */}
-          {!isCustomProvider && !isAwsOidcKind && effectiveHosts.length > 0 && (
+          {!isCustomProvider && !isAws && effectiveHosts.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-muted-foreground">
                 {effectiveHosts.length === 1
@@ -338,12 +332,10 @@ export function ConnectionSetup({
 
       {/* Auth Mode Selector (Base UI Tabs) */}
       <AuthModeSelector
-        canSwitchCatalogMode={canSwitchCatalogMode}
-        canSwitchCustomMode={canSwitchCustomMode}
-        hasMatchedProvider={Boolean(matchedProvider)}
+        kinds={authKinds}
+        isCustomProvider={isCustomProvider}
         kind={kind}
         onKindChange={setKind}
-        isOAuth={isOAuth}
         allowCustomOAuthForRequest={allowCustomOAuthForRequest}
       />
 
@@ -399,9 +391,9 @@ export function ConnectionSetup({
       )}
 
       {/* Keyless AWS OIDC Configuration */}
-      {isAwsOidcKind && (
+      {kind === "aws_oidc" && (
         <AwsOidcFields
-          awsDraft={awsDraft}
+          awsDraft={awsDraft?.kind === "aws_oidc" ? awsDraft : undefined}
           readOnly={Boolean(registration)}
           region={awsRegion}
           onRegionChange={setAwsRegion}
@@ -412,13 +404,16 @@ export function ConnectionSetup({
         />
       )}
 
+      {kind === "aws_access_key" && (
+        <AwsRegionField region={awsRegion} onRegionChange={setAwsRegion} readOnly={Boolean(registration)} />
+      )}
+
       {/* Credential Identifier, Prefix Banner, Default Headers, & Secret Inputs */}
       <CredentialFieldsSection
         registration={registration}
         matchedProvider={matchedProvider}
         isCustomProvider={isCustomProvider}
         isOAuth={isOAuth}
-        isAwsOidcKind={isAwsOidcKind}
         kind={kind}
         fieldResetKey={fieldResetKey}
         defaultFieldValue={defaultFieldValue}
@@ -450,7 +445,7 @@ export function ConnectionSetup({
         Only you can manage this connection until you add another maintainer.
         {isInteractive && " Each viewer connects their own account."}
         {isClientCreds && " Machine tokens are cached per org and refreshed automatically."}
-        {isAwsOidcKind && " Ephemeral STS credentials are cached per org and auto-refreshed before expiry."}
+        {kind === "aws_oidc" && " Ephemeral STS credentials are cached per org and auto-refreshed before expiry."}
       </p>
     </div>
   );

@@ -27,15 +27,19 @@ import {
   type ConnectionConsumerInspection,
   type Consumer,
 } from "../dos/connections.ts";
+import type { InspectedPageApi } from "../dos/apis/types.ts";
 import { hostsCover, normalizePersonalHosts } from "../dos/personal-connections.ts";
 import {
   canUsePersonalConnection,
+  isAwsConnection,
   oauthSettings,
   probePersonalConnection,
   providerFor,
 } from "../dos/shared-api.ts";
 import type { Env } from "../env.ts";
 import { bearerTokenFrom } from "../http.ts";
+import { connectionSetupPath } from "../lib/connection-setup-frame.ts";
+import { consoleOriginFor } from "../lib/site-url.ts";
 import { SITE_REQUEST_HEADER } from "./shell-config.ts";
 import { resolveSiteViewer, resolveViewerName } from "./viewer.ts";
 
@@ -45,13 +49,6 @@ const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 interface DatabaseScope {
   orgId: string;
   databaseId: string;
-}
-
-interface InspectedPageApi {
-  id: string;
-  api: SiteApi;
-  status: Omit<SiteApiStatus, "connectUrl">;
-  consumer: Consumer | null;
 }
 
 function rejectSharedView(request: Request, action: string): void {
@@ -163,7 +160,7 @@ async function buildAccessState(
     const orgSuspended = Boolean(info?.suspended);
     const orgUnavailable = !info || !info.exists || orgSuspended || !info.hasGrant;
     const namedProvider = findProviderById(connectionAuth.name.toLowerCase());
-    const isAws = Boolean(providerEntry?.awsOidc || info?.registration?.kind === "aws_oidc" || namedProvider?.awsOidc);
+    const isAws = isAwsConnection(connectionAuth.name, providerEntry);
     const hostsValid = inspected.api.hosts.length > 0 && inspected.api.hosts.every(isPublicHostname);
     const providerHostsValid =
       !namedProvider || namedProvider.id === "custom" || hostsCover(namedProvider.hosts, inspected.api.hosts);
@@ -274,9 +271,15 @@ async function buildAccessState(
     canSetup,
     canApprove,
     setupUrl,
+    // The form goes by the viewer's own Flamingo session, which a preview link does not come with.
+    setupFormUrl:
+      connectionAuth && canSetup && auth.personalSession && !info?.exists && !env.EMULATOR
+        ? new URL(connectionSetupPath(scope.databaseId, inspected.id), consoleOriginFor(env, url)).href
+        : null,
     siteTitle: dbMeta?.name ?? "Site",
     requestedScopes,
-    requestedAutomation: Boolean(info?.automated),
+    // Its stored bindings run without a person's session, so without automation they could not use the connection.
+    requestedAutomation: Boolean(info && !info.isUserOAuth && (info.automated || inspected.siteHasBindings)),
     ...(personalConnection ? { personalConnection } : {}),
   };
 
@@ -450,8 +453,8 @@ async function handlePersonalConnect(
   }
   const providerEntry = resolveProviderForApi(info, requestedHosts);
   const namedProvider = findProviderById(connectionName);
-  if (providerEntry?.awsOidc || info?.registration?.kind === "aws_oidc" || namedProvider?.awsOidc) {
-    throw new FlamingoError("INVALID_QUERY", "AWS connections use keyless OIDC and do not support personal tokens.");
+  if (isAwsConnection(connectionName, providerEntry)) {
+    throw new FlamingoError("INVALID_QUERY", "AWS connections belong to the organization and do not support personal tokens.");
   }
   if (namedProvider && namedProvider.id !== "custom" && !hostsCover(namedProvider.hosts, requestedHosts)) {
     throw new FlamingoError(

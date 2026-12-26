@@ -1,13 +1,13 @@
 import {
-  doNames, findProviderById, matchProviderByHosts, resolveOAuthConfig,
+  doNames, findProviderById, isAwsRegistration, matchProviderByHosts, resolveOAuthConfig,
   type AuthContext, type SiteApiStatus, type PersonalConnectionPlacement,
-  type ProviderId, type ProviderRequest,
+  type Provider, type ProviderId, type ProviderRequest,
 } from "@flamingo/protocol";
-import { getAtFieldPath } from "@flamingo/core";
+import { getAtFieldPath, type AwsCredentials } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import {
   checkConsumer, denied, encodeBasicSecret, isAwsOidc, isClientCredentials,
-  isPersonalUserAuth, isUserOAuth, parseHeadersSecret, personalUser,
+  isPersonalUserAuth, isUserOAuth, parseAwsAccessKey, parseHeadersSecret, personalUser,
   type Consumer, type Registration,
 } from "./connections.ts";
 import type { ApiCallPlan, ApiOAuthClient } from "./page-apis.ts";
@@ -15,11 +15,7 @@ import { hostsCover } from "./personal-connections.ts";
 
 export interface AwsSigV4Plan {
   region: string;
-  credentials: {
-    accessKeyId: string;
-    secretAccessKey: string;
-    sessionToken: string;
-  };
+  credentials: AwsCredentials;
 }
 
 export type SharedApiCallPlan = ApiCallPlan & {
@@ -127,11 +123,16 @@ export async function probePersonalConnection(input: {
 }
 
 export function providerFor(registration: Registration) {
-  if (registration.kind === "aws_oidc") return findProviderById("aws");
+  if (isAwsRegistration(registration)) return findProviderById("aws");
   if (registration.preset && registration.preset !== "custom") return findProviderById(registration.preset);
   // A custom OAuth client may only send its token to its own origin.
   if (registration.kind === "oauth2") return undefined;
   return matchProviderByHosts(registration.hosts ?? [registration.host]);
+}
+
+/** Whether a connection signs its requests for AWS. No personal token can stand in for one that does. */
+export function isAwsConnection(name: string, provider: Provider | undefined): boolean {
+  return Boolean(provider?.aws || findProviderById(name.toLowerCase())?.aws);
 }
 
 export function oauthSettings(registration: Registration) {
@@ -141,7 +142,7 @@ export function oauthSettings(registration: Registration) {
 
 /** Pick the trusted host-pinned probe for a connection (serviceProbe for API tokens, probe for OAuth, or custom probePath). */
 export function resolveConnectionProbe(registration: Registration): ProviderRequest | undefined {
-  if (registration.kind === "aws_oidc") return undefined;
+  if (isAwsRegistration(registration)) return undefined;
   const provider = providerFor(registration);
   const customProbe = registration.probePath
     ? { url: "https://" + registration.host + registration.probePath, method: "GET" as const }
@@ -161,6 +162,8 @@ export function credentialFields(registration: Registration, secret: string) {
   let hasSecretQuery = false;
   switch (registration.kind) {
     case "aws_oidc":
+    case "aws_access_key":
+      // Each request is signed as it is sent (`awsSigV4`).
       break;
     case "oauth2":
       headers.Authorization = "Bearer " + secret;
@@ -240,8 +243,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
     if (info?.suspended) {
       denied("This connection is suspended by your organization.");
     }
-    const namedProvider = findProviderById(requested.name.toLowerCase());
-    if ((info?.registration && isAwsOidc(info.registration)) || namedProvider?.awsOidc) {
+    if (isAwsConnection(requested.name, info?.registration ? providerFor(info.registration) : undefined)) {
       denied();
     }
     if (requested.tools.length && (consumer.api.methods.length !== 1 || consumer.api.methods[0] !== "POST")) {
@@ -281,12 +283,9 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   const { name, key, revision, registration, instance } = grant;
   checkConsumer(name, registration, consumer);
   const provider = providerFor(registration) ?? matchProviderByHosts(consumer.api.hosts);
-  const namedProvider = findProviderById(requested.name.toLowerCase());
   const personalRegistration =
     personal &&
-    !isAwsOidc(registration) &&
-    !provider?.awsOidc &&
-    !namedProvider?.awsOidc &&
+    !isAwsConnection(requested.name, provider) &&
     hostsCover(personal.hosts, consumer.api.hosts)
       ? syntheticRegistrationForPersonalConnection(personal)
       : null;
@@ -332,8 +331,10 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           hasSecretQuery,
         };
       }
-      if (isAwsOidc(registration)) {
-        const creds = await org.connectionAwsCredentials(consumer, auth, key, revision);
+      if (isAwsRegistration(registration)) {
+        const { accessKeyId, secretAccessKey, sessionToken }: AwsCredentials = isAwsOidc(registration)
+          ? await org.connectionAwsCredentials(consumer, auth, key, revision)
+          : parseAwsAccessKey(await credential());
         const { headers } = credentialFields(registration, "");
         return {
           apiId: consumer.alias,
@@ -345,11 +346,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           hasSecretQuery: false,
           awsSigV4: {
             region: registration.region,
-            credentials: {
-              accessKeyId: creds.accessKeyId,
-              secretAccessKey: creds.secretAccessKey,
-              sessionToken: creds.sessionToken,
-            },
+            credentials: { accessKeyId, secretAccessKey, ...(sessionToken && { sessionToken }) },
           },
         };
       }

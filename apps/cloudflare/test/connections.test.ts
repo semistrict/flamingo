@@ -1077,13 +1077,16 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
       headers: { ...owner.headers, Accept: "application/json" },
       body: recreateForm,
     });
-    expect(await recreateRes.json()).toEqual({ ok: true });
+    // The answer has what goes on the role in AWS next, so whoever set it up need not look for it.
+    const recreated = await recreateRes.json<{ ok: true; awsOidc: { subject: string; trustPolicyJson: string } }>();
+    expect(recreated).toMatchObject({ ok: true, awsOidc: { trustPolicyJson: expect.stringContaining(recreated.awsOidc.subject) } });
 
     const conn2 = (await owner.dashboard()).connections.find(c => c.name === "aws-prod")!;
     expect(conn2.instanceId).toBeTruthy();
     expect(conn2.instanceId).not.toBe(conn1.instanceId);
     expect(conn2.awsOidc?.subject).toBe(`org:${owner.auth.orgId}:connection:${conn2.instanceId}`);
     expect(conn2.awsOidc?.subject).not.toBe(conn1.awsOidc?.subject);
+    expect(conn2.awsOidc?.subject).toBe(recreated.awsOidc.subject);
 
     // 3. Cross-partition and non-AWS SSRF database requests are rejected at grant time
     await deployTestConfigDo(db, owner.auth, {

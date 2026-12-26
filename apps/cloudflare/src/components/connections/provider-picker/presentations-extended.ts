@@ -113,13 +113,19 @@ export const EXTENDED_PROVIDER_PRESENTATIONS: Record<ExtendedProviderId, Provide
   aws: {
     category: "Developer",
     monogram: "AWS",
-    tagline: "Keyless OIDC · Zero static keys. Any AWS service your IAM role allows.",
+    tagline: "Any AWS service your IAM policy allows, with a keyless OIDC role or an access key.",
     accent: "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-200",
     awsOidcCtaLabel: "Open AWS IAM Roles",
+    awsAccessKeyCtaLabel: "Open AWS IAM Users",
     awsOidcSteps: [
       "Add Flamingo's Issuer URL as an OpenID Connect Identity Provider in AWS IAM with audience sts.amazonaws.com (or click Copy agent instructions below to automate via AWS CLI).",
       "Create an IAM Role with only the permissions your databases need, then paste the Role ARN and choose a region below.",
       "After saving, open the connection card to copy the finalized AWS CLI instructions or pinned IAM Trust Policy JSON (scoped to its immutable subject), update your role, and click Test.",
+    ],
+    awsAccessKeySteps: [
+      "In AWS IAM, create a user for Flamingo with only the permissions your sites need.",
+      "On the user's Security credentials tab, create an access key for an application running outside AWS.",
+      "Paste both parts of the key below. AWS shows the secret access key only once.",
     ],
     bundleLabels: {
       "s3-read": "Read Amazon S3 objects & buckets",

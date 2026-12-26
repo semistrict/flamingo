@@ -6,6 +6,7 @@ import {
   type ThemeAppearance,
 } from "@flamingo/protocol";
 import type { ShellAccess } from "./shell/access.ts";
+import { connectionSetupFrame, type ConnectionSetupFrame } from "./shell/connection-setup.ts";
 import { buildPersonalConnectionSection, PERSONAL_SECTION_STYLES } from "./shell-access-personal.ts";
 
 /**
@@ -31,7 +32,7 @@ interface ActiveModal {
   dismiss(): void;
 }
 
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), summary, iframe, [tabindex]:not([tabindex="-1"], .focus-return)';
 const LIGHT = `color-scheme:light;--b:rgba(15,23,42,.48);--bg:#fff;--sf:#f5f6fa;--sfh:#eceef6;--fg:#141726;--mu:#5b6178;--bd:rgba(15,23,42,.12);--bds:rgba(15,23,42,.22);--pr:var(--primary,#d6336c);--prh:color-mix(in oklch,var(--pr) 90%,#000);--ib:rgba(2,132,199,.08);--ibd:rgba(2,132,199,.24);--ifg:#0369a1;--sb:rgba(5,150,105,.09);--sbd:rgba(5,150,105,.28);--sfg:#047857;--wb:rgba(217,119,6,.1);--wbd:rgba(217,119,6,.34);--wfg:#b45309;--db:rgba(220,38,38,.08);--dbd:rgba(220,38,38,.28);--dfg:#b91c1c;--sh:0 24px 64px rgba(15,23,42,.22),0 0 0 1px rgba(15,23,42,.08);`;
 const STYLES = `:host{all:initial;color-scheme:dark;--b:rgba(7,8,15,.72);--bg:#141624;--sf:#1b1e30;--sfh:#23273d;--fg:#f4f4f8;--mu:#9a9fb8;--bd:rgba(255,255,255,.12);--bds:rgba(255,255,255,.22);--pr:var(--primary,#e5487f);--prh:color-mix(in oklch,var(--pr) 88%,#fff);--ib:rgba(56,189,248,.1);--ibd:rgba(56,189,248,.28);--ifg:#bae6fd;--sb:rgba(52,211,153,.12);--sbd:rgba(52,211,153,.32);--sfg:#6ee7b7;--wb:rgba(251,191,36,.12);--wbd:rgba(251,191,36,.36);--wfg:#fcd34d;--db:rgba(248,113,113,.12);--dbd:rgba(248,113,113,.34);--dfg:#fca5a5;--sh:0 24px 64px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.06);--r:min(var(--radius,14px),16px);position:fixed;inset:0;z-index:2147483002;font:13.5px/1.5 var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif);color:var(--fg)}
 @media (prefers-color-scheme:light){:host(:not([data-flamingo-appearance="dark"])){${LIGHT}}}
@@ -48,6 +49,9 @@ const STYLES = `:host{all:initial;color-scheme:dark;--b:rgba(7,8,15,.72);--bg:#1
 .close{all:unset;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;color:var(--mu);font-size:18px;line-height:1;cursor:pointer;flex-shrink:0}
 .close:hover{background:var(--sfh);color:var(--fg)}
 .body{padding:16px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;min-height:0}
+.dialog.setup{max-width:680px;max-height:min(880px,calc(100dvh - 32px))}.dialog.setup .body{flex-shrink:0}
+.setup-frame{display:block;width:100%;height:0;min-height:0;flex:0 1 auto;border:0;border-top:1px solid var(--bd)}.setup-frame:not([style*="height"]){visibility:hidden;border:0}
+.footer:empty{display:none}
 .note,.card{padding:11px 13px;border-radius:10px;background:var(--sf);border:1px solid var(--bd);display:flex;flex-direction:column;gap:8px}
 .note{border-left:3px solid var(--bds);gap:3px}
 .label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--mu)}
@@ -193,6 +197,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Sit
   let settled = false;
   let closing = false;
   let lastAccess: ApiAccessContext | null = null;
+  let setupFrame: ConnectionSetupFrame | null = null;
   const closed = new AbortController();
   let resolvePromise!: (status: SiteApiStatus) => void;
   const promise = new Promise<SiteApiStatus>((r) => { resolvePromise = r; });
@@ -234,6 +239,7 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Sit
     if (settled) return;
     settled = true;
     document.removeEventListener("keydown", onKeyDown, true);
+    leaveSetupForm();
     host.remove();
     if (activeModal?.promise === promise) activeModal = null;
     prevFocus?.focus();
@@ -252,10 +258,24 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Sit
 
   document.addEventListener("keydown", onKeyDown, true);
   closeBtn.addEventListener("click", () => void closeModal());
-  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) void closeModal(); });
-  activeModal = { promise, setAppearance: (p) => applyAppearance(host, p), dismiss: () => void closeModal() };
+  backdrop.addEventListener("click", (e) => { if (e.target === backdrop && !setupFrame) void closeModal(); });
+  activeModal = { promise, setAppearance: (p) => { applyAppearance(host, p); setupFrame?.setAppearance(p); }, dismiss: () => void closeModal() };
+
+  function leaveSetupForm(): void {
+    setupFrame?.remove();
+    setupFrame = null;
+    dialog.classList.remove("setup");
+    shadow.querySelector(".focus-return")?.remove();
+  }
+
+  function showLoading(text: string): void {
+    const row = el("div", "loading");
+    row.append(el("span", "spinner"), el("span", undefined, text));
+    bodyEl.append(row);
+  }
 
   function resetBody(): HTMLDivElement {
+    leaveSetupForm();
     bodyEl.replaceChildren();
     footerEl.replaceChildren();
     if (reason) {
@@ -337,15 +357,53 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Sit
     return built.primaryFocus;
   }
 
+  function openSettingsBtn(ctx: ApiAccessContext, label: string, variant: "primary" | "secondary" | "ghost", onOpened?: () => void): HTMLButtonElement {
+    return makeBtn(label, variant, () => {
+      window.open(safeUrl(ctx.setupUrl || "/console/settings/connections", true) ?? new URL("/console/settings/connections", location.origin).href, "_blank", "noopener");
+      onOpened?.();
+    });
+  }
+
+  /** The Console's own form, right here. Once it has made the connection, what is left is to approve this site's access. */
+  function renderSetupForm(ctx: ApiAccessContext, url: string, cancel: () => void): void {
+    resetBody();
+    const db = ctx.siteTitle.trim() || databaseName;
+    const label = connectionLabel(ctx);
+    bodyEl.append(el("p", "copy", `Your organization has not connected ${label} yet. Set it up here so ${db} can use it.`));
+    showLoading("Loading setup…");
+    footerEl.append(makeBtn("Cancel", "ghost", cancel), openSettingsBtn(ctx, "Open in Settings instead", "secondary"));
+    setupFrame = connectionSetupFrame({
+      url,
+      title: `Set up ${label}`,
+      appearance: currentAppearance,
+      onShown: () => {
+        bodyEl.querySelector(".loading")?.remove();
+        footerEl.replaceChildren();
+        setupFrame?.element.focus();
+      },
+      onSaved: () => void load(true),
+      onCancel: cancel,
+    });
+    // Tabbing past the end of the form comes back to the top of the dialog, not to the page behind it.
+    const focusReturn = el("span", "focus-return", undefined, { tabindex: "0" });
+    focusReturn.addEventListener("focus", () => closeBtn.focus());
+    dialog.classList.add("setup");
+    bodyEl.after(setupFrame.element);
+    dialog.append(focusReturn);
+  }
+
   function renderNeedsSetup(ctx: ApiAccessContext, notice?: string): void {
+    const hasPersonal = Boolean(ctx.personalConnection?.supported);
+    const formUrl = ctx.canSetup ? safeUrl(ctx.setupFormUrl, true) : null;
+    // With nothing else to choose, the form is the first thing to see.
+    if (formUrl && !hasPersonal && !notice) return renderSetupForm(ctx, formUrl, () => void closeModal());
     const statusEl = resetBody();
     const db = ctx.siteTitle.trim() || databaseName;
     const label = connectionLabel(ctx);
-    const hasPersonal = Boolean(ctx.personalConnection?.supported);
     if (hasPersonal) {
       bodyEl.append(el("p", "copy", `${db} needs ${label} access. Connect with your own personal token now, or set up a shared organization connection.`));
     } else {
-      bodyEl.append(el("p", "copy", `Your organization needs a ${label} connection before ${db} can use it.`));
+      bodyEl.append(el("p", "copy", `Your organization has not connected ${label} yet. ${db} needs it.`));
     }
     const personalFocus = appendPersonalSection(ctx, db, statusEl);
     bodyEl.append(statusEl);
@@ -357,13 +415,19 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Sit
       (personalFocus ?? ask).focus();
       return;
     }
+    if (formUrl) {
+      const setup = makeBtn("Set up organization connection", hasPersonal ? "secondary" : "primary", () =>
+        renderSetupForm(ctx, formUrl, () => renderNeedsSetup(ctx, notice)));
+      footerEl.append(cancel, setup);
+      (personalFocus ?? setup).focus();
+      return;
+    }
     const retry = makeBtn("Retry", "secondary", () => runAction(retry, "Checking…", statusEl, async () => {
       const next = await fetchAccess();
       if (next.grantState === "needs_setup") renderNeedsSetup(next, "Still waiting for the connection to be set up. Finish setup in Settings, then retry.");
       else await route(next, true);
     }));
-    const setup = makeBtn("Open Connections in Settings", hasPersonal ? "secondary" : "primary", () => {
-      window.open(safeUrl(ctx.setupUrl || "/console/settings/connections", true) ?? new URL("/console/settings/connections", location.origin).href, "_blank", "noopener");
+    const setup = openSettingsBtn(ctx, "Open Connections in Settings", hasPersonal ? "secondary" : "primary", () => {
       statusEl.replaceChildren(el("div", "callout", "Opened Settings → Connections in a new tab. Return here and click Retry once saved."));
     });
     footerEl.append(cancel, retry, setup);
@@ -489,18 +553,20 @@ function mountModal(params: OpenAccessModalParams, reason?: string): Promise<Sit
     renderReady(ctx);
   }
 
-  async function load(): Promise<void> {
+  async function load(afterSetup = false): Promise<void> {
     resetBody();
-    const row = el("div", "loading");
-    row.append(el("span", "spinner"), el("span", undefined, "Checking connection access…"));
-    bodyEl.append(row);
+    showLoading("Checking connection access…");
     footerEl.append(makeBtn("Cancel", "ghost", closeModal));
-    try { await route(await fetchAccess(), false); }
+    try {
+      const ctx = await fetchAccess();
+      const unfinished = afterSetup && ctx.grantState === "needs_setup";
+      await route(ctx, afterSetup, unfinished ? "The connection is not set up yet." : undefined);
+    }
     catch (err) {
       if (settled || closing) return;
       resetBody();
       bodyEl.append(el("div", "callout danger", errText(err)));
-      footerEl.append(makeBtn("Cancel", "ghost", closeModal), makeBtn("Retry", "primary", load));
+      footerEl.append(makeBtn("Cancel", "ghost", closeModal), makeBtn("Retry", "primary", () => load(afterSetup)));
     }
   }
 

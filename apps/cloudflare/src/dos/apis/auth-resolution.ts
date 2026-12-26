@@ -1,8 +1,8 @@
-import { FlamingoError, type AuthContext, type SiteApi, type SiteApiStatus } from "@flamingo/protocol";
+import { FlamingoError, type AuthContext } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import { denied, type Consumer } from "../connections.ts";
 import { INSTALLER_PRINCIPAL, type InstalledApi } from "../page-apis.ts";
-import type { DatabaseApisRuntimeDependencies } from "./types.ts";
+import type { DatabaseApisRuntimeDependencies, InspectedPageApi } from "./types.ts";
 
 export function assertInvokeAllowedSync(
   deps: DatabaseApisRuntimeDependencies,
@@ -96,12 +96,7 @@ export async function inspectPageApi(
   deps: DatabaseApisRuntimeDependencies,
   auth: AuthContext,
   apiId: string,
-): Promise<{
-  id: string;
-  api: SiteApi;
-  status: Omit<SiteApiStatus, "connectUrl">;
-  consumer: Consumer | null;
-}> {
+): Promise<InspectedPageApi> {
   deps.assertOrg(auth);
   const hydrated = deps.hydrateAuth(auth);
   const installed = deps.pageApis.getSync(apiId);
@@ -111,5 +106,6 @@ export async function inspectPageApi(
     api: installed.api,
     status: deps.pageApis.status(installed, hydrated),
     consumer: installed.api.auth.type === "connection" ? consumerFor(deps, installed) : null,
+    siteHasBindings: deps.hasStoredBindingsSync(),
   };
 }

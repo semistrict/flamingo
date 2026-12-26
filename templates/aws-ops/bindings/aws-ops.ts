@@ -1,6 +1,6 @@
-// flamingo:bindings/AWS_OPS: server-side Keyless AWS Ops controller.
+// flamingo:bindings/AWS_OPS: server-side AWS Ops controller.
 // Calls AWS APIs (Lambda, S3, EC2, CloudWatch Alarms, Cost Explorer) via native fetch() routed
-// through flamingo:apis/aws (keyless OIDC + SigV4) and caches snapshots in Flamingo.
+// through flamingo:apis/aws (signed by Flamingo) and caches snapshots in Flamingo.
 
 export interface AwsOpsStatus {
   connected: boolean;
@@ -67,18 +67,18 @@ async function awsFetch(
     return { ok: true, text };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, message, authFailure: /FORBIDDEN_SCOPE|API_NOT_CONNECTED|needs a current grant|not installed|aws_oidc/i.test(message) };
+    return { ok: false, message, authFailure: /FORBIDDEN_SCOPE|API_NOT_CONNECTED|needs a current grant|not installed|aws_oidc|aws_access_key/i.test(message) };
   }
 }
 
 /**
- * An AWS account without a stored key: whether it is connected, a summary of health and spend, and a sync that
+ * An AWS account: whether it is connected, a summary of health and spend, and a sync that
  * takes a snapshot of Lambda, S3, EC2, CloudWatch and Cost Explorer.
  */
 export default class AwsOps {
   declare private env: BindingEnv;
 
-  /** Return current OIDC sync status, KPI counts, and whether the caller can trigger a live sync. */
+  /** Return current sync status, KPI counts, and whether the caller can trigger a live sync. */
   async status(): Promise<AwsOpsStatus> {
     const [meta, lambdas, instances] = await Promise.all([
       this.env.DB.get("aws_meta/latest"),
@@ -156,7 +156,7 @@ export default class AwsOps {
       return {
         ok: false,
         needsConnection: true,
-        message: "Connect a keyless AWS IAM Role (OIDC) named 'aws', approve this database's grant, and enable automation for server bindings.",
+        message: "Connect AWS, and approve this site's access with automation on for its bindings.",
       };
     }
 
@@ -231,7 +231,7 @@ export default class AwsOps {
     if (costItems.length > 0) await this.#replace("aws_costs", costItems);
 
     const metaPayload = {
-      connected: true, demoMode: false, region: activeRegion, accountLabel: `AWS ${activeRegion} (OIDC)`,
+      connected: true, demoMode: false, region: activeRegion, accountLabel: `AWS ${activeRegion}`,
       lastSyncedAt: syncedAt, lastSyncedBy: this.env.CALLER.name ?? this.env.CALLER.uid ?? "Operator",
       monthlySpendUsd: Number(monthlySpendUsd.toFixed(2)), budgetUsd: 6500, spendDeltaPct: 0,
       lambdaInvocations24h: 0, lambdaErrors24h: 0,

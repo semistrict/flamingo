@@ -6,9 +6,8 @@ import {
   type ConnectionRegistration as Registration,
 } from "@flamingo/protocol";
 import { Input } from "../ui/input";
-import { SelectField } from "../ui/select";
 import { buildAwsPreviewTrustPolicyJson } from "./agent-instructions";
-import { AWS_REGION_OPTIONS } from "./connection-helpers";
+import { AwsRegionField } from "./aws-region-field";
 import { AwsTrustPolicyPanel } from "./shared-ui";
 
 export interface AwsOidcFieldsProps {
@@ -63,8 +62,6 @@ export function AwsOidcFields({
 
   return (
     <div className="min-w-0 space-y-4">
-      <input type="hidden" name="region" value={region} />
-
       <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
         <ShieldCheck className="mt-0.5 size-3.5 shrink-0" />
         <span>
@@ -89,16 +86,7 @@ export function AwsOidcFields({
         </span>
       </label>
 
-      <div className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-medium">
-        <span>AWS Region</span>
-        <SelectField
-          value={region}
-          onValueChange={onRegionChange}
-          options={AWS_REGION_OPTIONS}
-          disabled={readOnly}
-          aria-label="AWS Region"
-        />
-      </div>
+      <AwsRegionField region={region} onRegionChange={onRegionChange} readOnly={readOnly} />
 
       <details className="min-w-0 space-y-3 rounded-xl border border-border/75 bg-muted/20 p-3 text-sm">
         <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">

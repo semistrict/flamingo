@@ -56,6 +56,8 @@ export {
   type Registration,
 } from "./connections/schema.ts";
 
+export { parseAwsAccessKey } from "./connections/aws-access-key.ts";
+
 export {
   accountUser,
   buildAwsOidcSummary,

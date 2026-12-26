@@ -1,17 +1,18 @@
 import { oauthSettings, probeProvider, resolveConnectionProbe } from "../dos/shared-api.ts";
 import {
-  ConnectionChangeSchema, doNames, findProviderById, FlamingoError, isValidSiteId, matchProviderByHosts, siteNotFound, toFlamingoError,
+  doNames, FlamingoError, isAwsRegistration, isValidSiteId, matchProviderByHosts, siteNotFound, toFlamingoError,
   type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange,
 } from "@flamingo/protocol";
-import { getAwsCallerIdentity } from "@flamingo/core";
+import { getAwsCallerIdentity, type AwsCredentials } from "@flamingo/core";
 import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
 import { getSignInIssuerUrl, getSignInProvider, readSignInSession } from "../sign-in/index.ts";
 import { assertDatabaseGrant, databaseRoles, auditActorFromAuth, resolveAuthFromBouncerSession } from "../auth.ts";
-import { accountUser, denied, isAwsOidc, isClientCredentials, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
+import { accountUser, denied, isAwsOidc, isClientCredentials, managementUser, parseAwsAccessKey, personalUser, type Change, type Consumer } from "../dos/connections.ts";
 import type { Env } from "../env.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 import { jsonError } from "../http.ts";
 import { escapeHtml as esc } from "./pages.ts";
+import { connectionChangeFromForm } from "./connection-form.ts";
 import { discoverOAuthIssuer } from "./oidc-discovery.ts";
 import { canonicalWorkloadIssuer } from "../workload-identity.ts";
 import { requireFlamingoSignIn } from "../trusted-issuers/issuers.ts";
@@ -97,14 +98,33 @@ export function describeRequest(c: Consumer) {
   </section><p>Database owners can change their pages and rules and store returned data.</p>`;
 }
 
-async function review(env: Env, auth: AuthContext, db: string, alias: string) {
+/** What a site declares it needs a connection for, to somebody who may open the site. */
+async function siteConsumer(env: Env, auth: AuthContext, db: string, alias: string) {
   if (!isValidSiteId(db) || !alias) {
     throw new FlamingoError("INVALID_QUERY", "Refresh Connections to review this request.");
   }
   assertDatabaseGrant(auth, db);
-  const meta = await env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseMeta(db);
+  const [meta, consumer] = await Promise.all([
+    env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseMeta(db),
+    env.DATABASE_DO.getByName(doNames.site(auth.orgId, db)).connectionRequest(alias, auth.orgId),
+  ]);
   if (!meta) throw siteNotFound(db);
-  return env.DATABASE_DO.getByName(doNames.site(auth.orgId, db)).connectionRequest(alias, auth.orgId);
+  return { meta, consumer };
+}
+
+/** What the form that sets up one site's missing connection starts from. `request` is null once the connection exists. */
+export async function connectionToSetUp(env: Env, origin: string, auth: AuthContext, db: string, alias: string) {
+  managementUser(auth);
+  const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
+  const [{ meta, consumer }, workloadIdentityIssuer] = await Promise.all([
+    siteConsumer(env, auth, db, alias),
+    org.getWorkloadIdentityIssuer(origin),
+  ]);
+  const [pending] = await org.pendingConnections(auth, [consumer]);
+  return {
+    workloadIdentityIssuer: workloadIdentityIssuer ?? "",
+    request: pending && !pending.registered ? { ...pending, title: meta.name, hasSite: true } : null,
+  };
 }
 
 type Draft = { orgId: string; uid: string; exp: number; input: ConnectionChange };
@@ -179,9 +199,11 @@ async function testConnection(env: Env, origin: string, auth: AuthContext, uid: 
   const { registration, instance } = plan;
   const started = Date.now();
   const failed = (status: number, error: string) => ({ ok: false, status, latencyMs: Date.now() - started, error });
-  if (isAwsOidc(registration)) {
+  if (isAwsRegistration(registration)) {
     try {
-      const { credentials } = await org.testConnectionAwsCredentials(auth, name, plan.revision, origin);
+      const credentials: AwsCredentials = isAwsOidc(registration)
+        ? (await org.testConnectionAwsCredentials(auth, name, plan.revision, origin)).credentials
+        : parseAwsAccessKey(plan.secret);
       const caller = await getAwsCallerIdentity({
         region: registration.region,
         credentials,
@@ -302,7 +324,7 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
     case "rotate": change = { action, secret: secret! }; break;
     case "maintainers": change = { action, members: [...new Set(input.members!)] }; break;
     case "grant": {
-      const consumer = await review(env, auth, input.siteId!, input.api!);
+      const { consumer } = await siteConsumer(env, auth, input.siteId!, input.api!);
       if (consumer.generation !== input.generation) denied("The request changed. Inspect the connection again.");
       change = { action, consumer, automated: input.automated ?? false };
       break;
@@ -316,113 +338,6 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
     return { action, name, status: "applied", ...(created?.awsOidc ? { awsOidc: created.awsOidc } : {}) };
   }
   return { action, name, status: "applied" };
-}
-
-function formSecret(form: FormData, value: (name: string) => string): string {
-  const direct = value("secret");
-  if (direct) return direct;
-  if (form.has("basicUsername") || form.has("basicPassword")) {
-    return JSON.stringify({
-      username: String(form.get("basicUsername") ?? ""),
-      password: String(form.get("basicPassword") ?? ""),
-    });
-  }
-  const headerNames = form.getAll("headerName").map(v => String(v).trim());
-  const headerValues = form.getAll("headerValue").map(v => String(v));
-  if (headerNames.length > 0 && headerNames.length === headerValues.length) {
-    const entries: Record<string, string> = {};
-    for (let i = 0; i < headerNames.length; i++) {
-      if (headerNames[i]) entries[headerNames[i]!] = headerValues[i]!;
-    }
-    if (Object.keys(entries).length > 0) return JSON.stringify(entries);
-  }
-  return "";
-}
-
-function formChange(form: FormData, uid: string) {
-  const value = (name: string) => String(form.get(name) ?? "").trim();
-  if (value("uid") !== uid) denied("Reload this page with your current account.");
-  const action = value("action");
-  if (action === "discover") {
-    const parsed = ConnectionChangeSchema.safeParse({ action: "discover", issuer: value("issuer") });
-    if (!parsed.success) throw new FlamingoError("INVALID_QUERY", parsed.error.issues[0]!.message);
-    return parsed.data;
-  }
-  const input: Record<string, unknown> = { action, name: value("name") };
-  if (value("revision")) input.revision = value("revision");
-  if (action === "rotate") input.secret = formSecret(form, value);
-  if (action === "create") {
-    const preset = value("preset");
-    const provider = preset ? findProviderById(preset) : undefined;
-    const mode = value("kind") || value("authMode") || (provider?.awsOidc ? "aws_oidc" : provider?.oauth ? "oauth2" : "header");
-    const kind = mode === "service" ? "header" : mode === "oauth" ? "oauth2" : mode;
-    if (kind !== "aws_oidc") input.secret = formSecret(form, value);
-    const service = kind === "header" ? provider?.service : undefined;
-    const hosts = [...form.getAll("host"), ...form.getAll("hosts")]
-      .flatMap(item => String(item).split(/[\s,]+/)).filter(Boolean);
-    const defaultHeadersRaw = value("defaultHeaders");
-    let defaultHeaders: Record<string, string> | undefined;
-    if (defaultHeadersRaw) {
-      try {
-        defaultHeaders = JSON.parse(defaultHeadersRaw) as Record<string, string>;
-      } catch {
-        throw new FlamingoError("INVALID_QUERY", "Invalid defaultHeaders JSON.");
-      }
-    }
-    const probePath = value("probePath") || undefined;
-    const baseReg: Record<string, unknown> = {
-      ...(kind === "aws_oidc"
-        ? (hosts.length ? { hosts } : {})
-        : { hosts: hosts.length ? hosts : provider?.hosts }),
-      kind,
-      ...(preset && { preset }),
-      ...(defaultHeaders && { defaultHeaders }),
-      ...(kind !== "aws_oidc" && probePath && { probePath }),
-    };
-    if (kind === "aws_oidc") {
-      const durationRaw = value("durationSeconds");
-      const audience = value("audience");
-      Object.assign(baseReg, {
-        roleArn: value("roleArn"),
-        region: value("region"),
-        ...(durationRaw ? { durationSeconds: Number(durationRaw) } : {}),
-        ...(audience ? { audience } : {}),
-      });
-    } else if (kind === "oauth2") {
-      Object.assign(baseReg, {
-        clientId: value("clientId") || value("field"),
-        ...Object.fromEntries(
-          ["grantType", "authorizeUrl", "tokenUrl", "refreshUrl", "userInfoUrl", "issuer", "tokenAuthMethod", "tokenBodyFormat", "scopeSeparator", "subjectField", "labelField"]
-            .filter(key => value(key))
-            .map(key => [key, value(key)]),
-        ),
-      });
-      const pkceRaw = value("pkce");
-      if (pkceRaw === "true" || pkceRaw === "false") baseReg.pkce = pkceRaw === "true";
-      const defaultScopesRaw = value("defaultScopes");
-      if (defaultScopesRaw) {
-        baseReg.defaultScopes = defaultScopesRaw.split(/[\s,]+/).filter(Boolean);
-      }
-    } else if (kind === "headers") {
-      const fields = form.getAll("headerName").map(v => String(v).trim()).filter(Boolean);
-      const explicitFields = form.getAll("fields").flatMap(v => String(v).split(/[\s,]+/)).filter(Boolean);
-      baseReg.fields = fields.length ? fields : explicitFields;
-    } else if (kind === "header" || kind === "query") {
-      Object.assign(baseReg, {
-        field: value("field") || service?.field,
-        valuePrefix: form.has("valuePrefix") ? String(form.get("valuePrefix")) : service?.valuePrefix,
-      });
-    }
-    input.registration = registrationFrom(baseReg);
-  }
-  if (action === "maintainers") input.members = value("members").split(/[\s,]+/).filter(Boolean);
-  if (action === "grant") Object.assign(input, {
-    siteId: value("site"), api: value("alias"), generation: value("generation"), automated: value("automated") === "yes",
-  });
-  if (action === "revoke") input.grant = value("grant");
-  const parsed = ConnectionChangeSchema.safeParse(input);
-  if (!parsed.success) throw new FlamingoError("INVALID_QUERY", parsed.error.issues[0]!.message);
-  return parsed.data;
 }
 
 export async function handleConnectionManager(request: Request, env: Env, url: URL) {
@@ -461,10 +376,11 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
     const uid = personalUser(auth);
     if (request.method === "POST") {
       if (request.headers.get("Origin") !== url.origin) denied("Use the Flamingo connection manager.");
-      const input = formChange(await request.formData(), uid);
+      const input = connectionChangeFromForm(await request.formData(), uid);
       const result = await applyChange(env, url.origin, auth, uid, input, "console");
       if (input.action === "test" || input.action === "discover") return Response.json(result, { headers });
-      return json ? Response.json({ ok: true }, { headers }) : Response.redirect(settings.href, 303);
+      if (!json) return Response.redirect(settings.href, 303);
+      return Response.json({ ok: true, ..."awsOidc" in result && { awsOidc: result.awsOidc } }, { headers });
     }
     if (request.method !== "GET") denied();
     if (auth.isGuest && !url.searchParams.has("draft") && !url.searchParams.has("members")) {

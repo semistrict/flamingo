@@ -17,9 +17,11 @@ export interface ProviderPresentation {
   oauthCtaLabel?: string;
   serviceCtaLabel?: string;
   awsOidcCtaLabel?: string;
+  awsAccessKeyCtaLabel?: string;
   oauthSteps?: readonly string[];
   serviceSteps?: readonly string[];
   awsOidcSteps?: readonly string[];
+  awsAccessKeySteps?: readonly string[];
   bundleLabels?: Readonly<Record<string, string>>;
 }
 

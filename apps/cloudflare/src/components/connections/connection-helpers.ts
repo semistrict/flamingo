@@ -1,5 +1,6 @@
 import {
   findProviderById,
+  isAwsRegistration,
   matchProviderByHosts,
   type ConnectionRegistration as Registration,
   type Provider,
@@ -17,6 +18,7 @@ export const kinds: Record<Registration["kind"], string> = {
   headers: "Multiple headers",
   query: "Query parameter",
   aws_oidc: "AWS OIDC (Keyless)",
+  aws_access_key: "AWS access key",
 };
 
 export const AWS_REGION_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
@@ -65,7 +67,7 @@ export function registrationHosts(registration: Pick<Registration, "host" | "hos
 }
 
 export function providerForRegistration(registration: Registration): Provider | undefined {
-  if (registration.kind === "aws_oidc") {
+  if (isAwsRegistration(registration)) {
     return findProviderById("aws");
   }
   if (registration.preset && registration.preset !== "custom") {
@@ -84,10 +86,49 @@ export function defaultKindForProvider(
   requireOAuth: boolean,
 ): Registration["kind"] {
   if (requireOAuth) return "oauth2";
-  if (provider?.awsOidc) return "aws_oidc";
+  if (provider?.aws) return "aws_oidc";
   if (provider?.id === "custom" || !provider) return "bearer";
   if (provider.oauth) return "oauth2";
   return "header";
+}
+
+/** The ways of authenticating the form offers for a provider, or none when there is nothing to choose. */
+export function authKindsFor(provider: Provider | undefined, requiresOAuth: boolean): Registration["kind"][] {
+  if (requiresOAuth) return [];
+  if (!provider || provider.id === "custom") return ["bearer", "basic", "header", "headers", "query", "oauth2"];
+  if (provider.aws) return ["aws_oidc", "aws_access_key"];
+  return provider.oauth && provider.service ? ["oauth2", "header"] : [];
+}
+
+/** Where to get the credentials of one kind from a provider, and how. */
+function setupGuide(provider: Provider, kind: Registration["kind"]) {
+  const presentation = getProviderPresentation(provider.id);
+  switch (kind) {
+    case "aws_oidc":
+      return {
+        setupUrl: provider.setup.awsOidc,
+        setupCtaLabel: presentation.awsOidcCtaLabel ?? "Open AWS IAM Roles",
+        setupSteps: presentation.awsOidcSteps,
+      };
+    case "aws_access_key":
+      return {
+        setupUrl: provider.setup.awsAccessKey,
+        setupCtaLabel: presentation.awsAccessKeyCtaLabel ?? "Open AWS IAM Users",
+        setupSteps: presentation.awsAccessKeySteps,
+      };
+    case "oauth2":
+      return {
+        setupUrl: provider.setup.oauth,
+        setupCtaLabel: presentation.oauthCtaLabel ?? `Open ${provider.name} OAuth setup`,
+        setupSteps: presentation.oauthSteps,
+      };
+    default:
+      return {
+        setupUrl: provider.setup.service,
+        setupCtaLabel: presentation.serviceCtaLabel ?? `Open ${provider.name} credentials`,
+        setupSteps: presentation.serviceSteps,
+      };
+  }
 }
 
 export function suggestConnectionName(
@@ -108,7 +149,6 @@ export function deriveConnectionSetupFields({
   matchedProvider,
   kind,
   isCustomProvider,
-  isAwsOidcKind,
   isOAuth,
   customPrefix,
 }: {
@@ -116,7 +156,6 @@ export function deriveConnectionSetupFields({
   matchedProvider?: Provider;
   kind: Registration["kind"];
   isCustomProvider: boolean;
-  isAwsOidcKind: boolean;
   isOAuth: boolean;
   customPrefix: string;
 }) {
@@ -151,32 +190,7 @@ export function deriveConnectionSetupFields({
         ? matchedProvider.defaultHeaders
         : undefined;
 
-  const setupUrl =
-    !isCustomProvider && matchedProvider
-      ? isAwsOidcKind
-        ? matchedProvider.setup.awsOidc
-        : isOAuth
-          ? matchedProvider.setup.oauth
-          : matchedProvider.setup.service
-      : undefined;
-
-  const setupCtaLabel =
-    !isCustomProvider && matchedProvider
-      ? isAwsOidcKind
-        ? presentation.awsOidcCtaLabel ?? "Open AWS IAM Roles"
-        : isOAuth
-          ? presentation.oauthCtaLabel ?? `Open ${matchedProvider.name} OAuth setup`
-          : presentation.serviceCtaLabel ?? `Open ${matchedProvider.name} credentials`
-      : undefined;
-
-  const setupSteps =
-    !isCustomProvider && matchedProvider
-      ? isAwsOidcKind
-        ? presentation.awsOidcSteps
-        : isOAuth
-          ? presentation.oauthSteps
-          : presentation.serviceSteps
-      : undefined;
+  const guide = !isCustomProvider && matchedProvider ? setupGuide(matchedProvider, kind) : undefined;
 
   const defaultFieldValue = registration
     ? registration.kind === "oauth2"
@@ -209,9 +223,9 @@ export function deriveConnectionSetupFields({
     effectiveValuePrefix,
     draftDefaultHeaders,
     automaticHeaders,
-    setupUrl,
-    setupCtaLabel,
-    setupSteps,
+    setupUrl: guide?.setupUrl,
+    setupCtaLabel: guide?.setupCtaLabel,
+    setupSteps: guide?.setupSteps,
     defaultFieldValue,
     secretLabel,
   };

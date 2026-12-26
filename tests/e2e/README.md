@@ -49,6 +49,7 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 | `templates.spec.ts` | `templates/polls`, `templates/board`, `templates/issue-tracker`, `templates/charts`, and `templates/workspace-calendar`, deployed with the real CLI (`npx @semistrict/flamingo deploy --create` + `seed`), used through their pages and bindings (`db.env()`) |
 | `console-source.spec.ts` | The Console's Source tab, signed in through an OpenID Connect provider (`support/fake-identity-provider.ts`): files and their languages' colors, file trees, commits, diffs, branches, addresses that survive a reload, and pushes showing up live |
 | `console-home.spec.ts` | The Console's home screen: a site's name opens its live pages, with its Console a second link; before anything is published, its Console |
+| `connection-setup.spec.ts` | An admin sets up the connections a site asks for in the site's own access dialog, without Settings: AWS by access key and by role, GitHub and a custom API by token; then the site may use them |
 | `console-logs.spec.ts` | The Console's Logs tab: a page's errors and the site's audit log in one list, live, filtered by source, level and text; people who don't own the site see its audit log only |
 | `presence-collab.spec.ts` | Live multiplayer cursors, cursor chat, reactions, focus highlights, follow mode, and SDK `db.presence()` |
 | `site-history.spec.ts` | Real browser Back/Forward history, URL state, multi-page links, and URL confinement in hosted sites |
