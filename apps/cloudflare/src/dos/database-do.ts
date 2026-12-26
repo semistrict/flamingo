@@ -20,6 +20,7 @@ import type {
   SiteBuildCreated,
   SiteBuildInfo,
   SiteBuildList,
+  SiteBuildOfCommit,
   SiteSummary,
   EditRecordAssetInput,
   EditRecordAssetResult,
@@ -779,6 +780,11 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async createSiteBuild(auth: AuthContext, request: SiteBuildRequest): Promise<SiteBuildCreated> {
     return this.stores.siteBuilds.create(auth, request);
+  }
+
+  /** The build that a push of `commit` would put live, if it has nothing uncommitted in it. */
+  async siteBuildOfCommit(auth: AuthContext, commit: string): Promise<SiteBuildOfCommit> {
+    return this.stores.siteBuilds.ofCommit(auth, commit);
   }
 
   /** `body` as `encodeSiteBuildFiles` makes it. */

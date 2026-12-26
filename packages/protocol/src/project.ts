@@ -292,7 +292,7 @@ export const ProjectSiteConfigSchema = z
   .object({
     /** Directory relative to the project root containing site files (default: `"site"`). */
     dir: z.string().min(1).optional(),
-    /** Optional shell command that compiles source files into `site.dir` before `deploy` or `dev`. */
+    /** Optional shell command that writes `site.dir`, run before `deploy`, `dev` and a push. Sites in built-in React need none. */
     build: z.string().trim().min(1).max(1000).optional(),
     /** Mark `/index.html` with `spaFallback: true`. */
     spa: z.boolean().optional(),

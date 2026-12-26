@@ -34,6 +34,7 @@ COPY packages/cli/package.json packages/cli/package.json
 COPY packages/code-compiler/package.json packages/code-compiler/package.json
 COPY packages/declarations/package.json packages/declarations/package.json
 COPY packages/react/package.json packages/react/package.json
+COPY packages/site-build/package.json packages/site-build/package.json
 COPY packages/templates/package.json packages/templates/package.json
 COPY apps/cloudflare/package.json apps/cloudflare/package.json
 COPY tests/e2e/package.json tests/e2e/package.json

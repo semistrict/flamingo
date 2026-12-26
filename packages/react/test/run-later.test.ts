@@ -14,7 +14,6 @@ async function compile(code: string) {
 }
 
 describe("functions that run later", () => {
-  // As in packages/code-compiler/compile-site.test.ts, of the sites that Flamingo compiles.
   it.each([
     ["given to a hook", `export function App() { const [open, setOpen] = useState(null); const save = useAction(async () => { await put(open.id); setOpen(null); }); return <Sheet open={open} onSave={save.run} />; }`],
     ["given to a hook by its name", `export function App({ open }) { const put = () => send(open.id); const save = useAction(put); return <Sheet onSave={save.run} />; }`],

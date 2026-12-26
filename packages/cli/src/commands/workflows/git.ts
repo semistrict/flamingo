@@ -62,7 +62,7 @@ const gitCredentialCommand: CliCommand = {
 const prePushCommand: CliCommand = {
   path: ["git", "pre-push"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "What the hook of `flamingo git install-hook` runs: build the pushed commit and upload the build",
+  summary: "What the hook of `flamingo git install-hook` runs: build the pushed commit and upload the build, unless the site has one",
   description:
     "Implements Git's `pre-push` hook protocol. The site is built from the commit itself, whatever the working tree holds; only `site.build` runs in the working tree, which then has to be at the commit. A site that cannot be built stops the push.",
   positionals: [{ name: "remote" }, { name: "url" }],
@@ -81,7 +81,7 @@ const installHookCommand: CliCommand = {
   category: "Project Sync (flamingo.jsonc)",
   summary: "Have plain `git push` build the site and upload the build first",
   description:
-    "Writes `.git/hooks/pre-push`, which `flamingo clone` and `flamingo deploy --create` do by themselves. A site is served from a build of its live commit, and refuses a push without one. The hook makes that build on this machine; pushes to other places go on as they are. `flamingo deploy` needs no hook. A repository with a hook of its own, or a tool that manages them, keeps it: this then prints the line to add.",
+    "Writes `.git/hooks/pre-push`, which `flamingo init`, `flamingo clone` and `flamingo deploy` do by themselves. A site is served from a build of its live commit, and refuses a push without one. The hook makes that build on this machine, unless the site has one of the commit already; pushes to other places go on as they are. `flamingo deploy` needs no hook. A repository with a hook of its own, or a tool that manages them, keeps it: this then prints the line to add.",
   options: {
     command: { type: "string", valueName: "cmd", description: "Override the command that the hook runs" },
   },

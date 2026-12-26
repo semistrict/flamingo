@@ -84,12 +84,14 @@ describe("uploadSiteBuild", () => {
     const build = await upload(site, [file("index.html", "new"), file("assets/a.css", "old"), file("copy.html", "new")], {
       force: true,
       forPush: true,
+      clean: true,
       settings: { spa: false, theme: undefined },
     });
     expect(site.state.created).toEqual({
       sourceCommit: COMMIT,
       force: true,
       forPush: true,
+      clean: true,
       settings: { spa: false },
       files: [
         { path: "index.html", hash: sha256(Buffer.from("new")), size: 3 },

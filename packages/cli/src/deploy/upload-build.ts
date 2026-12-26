@@ -8,6 +8,7 @@ import {
   type SiteBuildCreate,
   type SiteBuildCreated,
   type SiteBuildInfo,
+  type SiteBuildOfCommit,
 } from "@flamingo/protocol";
 import type { SiteFile } from "@flamingo/site-build";
 import { inParallel } from "./in-parallel.ts";
@@ -28,7 +29,7 @@ export function siteBuildsApi(gitUrl: string, caller: Pick<SiteBuildsApi, "token
   return { ...caller, siteApiUrl: gitUrl.replace(/\/git\/?$/, "") };
 }
 
-export interface SiteBuildUpload extends SiteBuildsApi, Pick<SiteBuildCreate, "sourceCommit" | "force" | "forPush" | "settings"> {
+export interface SiteBuildUpload extends SiteBuildsApi, Pick<SiteBuildCreate, "sourceCommit" | "force" | "forPush" | "clean" | "settings"> {
   files: readonly SiteFile[];
   /** Wait before the nth retry of an upload (default 250 ms, doubling). */
   retryDelayMs?: (retry: number) => number;
@@ -53,11 +54,12 @@ interface HashedContent {
  */
 export async function uploadSiteBuild(upload: SiteBuildUpload): Promise<UploadedSiteBuild> {
   const hashed = upload.files.map(({ path, bytes }) => ({ path, content: bytes, hash: sha256(bytes) }));
-  const created = await post<SiteBuildCreated>(upload, "", {
+  const created = await send<SiteBuildCreated>(upload, "", {
     json: {
       sourceCommit: upload.sourceCommit,
       force: upload.force,
       forPush: upload.forPush,
+      clean: upload.clean,
       settings: upload.settings,
       files: hashed.map(({ path, hash, content }) => ({ path, hash, size: content.byteLength })),
     } satisfies SiteBuildCreate,
@@ -78,9 +80,14 @@ export async function uploadSiteBuild(upload: SiteBuildUpload): Promise<Uploaded
   };
 }
 
+/** The build that a push of `commit` puts live, made by anyone who had nothing uncommitted; null when there is none. */
+export async function findSiteBuild(api: SiteBuildsApi, commit: string): Promise<string | null> {
+  return (await send<SiteBuildOfCommit>(api, `?commit=${commit}`, { method: "GET" })).buildId;
+}
+
 /** Make an uploaded build live, with a commit the site has already or is not to have. */
 export function publishSiteBuild(api: SiteBuildsApi, buildId: string): Promise<SiteBuildInfo> {
-  return post<SiteBuildInfo>(api, `/${encodeURIComponent(buildId)}/publish`, {});
+  return send<SiteBuildInfo>(api, `/${encodeURIComponent(buildId)}/publish`, {});
 }
 
 /** Split contents into requests, each filled up to what one may hold. */
@@ -109,7 +116,7 @@ async function sendContents(
   const delayMs = upload.retryDelayMs ?? ((retry) => 250 * 2 ** (retry - 1));
   for (let attempt = 1; ; attempt++) {
     try {
-      await post(upload, path, { bytes: encodeSiteBuildFiles(contents), signal });
+      await send(upload, path, { bytes: encodeSiteBuildFiles(contents), signal });
       return;
     } catch (err) {
       if (!mayPass(err) || signal.aborted || attempt >= UPLOAD_ATTEMPTS) throw err;
@@ -124,17 +131,18 @@ function mayPass(err: unknown): boolean {
   return err.status >= 500 || err.status === 429 || err.status === 408;
 }
 
-async function post<T>(
+/** Ask something of the site's builds: a POST, unless `method` says otherwise. */
+async function send<T>(
   { siteApiUrl, token, fetch = globalThis.fetch }: SiteBuildsApi,
   path: string,
-  request: { json?: unknown; bytes?: Uint8Array<ArrayBuffer>; signal?: AbortSignal },
+  request: { method?: "GET"; json?: unknown; bytes?: Uint8Array<ArrayBuffer>; signal?: AbortSignal },
 ): Promise<T> {
-  const { json, bytes, signal } = request;
+  const { method = "POST", json, bytes, signal } = request;
   const url = `${siteApiUrl}/builds${path}`;
   let response: Response;
   try {
     response = await fetch(url, {
-      method: "POST",
+      method,
       headers: {
         Authorization: `Bearer ${token}`,
         ...(json !== undefined ? { "Content-Type": "application/json" } : {}),
@@ -144,7 +152,7 @@ async function post<T>(
       signal,
     });
   } catch (err) {
-    throw new FlamingoError("UPSTREAM_UNAVAILABLE", `Could not send the build to ${url}: ${reasonOf(err)}`, {
+    throw new FlamingoError("UPSTREAM_UNAVAILABLE", `Could not reach the site's builds at ${url}: ${reasonOf(err)}`, {
       hint: "The site has not changed. Re-run `npx @semistrict/flamingo deploy`: contents the site already received are not sent again.",
       cause: err,
     });

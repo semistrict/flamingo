@@ -5,8 +5,6 @@
  * and a component whose `open` is null until something is chosen fails before it shows anything. As one
  * side of a condition the function is the same, but React Compiler no longer knows which it is, and
  * compares `open`. Minifiers take the condition away again.
- *
- * Flamingo does the same to the sites it compiles: `packages/code-compiler/src/site/later.rs`.
  */
 
 /** React's hooks that do run what they are given, whenever the component has rendered. */

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { FlamingoError, PROJECT_MANIFEST_FILENAME } from "@flamingo/protocol";
+import { installPushHook } from "../git/push-hook.ts";
 import { readProjectManifestOnly } from "./build.ts";
 import { writeEditorTypes } from "./editor-types.ts";
 import { fileExists, findManifestPath } from "./load.ts";
@@ -44,6 +45,8 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
 
   const alreadyGit = await runGitSilent(["rev-parse", "--is-inside-work-tree"], root);
   const gitInitialized = !alreadyGit && (await runGitSilent(["init", "-b", "main"], root));
+  // Plain `git push` then works too. In a repository that was there, the first deploy sees to it.
+  if (gitInitialized) await installPushHook({ cwd: root });
 
   return { projectDir: root, template, files: written, ...(gitInitialized ? { gitInitialized: true } : {}) };
 }

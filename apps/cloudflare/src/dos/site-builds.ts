@@ -11,6 +11,7 @@ import {
   type SiteBuildCreateSchema,
   type SiteBuildInfo,
   type SiteBuildList,
+  type SiteBuildOfCommit,
 } from "@flamingo/protocol";
 import type { z } from "zod";
 import type { AuditLogStore } from "./audit-log.ts";
@@ -22,7 +23,7 @@ import type { SiteDeploys } from "./site-deploys.ts";
 import { readSiteSettings, siteFileEntries, type SiteIndex } from "./site-serving.ts";
 import type { StoredContents } from "./stored-contents.ts";
 
-export { SITE_BUILD_TABLES_SQL } from "./site-builds/rows.ts";
+export { SITE_BUILD_COLUMN_MIGRATIONS, SITE_BUILD_TABLES_SQL } from "./site-builds/rows.ts";
 
 /** How long a build may take from its creation to going live. */
 const UNPUBLISHED_BUILD_MS = 24 * 60 * 60_000;
@@ -109,6 +110,14 @@ export class SiteBuilds {
     // Git itself refuses a push that would undo someone's work, and the site does not have the commit yet.
     if (!forPush) await this.assertMayDeploy(build);
     return this.#createSync({ ...build, createdBy: caller.uid ?? null });
+  }
+
+  /** Whether whoever is about to push `commit` can do without building it. */
+  async ofCommit(auth: AuthContext, commit: string): Promise<SiteBuildOfCommit> {
+    this.#deps.access.assertWrite(auth, "deploy this site");
+    await this.#deps.settle();
+    const buildId = this.ofCommitSync(commit);
+    return { buildId: buildId && this.#buildSync(buildId).clean ? buildId : null };
   }
 
   /** Store contents the build lists. Answers how many the site did not have yet. */

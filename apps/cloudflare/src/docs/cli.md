@@ -240,8 +240,8 @@ npx @semistrict/flamingo clone site_your_site ./my-app
 npx @semistrict/flamingo dev ./my-app
 npx @semistrict/flamingo dev preview ./my-app --out page.png
 
-# 3. Commit changes, then deploy (pushes Git source, which activates rules/indexes/APIs/bindings/schedules,
-#    then runs site.build if there is one and stores its output as a build)
+# 3. Commit changes, then deploy: it builds the site here, uploads the build and pushes the commit,
+#    which puts the pages, rules, indexes, APIs, bindings and schedules live together
 git -C ./my-app add -A && git -C ./my-app commit -m "Initial site"
 npx @semistrict/flamingo deploy ./my-app --create --seed
 
@@ -253,7 +253,7 @@ npx @semistrict/flamingo seed ./my-app [--dry-run]
 ```
 
 - **Standard Git works directly:** `flamingo clone` and `flamingo deploy` configure `origin` and `credential.<url>.helper` (`!npx @semistrict/flamingo git-credential`, in place of any helper set for every host, such as a keychain, which would answer with expired tokens), so plain `git push`, `git pull`, branches, tags, and code review work natively. Non-fast-forward pushes are rejected with `VERSION_CONFLICT` so concurrent edits are never silently overwritten.
-- **What goes live:** without `site.build`, a push to `main` is enough, with `deploy` or plain `git push`. With it, `deploy` stores what the command wrote as a build and makes that live. `site inspect builds` lists the builds and `site publish-build` goes back to one. See [Builds](hosted-sites.md#builds).
+- **What goes live:** the commit on `main`, with its build. `deploy` makes that first, and so does plain `git push`, through the hook that `init`, `clone` and `deploy` write (`git install-hook` does it by hand), unless the site has a build of the commit already. A push without a build that the site needs is refused. `site inspect builds` lists the builds and `site publish-build` goes back to one. See [Builds](hosted-sites.md#builds).
 - **What `deploy` prints:** JSON with `build` (`{ id, fileCount, uploadedFiles, … }`) when it stored one. Without `build`, the pushed files themselves are live.
 - **Who can open it:** `deploy` ends by saying who can open the site: anyone signed in to your organization. `npx @semistrict/flamingo org members` lists them.
 - **Browse the repository in the Console:** The Site Inspector's **Source** tab (`/console/sites/<siteId>/source`, or `flamingo open --console --tab source`) shows files, the commit log, what each commit changed, and every branch and tag, and marks the deployed commit. Whoever may clone the site may browse it.
@@ -262,8 +262,9 @@ npx @semistrict/flamingo seed ./my-app [--dry-run]
 
 ### Using npm packages: `eject`
 
-A site in built-in React (`site/app.jsx`) can import its own files and the [packages Flamingo has](react.md#charts-and-icons).
-When it needs an npm package, eject it:
+A site in built-in React (`site/app.jsx` or `site/routes/`) can import its own files and the [packages Flamingo has](react.md#charts-and-icons).
+Each `dev` and `deploy` builds it with a project that you do not see.
+When it needs an npm package, `eject` writes that project out:
 
 ```sh
 npx @semistrict/flamingo eject --dry-run   # list what it would write
@@ -272,14 +273,14 @@ npm install
 npm install date-fns                       # any package you like
 npx @semistrict/flamingo dev               # starts Vite too
 git add -A && git commit -m "Eject"
-npx @semistrict/flamingo deploy            # builds, then puts the build live
+npx @semistrict/flamingo deploy            # runs that build from now on
 ```
 
-- **There is no way back but Git.** `eject` refuses to run with uncommitted changes, without an `app.jsx`, `app.tsx` or `app.mdx`, and when the project already has a `package.json` or a `site.build`.
+- **There is no way back but Git.** `eject` refuses to run with uncommitted changes, without an app, and when the project already has a `package.json` or a `site.build`.
 - **Your code stays as it is.** `flamingo/react` is now an npm package, with the same imports.
-- **What it writes:** `package.json`, `vite.config.js`, `site/index.html`, and `site/main.jsx`, which mounts the app. With documents in MDX, Vite gets a plugin for them. It sets `site.dir`, `site.build` and `dev` in `flamingo.jsonc`, and adds `node_modules/` and `dist/` to `.gitignore`. It installs and commits nothing.
+- **What it writes:** `package.json`, `vite.config.js`, `site/index.html`, and `site/main.jsx`, which mounts the app. With documents in MDX or with `routes/`, Vite gets a plugin for them. It sets `site.dir`, `site.build` and `dev` in `flamingo.jsonc`, and adds `node_modules/` and `dist/` to `.gitignore`. It installs and commits nothing.
 - **Other files in `site/`** keep their addresses: images, and pages of plain HTML such as `site/report.html`.
-- **`git push` alone no longer changes the pages.** Only `deploy` runs the build.
+- **Plain `git push`** still builds first, in your working directory: it has to hold the commit as it is.
 - **Updates are yours now.** The project keeps its versions of React and `flamingo/react` until you change them in `package.json`.
 - **Vite's port** is 5173. If something else uses it, change it in both `dev.command` and `dev.upstream`.
 
@@ -316,7 +317,7 @@ npx @semistrict/flamingo doctor
 
 `site check` runs `site_preview` (route `/` or `--route`) and `logs_read` (recent `error`-level entries) against a single site (`--site`) or every site in the current organization (`--all`). It prints a structured JSON report `{ ok, checked, failures: [{ siteId, name, siteUrl, pageErrors, consoleErrors, failedRequests, recentLogErrors }] }` and exits `1` if any site has runtime errors — ideal for agent self-verification and CI gates.
 
-Write a page as `site/app.jsx` in [React](react.md), which needs no `package.json` and no build. Google Fonts load from `/fonts/css2?family=...`. Call outside APIs with `site.fetch(url)`. Read `npx @semistrict/flamingo docs react`, `npx @semistrict/flamingo docs hosted-sites` and `npx @semistrict/flamingo docs page-apis` for the full reference.
+Write a page as `site/app.jsx` in [React](react.md), which needs no `package.json` and no build of yours. Google Fonts load from `/fonts/css2?family=...`. Call outside APIs with `site.fetch(url)`. Read `npx @semistrict/flamingo docs react`, `npx @semistrict/flamingo docs hosted-sites` and `npx @semistrict/flamingo docs page-apis` for the full reference.
 
 ## Agent sessions
 

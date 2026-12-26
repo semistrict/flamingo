@@ -3,7 +3,7 @@ import { FlamingoError } from "@flamingo/protocol";
 import { runGit, type GitRunOptions } from "../git/run-git.ts";
 import { readProjectManifestOnly, runProjectSiteBuild } from "../project/build.ts";
 import { requireHeadCommit, uncommittedFiles } from "./source.ts";
-import { uploadSiteBuild, type SiteBuildsApi } from "./upload-build.ts";
+import { findSiteBuild, uploadSiteBuild, type SiteBuildsApi } from "./upload-build.ts";
 import { servedRef } from "./why-build.ts";
 
 const NOTHING = /^0+$/;
@@ -22,12 +22,17 @@ export interface PrePushOptions {
   say(text: string): void;
 }
 
-/** Build the commit that a push is about to put live, and upload the build, unless its files are served as they are. */
+/**
+ * See to it that the commit a push is about to put live has a build: make and upload one, unless the
+ * site has it already, or serves the commit's files as they are.
+ */
 export async function uploadPushedBuild({ gitUrl, lines }: PushedRefs, { git, api, say }: PrePushOptions): Promise<void> {
   const commit = await commitToServe(gitUrl, lines, { ...git, token: api.token });
-  const built = commit && (await buildCommit(commit, git, say));
+  if (!commit) return;
+  if (await findSiteBuild(api, commit)) return say(`Flamingo: the site has a build of ${commit.slice(0, 12)} already. The push puts it live.`);
+  const built = await buildCommit(commit, git, say);
   if (!built) return;
-  const { uploadedFiles } = await uploadSiteBuild({ ...api, sourceCommit: commit, forPush: true, settings: built.settings, files: built.files });
+  const { uploadedFiles } = await uploadSiteBuild({ ...api, sourceCommit: commit, forPush: true, clean: true, settings: built.settings, files: built.files });
   say(`Flamingo: built ${built.entry ?? "the site"} and uploaded ${uploadedFiles} of ${built.files.length} file(s). The push puts it live.`);
 }
 

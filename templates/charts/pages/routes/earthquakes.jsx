@@ -17,12 +17,13 @@ import {
   Stat,
 } from "flamingo/react";
 import { Chart } from "flamingo/charts";
+import { createFileRoute } from "flamingo/router";
 import { DataTable } from "flamingo/table";
 import RefreshCw from "flamingo/icons/refresh-cw";
-import { byDay, strengthOf, STRENGTHS, useEarthquakes } from "./use-earthquakes.js";
+import { byDay, strengthOf, STRENGTHS, useEarthquakes } from "../use-earthquakes.js";
 
-// 3D is large: it loads when someone opens this page, and not with the sales.
-const Globe = lazy(() => import("./globe.jsx"));
+// 3D is large: the numbers show while it loads.
+const Globe = lazy(() => import("../globe.jsx"));
 
 const COLUMNS = [
   {
@@ -35,7 +36,9 @@ const COLUMNS = [
   { accessorKey: "depth", header: "Depth", format: { style: "unit", unit: "kilometer", maximumFractionDigits: 0 } },
 ];
 
-export function Earthquakes() {
+export const Route = createFileRoute("/earthquakes")({ component: Earthquakes });
+
+function Earthquakes() {
   const { data, error, loading, reload } = useEarthquakes();
   const [picked, pick] = useState(null);
   const chosen = picked ?? data?.quakes[0] ?? null;
@@ -46,7 +49,7 @@ export function Earthquakes() {
       <PageHeader>
         <PageTitle>Earthquakes this week</PageTitle>
         <PageDescription>Magnitude 2.5 and more, from the U.S. Geological Survey</PageDescription>
-        {/* The feed is outside Flamingo, which cannot tell when it changes. The site's own records, as in sales.jsx, need no such button. */}
+        {/* The feed is outside Flamingo, which cannot tell when it changes. The site's own records, as in index.jsx, need no such button. */}
         <PageAction>
           <Button variant="outline" disabled={loading} onClick={reload}>
             <RefreshCw />

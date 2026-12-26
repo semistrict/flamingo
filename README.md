@@ -104,7 +104,8 @@ second node with live failover, and running the image without Compose.
 | --- | --- | --- |
 | `packages/protocol` | `@flamingo/protocol` | Wire schemas, query AST, error envelopes, IDs, limits |
 | `packages/core` | `@flamingo/core` | Runtime-agnostic engine: Security Rules, query matching, assets, secrets, code running, adapter interfaces |
-| `packages/code-compiler` | `@flamingo/code-compiler` | The compiler isolate's modules: oxc (Rust, built to wasm) turns `code_execute` code, stored bindings and the JSX of sites' apps into JavaScript; `/node` runs it in Node.js |
+| `packages/code-compiler` | `@flamingo/code-compiler` | The compiler isolate's modules: oxc (Rust, built to wasm) turns `code_execute` code and stored bindings into JavaScript; `/node` runs it in Node.js |
+| `packages/site-build` | `@flamingo/site-build` | Builds sites written in React, on the client: the Vite project that `flamingo eject` writes, kept out of sight |
 | `packages/commands` | `@flamingo/commands` | Every Flamingo command, defined once (input schema, scopes, annotations) |
 | `packages/mcp` | `@flamingo/mcp` | `/mcp` server: one MCP tool per command |
 | `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`), published as `@semistrict/flamingo-client` |

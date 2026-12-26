@@ -20,7 +20,7 @@ export function DocumentHeader() {
       <div className="callout">
         <strong>Living Document</strong>
         This explainer is a React page with Mermaid diagrams, deployed via Git to a Flamingo hosted site. Only the rollout
-        checklist, sign-offs, and Q&A at the bottom are live, through <code>useLive()</code>. There is no build step.
+        checklist, sign-offs, and Q&A at the bottom are live, through <code>useLive()</code>. There is no build to set up.
       </div>
     </header>
   );

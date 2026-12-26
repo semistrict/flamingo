@@ -99,7 +99,7 @@ test("the output of site.build goes live outside Git, and an earlier build can b
     expect(kept.liveBuildId).toBe(first);
     expect(kept.builds.map((build) => build.id).sort()).toEqual([first, second].sort());
 
-    // A plain push has only their source, and is refused.
+    // A push without the hook that `deploy` wrote has only their source, and is refused.
     await project.commit("Third");
     await expect(project.git(...pushArgs(org, siteId, "HEAD:refs/heads/main"))).rejects.toThrow(/\[remote rejected\] .*There is no build of commit/);
     await expectVersion("First");
@@ -111,5 +111,5 @@ test("the output of site.build goes live outside Git, and an earlier build can b
 
 function pushArgs(org: Org, siteId: string, refspec: string): string[] {
   const url = `${org.baseUrl}/v1/orgs/${org.orgId}/sites/${siteId}/git`;
-  return ["-c", `http.extraHeader=Authorization: Bearer ${org.token}`, "push", url, refspec];
+  return ["-c", `http.extraHeader=Authorization: Bearer ${org.token}`, "push", "--no-verify", url, refspec];
 }

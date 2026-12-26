@@ -10,6 +10,7 @@ import {
   requireHeadCommit,
   requirePushableFiles,
   resolvePushRef,
+  uncommittedFiles,
 } from "../../deploy/source.ts";
 import { publishSiteBuild, siteBuildsApi, uploadSiteBuild } from "../../deploy/upload-build.ts";
 import { ensureGitExcludeEntry, type GitStatusInfo } from "../../git/site-repo.ts";
@@ -26,7 +27,7 @@ const deployCommand: CliCommand = {
   description:
     SITE_AUTHORING_HINT +
     "\n\nGit-native deployment for Flamingo projects: verifies a clean Git working tree, builds the site on this machine, uploads the build, and pushes HEAD to the site's built-in Git repository. The push puts it all live at once: the site, flamingo.rules, flamingo.jsonc indexes/schedules, apis/*, and bindings/*. What cannot be built is not pushed, and what the site refuses changes nothing. Optionally seeds seed.jsonc when --seed is passed." +
-    "\n\nA site written in React is built with Vite, which needs nothing in the project; one with site.build runs that command; pages of plain HTML need no build and are served from Git. Plain `git push` does the same through the hook that `flamingo clone`, `flamingo deploy --create` and `flamingo git install-hook` write. Without it, the site refuses a commit it has no build of. Builds are kept outside Git: list them with `flamingo site inspect builds`, and go back to one with `flamingo site publish-build --build-id <id>`.",
+    "\n\nA site written in React is built with Vite, which needs nothing in the project; one with site.build runs that command; pages of plain HTML need no build and are served from Git. Plain `git push` does the same through the hook that `flamingo init`, `flamingo clone`, `flamingo deploy` and `flamingo git install-hook` write. Without it, the site refuses a commit it has no build of. Builds are kept outside Git: list them with `flamingo site inspect builds`, and go back to one with `flamingo site publish-build --build-id <id>`.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     create: { type: "boolean", description: "Create a new site from the manifest name and write .flamingo.json" },
@@ -151,6 +152,7 @@ const deployCommand: CliCommand = {
         sourceCommit: commit,
         force: isForce,
         forPush: planned.forPush,
+        clean: options["allow-dirty"] !== true || (await uncommittedFiles(git)).length === 0,
         settings: planned.settings,
         files: planned.files,
       }));

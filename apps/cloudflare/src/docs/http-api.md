@@ -146,18 +146,20 @@ npx @semistrict/flamingo deploy ./my-app
 ```
 
 You can also push directly with plain `git push` using HTTP Basic auth (`username=flamingo`, `password=$TOK`).
-Without `site.build`, a push to `main` puts the site live by itself.
+A push to `main` puts the site live. A site in [React](react.md), or one with `site.build`, needs a build of the commit first: a push without one is refused, and nothing changes.
 
 ### Upload a build without the CLI
 
-`flamingo deploy` stores the output of `site.build` as a [build](hosted-sites.md#builds). These are the requests it makes, for tools that cannot use the CLI.
-They need the access a `git push` needs. Push the source commit first, with the header `X-Flamingo-Build-Follows: 1` (`git -c http.extraHeader="X-Flamingo-Build-Follows: 1" push …`): the site then keeps its old pages until the build is live.
+`flamingo deploy` stores what a site serves as a [build](hosted-sites.md#builds), and then pushes. These are the requests it makes, for tools that cannot use the CLI.
+They need the access a `git push` needs.
 
 1. `POST /v1/orgs/$ORG/sites/$SITE/builds` names every file. It answers `201` with `{ buildId, missing }`, where `missing` lists the hashes the site does not have yet.
 
    ```jsonc
    {
      "sourceCommit": "<40 hex digits>",   // the commit the build was made from
+     "forPush": true,                     // that commit is not pushed yet: the push puts the build live
+     "clean": true,                       // nothing uncommitted is in it: the hook of `git push` then makes no other
      "force": false,                      // true: go live even if the live commit is not an ancestor
      "settings": { "spa": true },         // spa, hideChrome, comments, presence, theme, cacheControl, redirects
      "files": [{ "path": "assets/app.js", "hash": "<SHA-256, lowercase hex>", "size": 1234 }]
@@ -165,8 +167,11 @@ They need the access a `git push` needs. Push the source commit first, with the 
    ```
 
 2. `POST …/builds/$BUILD/files` sends missing contents and answers `{ stored }`. The body is binary: for each file its SHA-256 (32 bytes), its length (4 bytes, big endian) and its contents. A request holds at most 8 MiB. Send as many as you need, in parallel if you like; sending one again is harmless.
-3. `POST …/builds/$BUILD/publish` makes the build live. It fails with `ASSET_NOT_UPLOADED` while contents are missing, and with `VERSION_CONFLICT` if it would replace a commit `sourceCommit` does not contain.
+3. Push the commit to `main`. The build goes live with it, in one step.
 
+For a commit that the site's branch has already, leave out `forPush` and end with `POST …/builds/$BUILD/publish` in place of the push. It fails with `ASSET_NOT_UPLOADED` while contents are missing, and with `VERSION_CONFLICT` if it would replace a commit `sourceCommit` does not contain.
+
+`GET …/builds?commit=$COMMIT` answers `{ buildId }`: the build that pushing the commit puts live, or `null` when there is none, or none said to be `clean`.
 A build has at most 20,000 files of at most 2 MiB each. One that is never published is deleted after a day, or once ten newer ones wait to be published.
 List a site's builds with `site_inspect` (`section: "builds"`) and go back to one with `site_manage` (`action: "publish_build"`, `buildId`).
 

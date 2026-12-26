@@ -13,7 +13,7 @@ npx @semistrict/flamingo deploy --create
 ```
 
 `init` starts you with `site/app.jsx`, a page in React with live data. React comes with Flamingo: there is nothing
-to install and no build. Save the file, and `dev` reloads the page.
+to install and no build to set up. Save the file, and `dev` reloads the page.
 `npx @semistrict/flamingo init --list-templates` lists what else a project can start from.
 `npx @semistrict/flamingo status` says when a newer version of the CLI is out.
 

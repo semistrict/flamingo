@@ -41,8 +41,8 @@ export default function App() {
 }
 ```
 
-A site served by Flamingo needs no build and no installation: `flamingo/react` and React are there, and
-`app.jsx` is mounted by itself. The rest of this page is what they offer; every prop is described in the types.
+A site served by Flamingo has no build to set up and nothing to install: `flamingo/react` and React are there, the
+CLI builds the site when it is deployed, and `app.jsx` is mounted by itself. The rest of this page is what they offer; every prop is described in the types.
 
 ## Hooks
 
@@ -208,8 +208,8 @@ the Markdown button changes between the two. It is built on [Tiptap](https://tip
 
 `flamingo/router` is [TanStack Router](https://tanstack.com/router), for apps with several pages. `createRouter({ routeTree })`
 follows the site's address, which belongs to the shell around the site's frame (`src/router/site-history.ts`), so
-leave out `history`. Routes are written in code: `createRootRoute`, `createRoute`. What it exports is chosen in
-`src/router/index.ts`: nothing of servers and of routes from file names. How to use it in a site is in
+leave out `history`. Routes come from the names of files (`createFileRoute`; the build makes the tree, with `src/vite/file-routes.ts`) or
+are written in code (`createRoute`). What it exports is chosen in `src/router/index.ts`: nothing of servers. How to use it in a site is in
 [react.md](../../apps/cloudflare/src/docs/react.md#routes).
 
 ## Board and sortable list
@@ -318,7 +318,7 @@ import App from "./app";
 mount(App);
 ```
 
-In `vite.config.js`, React Compiler makes components remember what they made, as in Flamingo:
+In `vite.config.js`, React Compiler makes components remember what they made, as in every site that Flamingo's CLI builds:
 
 ```js
 import react from "@vitejs/plugin-react";

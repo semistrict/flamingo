@@ -15,7 +15,9 @@ export const SITE_BUILD_TABLES_SQL = `
     -- When it last went live. NULL: never yet, and perhaps with contents missing.
     published_at TEXT,
     -- Orders builds by when they last went live, however close together.
-    published_seq INTEGER
+    published_seq INTEGER,
+    -- 1: nothing uncommitted is in it. NULL: whoever made it did not say so.
+    clean INTEGER
   );
 
   CREATE TABLE IF NOT EXISTS _site_build_files (
@@ -37,6 +39,8 @@ export const SITE_BUILD_TABLES_SQL = `
   );
 `;
 
+export const SITE_BUILD_COLUMN_MIGRATIONS = [["_site_builds", "clean", "INTEGER"]] as const;
+
 /** Rows per statement, whose parameter is one JSON text of at most 2 MB. */
 const INSERT_BATCH = 500;
 
@@ -46,6 +50,8 @@ export interface NewSiteBuild {
   /** Go live whatever is live. */
   force: boolean;
   settings: SiteBuildSettings;
+  /** Made of the source commit, with nothing uncommitted in it. */
+  clean?: boolean;
   files: readonly SiteBuildFile[];
   createdBy: string | null;
 }
@@ -55,6 +61,7 @@ export interface SiteBuildRow {
   sourceCommit: string | null;
   force: boolean;
   settings: SiteBuildSettings;
+  clean: boolean;
   fileCount: number;
   sizeBytes: number;
   createdAt: string;
@@ -67,6 +74,7 @@ type BuildColumns = {
   source_commit: string | null;
   force: number;
   settings_json: string;
+  clean: number | null;
   file_count: number;
   size_bytes: number;
   created_at: string;
@@ -80,6 +88,7 @@ function toBuild(row: BuildColumns): SiteBuildRow {
     sourceCommit: row.source_commit,
     force: row.force === 1,
     settings: JSON.parse(row.settings_json) as SiteBuildSettings,
+    clean: row.clean === 1,
     fileCount: Number(row.file_count),
     sizeBytes: Number(row.size_bytes),
     createdAt: row.created_at,
@@ -103,12 +112,13 @@ export class SiteBuildRows {
   createSync(build: NewSiteBuild, nowIso: string): string {
     const id = createId("build");
     this.#sql.exec(
-      `INSERT INTO _site_builds (id, source_commit, force, settings_json, file_count, size_bytes, created_at, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO _site_builds (id, source_commit, force, settings_json, clean, file_count, size_bytes, created_at, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       build.sourceCommit,
       build.force ? 1 : 0,
       JSON.stringify(build.settings),
+      build.clean ? 1 : null,
       build.files.length,
       build.files.reduce((total, { size }) => total + size, 0),
       nowIso,

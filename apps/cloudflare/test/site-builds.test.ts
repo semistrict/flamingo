@@ -106,8 +106,28 @@ describe("uploading a build", () => {
     expect(await site.create([file!, file!])).toMatchObject(refused);
     expect(await site.post("", "{")).toMatchObject(refused);
     expect(await site.publish("build_unknown")).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND" } } });
-    const get = await SELF.fetch(site.buildsUrl);
-    expect([get.status, get.headers.get("Allow")]).toEqual([405, "POST"]);
+    const put = await SELF.fetch(site.buildsUrl, { method: "PUT" });
+    expect([put.status, put.headers.get("Allow")]).toEqual([405, "GET, POST"]);
+  });
+
+  it("says whether a commit has its build: a complete one, with nothing uncommitted in it", async () => {
+    const site = await openSite("of-commit");
+    const commit = "c".repeat(40);
+    const ofCommit = async (of = commit) => {
+      const res = await SELF.fetch(`${site.buildsUrl}?commit=${of}`, { headers: { Authorization: `Bearer ${site.org.accessToken}` } });
+      return { status: res.status, body: await res.json() };
+    };
+    const files = await buildFiles({ "a.txt": "a" });
+    const { buildId } = (await site.create(files, { sourceCommit: commit, forPush: true, clean: true })).body;
+    expect(await ofCommit()).toEqual({ status: 200, body: { buildId: null } });
+    await site.upload(buildId, files);
+    expect(await ofCommit()).toEqual({ status: 200, body: { buildId } });
+    expect(await ofCommit("d".repeat(40))).toEqual({ status: 200, body: { buildId: null } });
+    expect(await ofCommit("main")).toMatchObject({ status: 400, body: { error: { code: "INVALID_QUERY" } } });
+
+    // A push takes the newest build of its commit, so an older clean one does not help.
+    await site.create(files, { sourceCommit: commit, forPush: true });
+    expect(await ofCommit()).toEqual({ status: 200, body: { buildId: null } });
   });
 
   it("is for whoever may push; members may list the builds", async () => {
@@ -120,10 +140,11 @@ describe("uploading a build", () => {
     const member: AuthContext = { ...owner, uid, member: { ...owner.member!, id: `mem_${orgId}:${uid}` } };
     const [file] = await buildFiles({ "b.txt": "b" });
     const { path, hash, size } = file!;
-    const request = { sourceCommit: "1".repeat(40), force: true, forPush: false, settings: {}, files: [{ path, hash, size }] };
+    const request = { sourceCommit: "1".repeat(40), force: true, forPush: false, clean: false, settings: {}, files: [{ path, hash, size }] };
     const forbidden = { code: "FORBIDDEN_SCOPE" };
     expect(await rejection(site.dbStub.createSiteBuild(member, request))).toMatchObject(forbidden);
     expect(await rejection(site.dbStub.uploadSiteBuildFiles(member, id, encodeSiteBuildFiles([file!])))).toMatchObject(forbidden);
+    expect(await rejection(site.dbStub.siteBuildOfCommit(member, "1".repeat(40)))).toMatchObject(forbidden);
     expect(await rejection(site.dbStub.publishSiteBuild(member, id))).toMatchObject(forbidden);
     expect(await rejection(site.dbStub.publishKeptSiteBuild(member, id))).toMatchObject(forbidden);
     expect(await site.dbStub.listSiteBuilds(member)).toMatchObject({ liveBuildId: id });

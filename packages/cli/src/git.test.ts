@@ -454,34 +454,55 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect((await cliJson<{ deploy: unknown }>(["site", "inspect", "git"], project)).deploy).toEqual(dirty.deploy);
   });
 
-  it("has plain `git push` build the commit first with the hook, and refuses it without one", async () => {
-    const { emu, workspace, cliJson, baseEnv, fetchLiveSiteHtml } = await startSite();
-    const { project, entry } = await makeApp(workspace);
-    await cliJson(["deploy"], project);
-    // `deploy` writes the hook with the published CLI in it, and this test is about the one here.
-    expect(await readFile(join(project, ".git/hooks/pre-push"), "utf8")).toContain('npx --yes @semistrict/flamingo git pre-push "$@"');
+  /** An app that is live, and changed since. Its hook runs the CLI of this repository, and not the published one. */
+  async function changedApp() {
+    const site = await startSite();
+    const { project, entry } = await makeApp(site.workspace);
+    await site.cliJson(["deploy"], project);
     const cli = `node ${JSON.stringify(join(import.meta.dirname, "bin.ts"))}`;
-    await gitOk(["config", "--replace-all", `credential.${emu.gitUrl}.helper`, `!${cli} git-credential`], project);
-    const push = (...args: string[]) => runGit(["push", ...args, "origin", "main"], project, baseEnv);
+    await gitOk(["config", "--replace-all", `credential.${site.emu.gitUrl}.helper`, `!${cli} git-credential`], project);
     const commit = async (source: string) => {
       await writeFile(entry, source);
       await gitOk(["commit", "-am", "change"], project);
     };
-
     await commit("export default () => <h1>Second</h1>;\n");
+    return {
+      ...site,
+      project,
+      entry,
+      commit,
+      cli,
+      push: (option: string | null = null, refspec = "main") =>
+        runGit(["push", ...(option ? [option] : []), "origin", refspec], project, site.baseEnv),
+      liveApp: async () => appOf(await site.fetchLiveSiteHtml(), site.emu.url),
+    };
+  }
+
+  it("refuses a plain `git push` of an app that nobody built", async () => {
+    const { project, push, liveApp } = await changedApp();
+    expect(await readFile(join(project, ".git/hooks/pre-push"), "utf8")).toContain('npx --yes @semistrict/flamingo git pre-push "$@"');
     const unbuilt = await push("--no-verify");
     expect(unbuilt.code).not.toBe(0);
     expect(unbuilt.stderr).toContain("[remote rejected]");
     expect(unbuilt.stderr).toMatch(/remote: .*npx @semistrict\/flamingo\S* deploy/);
-    expect(await appOf(await fetchLiveSiteHtml(), emu.url)).toContain("First");
+    expect(await liveApp()).toContain("First");
+  });
 
+  it("has a plain `git push` build the commit first, with the hook", async () => {
+    const { project, entry, cli, cliJson, commit, push, liveApp } = await changedApp();
     expect(await cliJson(["git", "install-hook", "--command", `${cli} git pre-push "$@"`], project)).toMatchObject({ installed: true });
     // The commit is what is built, and not what the working tree holds.
     await writeFile(entry, "not even JavaScript");
     const built = await push();
     expect(built.code, built.stderr).toBe(0);
     expect(built.stderr).toContain("Flamingo: built app.jsx and uploaded");
-    expect(await appOf(await fetchLiveSiteHtml(), emu.url)).toContain("Second");
+    expect(await liveApp()).toContain("Second");
+
+    // What the site has a build of is not built again.
+    const back = await push("--force", "HEAD~1:main");
+    expect(back.code, back.stderr).toBe(0);
+    expect(back.stderr).toMatch(/Flamingo: the site has a build of \w+ already/);
+    expect(await liveApp()).toContain("First");
 
     await commit("export default () => <h1>;\n");
     const broken = await push();

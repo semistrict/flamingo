@@ -1,9 +1,11 @@
 import type { EvalTask } from "../task.ts";
+import { clientProjects } from "./client-projects.ts";
 import { collabBoard } from "./collab-board.ts";
 import { guestbook } from "./guestbook.ts";
 import { handbookSearch } from "./handbook-search.ts";
 import { hiringBoard } from "./hiring-board.ts";
 import { laptopRegister } from "./laptop-register.ts";
+import { lunchMenu } from "./lunch-menu.ts";
 import { meetingNotes } from "./meeting-notes.ts";
 import { onCallGuide } from "./on-call-guide.ts";
 import { openDealsReport } from "./open-deals-report.ts";
@@ -37,4 +39,6 @@ export const TASKS: readonly EvalTask[] = [
   meetingNotes,
   hiringBoard,
   teamChores,
+  clientProjects,
+  lunchMenu,
 ];

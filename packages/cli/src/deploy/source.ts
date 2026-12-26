@@ -115,12 +115,18 @@ export async function pushSource({ git, repo, token, commit, ref, force, buildFo
     });
   }
 
+  await setUpPlainPush(gitUrl, git);
+}
+
+/** Have `git push` do by itself what a deploy does, from a project whose `origin` is the site, or that has none yet. */
+async function setUpPlainPush(gitUrl: string, git: GitAt): Promise<void> {
   const origin = await runGit(["remote", "get-url", "origin"], git);
   if (origin.code !== 0) {
     await runGit(["remote", "add", "origin", gitUrl], git);
     await configureCredentialHelper(gitUrl, gitCredentialHelperValue(), git);
-    await installPushHook(git);
-  }
+  } else if (origin.stdout.trim() !== gitUrl) return;
+  // Clones made before there was a hook get it too.
+  await installPushHook(git);
 }
 
 /** `[rejected]` is Git's own word, and `[remote rejected]` the site's, for which being behind is one reason of many. */

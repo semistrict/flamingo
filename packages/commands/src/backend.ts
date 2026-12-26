@@ -270,7 +270,7 @@ export interface FlamingoBackend {
     deploy: {
       /** What the site serves, or its live build was made from. Null: not known, or nothing yet. */
       commit: string | null;
-      /** The branch the site follows, serving its files or the app compiled from them; null while a build someone uploaded or chose is live, or is still to come. */
+      /** The branch the site follows, serving its files or the build that was pushed with them; null while a build someone published by itself or chose is live, or is still to come. */
       ref: string | null;
       /** The live build; null while the site serves `commit` itself. */
       buildId: string | null;

@@ -74,7 +74,7 @@ npx @semistrict/flamingo init my-doc --template explainer-doc
 npx @semistrict/flamingo clone site_your_site ./my-app
 ```
 
-The page is `site/app.jsx`, written in [React](react.md), which comes with Flamingo: there is nothing to install and no build.
+The page is `site/app.jsx`, written in [React](react.md), which comes with Flamingo: there is nothing to install and no build to set up.
 For a page without React, delete it and write `site/index.html`.
 
 Configure site serving options under `"site"` in `flamingo.jsonc`:
@@ -86,7 +86,7 @@ Configure site serving options under `"site"` in `flamingo.jsonc`:
   "rules": "flamingo.rules",
   "site": {
     "dir": "site",           // the page's files (default "site")
-    // "build": "pnpm build", // optional: `deploy` runs it and stores what it writes to `dir` as a build
+    // "build": "pnpm build", // only with a build of your own, which writes to `dir`: `deploy` runs it
     "spa": true,             // only with an index.html: it answers addresses that no file does
     "hideChrome": false,     // set true for white-label apps (hides Flamingo top bar & comments)
     "theme": "inherit",      // "inherit" | "flamingo" | "none"
@@ -109,7 +109,7 @@ npx @semistrict/flamingo dev
 npx @semistrict/flamingo dev --upstream http://localhost:5173
 ```
 
-`flamingo dev` serves `site/` straight from disk, compiling an `app.jsx`, `app.tsx` or `app.mdx`. It reloads open pages when you save, reloads `flamingo.rules` / `flamingo.jsonc` / `apis/*` in-process on save, and prints isolated multi-user browser URLs (`@owner`, `@member`, `@viewer`) so you can verify Security Rules and UI changes locally in seconds.
+`flamingo dev` serves `site/` straight from disk, and builds a site in [React](react.md) as you save. It reloads open pages when you save, reloads `flamingo.rules` / `flamingo.jsonc` / `apis/*` in-process on save, and prints isolated multi-user browser URLs (`@owner`, `@member`, `@viewer`) so you can verify Security Rules and UI changes locally in seconds.
 
 **Look at the page here, before you deploy it.** Nobody else can see it yet, it needs no sign-in, and a change shows on the next reload.
 Open the printed address in a browser, or have the Chrome already on your machine take a screenshot:
@@ -136,22 +136,25 @@ git add -A && git commit -m "Build team queue"
 npx @semistrict/flamingo deploy --create   # omit --create on subsequent deploys
 ```
 
-`deploy` pushes your commit to the site's Git repository.
-The push activates `flamingo.rules`, indexes, `apis/*.jsonc`, `bindings/*.ts` and schedules in one step.
-What happens to the pages depends on `site.build`:
+`deploy` does three things, and ends at the first that fails:
 
-- **Without `site.build`**, the files in `site.dir` are the site, and a push to `main` puts them live by itself. A plain `git push` is enough. (A repository without a `main` branch is served from its default branch.) An `app.jsx`, `app.tsx` or `app.mdx` is compiled during the push. If that fails, the push is refused and says why.
-- **With `site.build`**, `deploy` then runs the command, stores the files it wrote to `site.dir` as a [build](#builds), and makes that build live. A plain `git push` still activates the configuration, but the pages stay as they are until the next `deploy`.
+1. It builds the site on your machine: one in [React](react.md) by itself, and one with `site.build` by running that command. Pages of plain HTML need no build.
+2. It uploads the [build](#builds), which nobody sees yet.
+3. It pushes your commit to the site's Git repository. The push puts everything live in one step: the pages, `flamingo.rules`, indexes, `apis/*.jsonc`, `bindings/*.ts` and schedules.
 
-Either way the new version shows all at once. Nobody sees half of a deploy, and if it fails, the old pages stay.
+Nobody sees half of a deploy, and if it fails, the old version stays.
+
+**Plain `git push`** does the same in a project that `flamingo init`, `clone` or `deploy` has set up: a hook, `.git/hooks/pre-push`, builds the commit first, unless the site has a build of it already.
+`npx @semistrict/flamingo git install-hook` writes it anywhere else.
+Without it, a push to `main` of a site that has to be built is refused, and changes nothing.
+A repository without a `main` branch is served from its default branch.
 
 #### Builds
 
-A build is a stored set of the files a site serves.
-Flamingo makes one itself when a push brings a page written in [React](react.md).
+A build is a stored set of the files a site serves, made from one commit.
 Builds are kept outside Git, so Git holds only your source. Add the output directory (such as `dist/`) to `.gitignore`.
 
-`deploy` also stores a build when the site's `main` does not hold exactly the files to serve:
+For pages of plain HTML too, `deploy` stores a build when the site's `main` does not hold exactly the files to serve:
 
 - you pushed to another branch (`--branch`) or did not push (`--no-push`),
 - the project is not at the top of its Git repository,
@@ -317,8 +320,8 @@ site.navigate("?filter=closed", { replace: true });
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `dir` | `string` | Directory of the page's files (default `"site"`). With `build`, the directory it writes to. |
-| `build` | `string` | Optional shell command that generates `site.dir`. `deploy` runs it and stores the result as a [build](#builds); `dev` runs it too, without `--upstream`. |
-| `spa` | `boolean` | When `true`, serves `/index.html` for addresses that no file answers. An `app.jsx`, `app.tsx` or `app.mdx` always answers those itself. |
+| `build` | `string` | Command of a build of your own, which generates `site.dir`. `deploy` runs it and stores the result as a [build](#builds); `dev` runs it too, without `--upstream`. A site in [React](react.md) needs none. |
+| `spa` | `boolean` | When `true`, serves `/index.html` for addresses that no file answers. An app in React always answers those itself. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (site link, live presence, comments) above HTML pages. |
 | `comments` | `boolean` | Set `false` to disable built-in Comments on HTML pages (enabled by default whenever `hideChrome` is not `true`). |
 | `presence` | `boolean` | Set `false` to disable built-in live collaboration overlays (cursors, follow mode, cursor chat, reactions, live selection) on HTML pages (enabled by default whenever `hideChrome` is not `true`). |

@@ -2,8 +2,8 @@
 
 A mostly-static technical RFC / architecture explainer with three
 Mermaid diagrams (flowchart, sequence diagram, state diagram) and a few live parts
-(sync status, rollout checklist, reviewer sign-offs, open Q&A). It is a React page that Flamingo
-compiles itself: no `package.json`, no build.
+(sync status, rollout checklist, reviewer sign-offs, open Q&A). It is a React page
+with no `package.json` and no build to set up.
 
 ## Project Layout
 

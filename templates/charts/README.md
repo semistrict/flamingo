@@ -24,9 +24,11 @@ The page asks the [feed of the U.S. Geological Survey](https://earthquake.usgs.g
 
 ## Files
 
+Each file in `pages/routes/` is a page, at the address its name says.
+
 | In `pages/` | |
 | --- | --- |
-| `app.jsx` | The two pages and their addresses |
-| `sales.jsx`, `sales-import.jsx` | `Chart`, `Sparkline`, `DataTable` and `parseCsv` |
-| `earthquakes.jsx`, `use-earthquakes.js` | The feed as numbers, a chart and a table |
-| `globe.jsx`, `land.js` | The globe, in `flamingo/3d`. It loads only when someone opens the earthquakes |
+| `routes/__root.jsx` | The tabs around both pages |
+| `routes/index.jsx`, `sales-import.jsx` | The sales, at `/`: `Chart`, `Sparkline`, `DataTable` and `parseCsv` |
+| `routes/earthquakes.jsx`, `use-earthquakes.js` | The earthquakes, at `/earthquakes`: the feed as numbers, a chart and a table |
+| `globe.jsx`, `land.js` | The globe, in `flamingo/3d`. It loads only with the earthquakes |
