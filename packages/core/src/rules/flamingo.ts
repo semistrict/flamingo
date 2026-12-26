@@ -22,9 +22,10 @@ import {
   evaluateListForSpan,
   evaluateRules,
   type CompiledRules,
-  type QuerySpan,
   type RulesDecision,
 } from "./engine.ts";
+import { DEFAULT_RULES_SOURCE, defaultRules } from "./defaults.ts";
+import { documentsNamedIn, type QuerySpan } from "./span-paths.ts";
 import { DocumentAccess, UNKNOWN_SEGMENT, type DocumentReader } from "./evaluate.ts";
 import { indexedFieldsDiagnostics } from "../indexing.ts";
 import { orderedIndexDiagnostics } from "../ordered-index.ts";
@@ -307,15 +308,17 @@ export class DatabaseRules {
     // 1. Static proof FIRST (independent of whether any documents exist or match):
     //    every probe combination derived from `where` must evaluate to `allowed: true`.
     if (input.collectionPath !== null) {
-      for (const probe of probes) {
-        const probePath = probe.docId ? `${input.collectionPath}/${probe.docId}` : anyDocumentIn(input.collectionPath);
+      const { collectionPath } = input;
+      const anyId = [UNKNOWN_SEGMENT, ...documentsNamedIn(this.compiled.ast.matches, collectionPath)];
+      for (const { resource, id } of probes.flatMap(({ resource, docId }) => (docId ? [docId] : anyId).map((id) => ({ resource, id })))) {
+        const probePath = `${collectionPath}/${id}`;
         const decision = evaluateRules(
           this.compiled,
           {
             method: "list",
             path: probePath,
             auth: authValue,
-            resource: probe.resource,
+            resource,
             requestResource: null,
             time: timeValue,
             query: queryValue,
@@ -501,8 +504,8 @@ function rulesQuery(query: AuthorizeInput["query"]): RulesValue {
 }
 
 /** Evaluation errors can quote paths built from the denied document; query denials omit them. */
-function withoutErrorText({ match, methods, line, column, result }: AllowEvaluation): AllowEvaluation {
-  return { match, methods, ...(line !== undefined ? { line, column } : {}), result };
+function withoutErrorText({ match, methods, line, column, result, default: isDefault }: AllowEvaluation): AllowEvaluation {
+  return { match, methods, ...(line !== undefined ? { line, column } : {}), result, ...(isDefault ? { default: true } : {}) };
 }
 
 function ruleDenied(
@@ -515,7 +518,9 @@ function ruleDenied(
     ? "a signed-in member of this organization is required"
     : evaluations.length === 0
       ? `no 'allow ${input.method}' statement matches '${input.path}'`
-      : `no 'allow ${input.method}' condition evaluated to true`;
+      : evaluations.every((evaluation) => evaluation.default)
+        ? "no rule is about it, and then only the site's editors and owners may write"
+        : `no 'allow ${input.method}' condition evaluated to true`;
   return new FlamingoError("RULE_DENIED", `Operation '${input.method}' on '${input.path}' denied by rules: ${reason}.`, {
     details: {
       path: input.path,
@@ -537,6 +542,8 @@ export interface PreparedRulesBundle {
   indexedFields: IndexedFieldsSpec[];
   fullTextFields: FullTextFieldsSpec[];
   vectorFields: VectorFieldsSpec[];
+  /** Whether the default rules hold where `source` says nothing. */
+  defaults: boolean;
 }
 
 export type PrepareRulesResult =
@@ -559,7 +566,8 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
   const source = parsed.data.rules;
   const sized = RulesSourceSchema.safeParse(source);
   if (!sized.success) return { ok: false, diagnostics: sized.error.issues.map((issue) => ({ message: issue.message })) };
-  const compiled = compileRules(source);
+  const { defaults } = parsed.data;
+  const compiled = compileRules(source, { defaults: defaults ? defaultRules() : null });
   if (!compiled.ok) return { ok: false, diagnostics: compiled.diagnostics };
   const fieldDiagnostics = [
     ...indexedFieldsDiagnostics(parsed.data.indexedFields, parsed.data.vectorFields),
@@ -575,6 +583,14 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
       indexedFields: parsed.data.indexedFields,
       fullTextFields: parsed.data.fullTextFields,
       vectorFields: parsed.data.vectorFields,
+      defaults,
     },
   };
+}
+
+/** What a site without rules of its own has: the default rules, spelled out. */
+export function defaultRulesBundle(): PreparedRulesBundle {
+  const result = prepareRulesBundle({ rules: DEFAULT_RULES_SOURCE });
+  if (!result.ok) throw new Error(`Default rules failed to compile: ${JSON.stringify(result.diagnostics)}`);
+  return result.bundle;
 }

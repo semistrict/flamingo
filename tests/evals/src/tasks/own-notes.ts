@@ -37,9 +37,6 @@ export const ownNotes: EvalTask = {
       "flamingo.rules": `function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
-match /{document=**} {
-  allow read: if isOrgMember();
-}
 match /notes/{noteId} {
   allow create: if isOrgMember();
   allow update, delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;

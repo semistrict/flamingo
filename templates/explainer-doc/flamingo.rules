@@ -2,10 +2,7 @@ function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
 
-// Every organization member can read the explainer doc and all live widgets.
-match /{document=**} {
-  allow read: if isOrgMember();
-}
+// The whole organization reads the doc and its live widgets, which needs no rule. These say who writes.
 
 // Rollout checklist items can be toggled by any org member.
 match /checklist/{itemId} {

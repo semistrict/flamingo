@@ -1,6 +1,6 @@
 # Getting Started with Flamingo
 
-Flamingo is a site-first backend-as-a-service designed around **agent interactions**. Every **Site** (`site_...`) has a built-in Git repository, a sandboxed live app, and an isolated reactive document database (`site.db` / `env.DB`) with Security Rules (sensible defaults: your org reads, site owners write), file storage with atomic partial edits, realtime LiveQuery, and AgentSessions in one place.
+Flamingo is a site-first backend-as-a-service designed around **agent interactions**. Every **Site** (`site_...`) has a built-in Git repository, a sandboxed live app, and an isolated reactive document database (`site.db` / `env.DB`) with Security Rules (sensible defaults: your org reads, the site's editors and owners write), file storage with atomic partial edits, realtime LiveQuery, and AgentSessions in one place.
 
 ## Two Ways People Use Flamingo
 

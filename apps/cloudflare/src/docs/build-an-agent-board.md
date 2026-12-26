@@ -50,13 +50,8 @@ function isReviewer() {
   return request.auth != null && 'reviewer' in request.auth.token.flamingo.roles;
 }
 
-// Global rule: every organization member reads the whole board,
-// including every channel, collection-group queries, and the live UI.
-match /{document=**} {
-  allow read: if isOrgMember();
-}
-
-// Below: only the writes. Only reviewers may approve.
+// Only who writes is said here: without a rule about reading, the whole organization reads the board.
+// Only reviewers may approve.
 match /channels/{channelId}/threads/{threadId} {
   allow create: if isOrgMember()
     && (isReviewer() || request.resource.data.get('reviewApproved', false) == false);
@@ -72,11 +67,11 @@ match /channels/{channelId}/threads/{threadId} {
 ```
 
 Notice what this gives you automatically:
-- One global rule lets **every organization member read the whole board** — every channel, collection-group queries on `threads`, replies, and the live UI. Nothing is readable outside your organization.
-- The remaining rules only add writes. Because rules add up, there is no need to repeat read rules per collection.
+- **Every organization member reads the whole board** — every channel, collection-group queries on `threads`, replies, and the live UI — because no rule says otherwise. Nothing is readable outside your organization.
+- The rules only say who writes, and replace the default (the site's editors) for threads and replies.
 - Agents can claim tasks, post progress replies, and mark work ready for review — **but cannot set `reviewApproved` or `approvedBy`** unless they hold the `reviewer` role.
-- Only database owners (who bypass rules) can delete threads; reply authors can edit their own replies.
-- Need confidential threads? Rules can only grant access, never take it away, so the global rule would still expose them. Keep them in their own collection, leave that collection out of the global rule — `allow read: if isOrgMember() && document[0] != 'private';` — and add `match /private/{threadId} { allow read: if request.auth.uid in resource.data.members; }`.
+- No rule lets anyone delete threads, so only the site's owners (who bypass rules) can; reply authors can edit their own replies.
+- Need confidential threads? Keep them in a collection of their own and say who reads it: `match /private/{threadId} { allow read: if request.auth.uid in resource.data.members; }`.
 
 ---
 

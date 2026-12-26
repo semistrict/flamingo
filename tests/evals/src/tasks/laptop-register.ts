@@ -70,11 +70,7 @@ export default function App() {
 }
 `;
 
-const RULES = `match /{document=**} {
-  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
-}
-
-match /laptops/{id} {
+const RULES = `match /laptops/{id} {
   allow create: if request.auth != null && request.auth.token.flamingo.org_member == true;
 }
 `;

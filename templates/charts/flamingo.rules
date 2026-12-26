@@ -8,7 +8,6 @@ function isSales(data) {
 
 // A record's ID is its month, such as 2026-03, so a file can be imported again.
 match /sales/{month} {
-  allow read: if isOrgMember();
   allow create, update: if isOrgMember() && request.resource.data.month == month && isSales(request.resource.data);
 }
 

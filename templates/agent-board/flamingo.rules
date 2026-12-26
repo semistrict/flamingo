@@ -5,13 +5,8 @@ function isReviewer() {
   return request.auth != null && 'reviewer' in request.auth.token.flamingo.roles;
 }
 
-// Global rule: every organization member reads the whole board,
-// including every channel, collection-group queries, and the live UI.
-match /{document=**} {
-  allow read: if isOrgMember();
-}
-
-// Below: only the writes. Only reviewers may approve.
+// Only who writes is said here: without a rule about reading, the whole organization reads the board.
+// Only reviewers may approve.
 match /channels/{channelId}/threads/{threadId} {
   allow create: if isOrgMember()
     && (isReviewer() || request.resource.data.get('reviewApproved', false) == false);

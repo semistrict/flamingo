@@ -33,7 +33,7 @@ Wherever a tool takes a `siteId`, the site's URL slug or its exact name (ignorin
 ### 2. Rules, Roles & Security Verification
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |
-| `rules_inspect` | `readOnly` | Read-only rules and audit inspection (`rules:read`) by `action`: `get` (default — active `flamingo.rules` source, JSON AST, `indexes`, `indexedFields`, `fullTextFields`, `vectorFields`), `test` (simulate `method` + `path` against active or draft `rules` with simulated `auth`, `resource`, `requestData`), or `audit` (security audit report). Rules and index specs are deployed via Git (`flamingo.rules` + `flamingo.jsonc`). |
+| `rules_inspect` | `readOnly` | Read-only rules and audit inspection (`rules:read`) by `action`: `get` (default — active `flamingo.rules` source, JSON AST, `indexes`, `indexedFields`, `fullTextFields`, `vectorFields`, `defaults`), `test` (simulate `method` + `path` against active or draft `rules` with simulated `auth`, `resource`, `requestData`), or `audit` (security audit report). Rules and index specs are deployed via Git (`flamingo.rules` + `flamingo.jsonc`). |
 | `roles_manage` | `destructive: true, idempotent` | Inspect (`action: 'list'`, `rules:read`) or mutate (`action: 'set'`, `rules:write`) site-scoped roles (`request.auth.token.flamingo.roles`) for a `principalId` (`usr_...`, `agt_...`, `tm_...`, or `team:<slug>`). |
 
 ### 3. Data Plane, Logs, Shared Views & Agent Sessions
