@@ -6,12 +6,7 @@ function isOperator() {
   return isOrgMember() && request.auth.token.flamingo.is_owner;
 }
 
-// All organization members can read cached Cloudflare inventory snapshots via LiveQuery;
-// database owners and organization admins can write snapshots.
-match /{document=**} {
-  allow read: if isOrgMember();
-  allow write: if isOperator();
-}
+// Snapshots need no rule: the organization reads them, and the site's editors and owners write them.
 
 // Organization members (and their agents) may invoke the CLOUDFLARE binding;
 // CLOUDFLARE.sync() restricts live sync writes to database owners and org admins.

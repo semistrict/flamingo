@@ -7,10 +7,17 @@ import {
   type SecurityAuditReport,
   type SecurityCheckItem,
 } from "@flamingo/protocol";
-import { compileRules } from "./engine.ts";
+import { compileRules, rulesDecide } from "./engine.ts";
+import { UNKNOWN_SEGMENT } from "./values.ts";
 
-/** Security audit of a rules source (HTTP, Inspector & MCP `security_audit`). */
-export function runSecurityAudit(source: string): SecurityAuditReport {
+/** A document in a collection that no rule names. */
+const anyDocument = `${UNKNOWN_SEGMENT}/${UNKNOWN_SEGMENT}`;
+
+/**
+ * Security audit of a rules source (HTTP, Inspector & MCP `security_audit`). `defaults`: whether the
+ * default rules hold where it says nothing.
+ */
+export function runSecurityAudit(source: string, { defaults = true }: { defaults?: boolean } = {}): SecurityAuditReport {
   const checks: SecurityCheckItem[] = [];
   const compiled = compileRules(source);
 
@@ -38,7 +45,19 @@ export function runSecurityAudit(source: string): SecurityAuditReport {
   };
   walk(compiled.rules.ast.matches, "");
 
-  if (allows.length === 0) {
+  if (!defaults && !rulesDecide(compiled.rules, "list", anyDocument)) {
+    checks.push({
+      id: "rules.before_defaults",
+      title: "Rules say who reads each collection",
+      state: "warn",
+      warning:
+        "These rules are from before documents without a rule were readable to the whole organization. Such documents are still closed here, and open with the next change of the rules.",
+      solution:
+        "Before you change the rules, close what should stay private: `match /claims/{claim} { allow read: if false; }`, or `match /{document=**} { allow read: if false; }` for everything without a rule.",
+    });
+  }
+
+  if (allows.length === 0 && !defaults) {
     checks.push({
       id: "rules.deny_all",
       title: "Rules grant access",

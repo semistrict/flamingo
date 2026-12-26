@@ -114,7 +114,17 @@ export function serializeRulesBundle(bundle: PreparedRulesBundle): string {
     indexedFields: bundle.indexedFields,
     fullTextFields: bundle.fullTextFields,
     vectorFields: bundle.vectorFields,
+    defaults: bundle.defaults,
   });
+}
+
+/**
+ * `next`, but with documents it says nothing about still closed if they are under `current` and the
+ * rules are the same: a push that is about something else opens nothing.
+ */
+function keepingClosed(current: PreparedRulesBundle, next: PreparedRulesBundle): PreparedRulesBundle {
+  if (current.defaults || current.source !== next.source) return next;
+  return { ...next, defaults: false, compiled: current.compiled };
 }
 
 /** What a simulated request is about: a document, an API or a binding, or for `list` a collection, as queries name it. */
@@ -223,14 +233,16 @@ export class DatabaseRulesStore {
   /**
    * Atomically activate a pre-validated rules + index bundle from Git inside the caller's
    * `transactionSync()`. Bumps `rules_version` and `access_resync_seq`, resets index rebuild
-   * state when `indexSignature` changed, and records an audit entry.
+   * state when `indexSignature` changed, and records an audit entry. Rules from before the defaults
+   * keep their meaning until a push changes them.
    */
   activateFromGitSync(
-    next: PreparedRulesBundle,
+    pushed: PreparedRulesBundle,
     actor: AuditActor,
     nowIso: string,
   ): { version: number; changed: boolean; indexSignatureChanged: boolean } {
     const cur = this.loadRulesSync();
+    const next = keepingClosed(cur.bundle, pushed);
     const curSerialized = serializeRulesBundle(cur.bundle);
     const nextSerialized = serializeRulesBundle(next);
     if (curSerialized === nextSerialized) {
@@ -282,8 +294,10 @@ export class DatabaseRulesStore {
       .toArray()[0];
     if (!row) return { version: 1, bundle: defaultRulesBundle() };
     const stored = JSON.parse(row.bundle_json) as SiteRulesBundle;
+    // Rules stored before there were defaults do not say so: what they leave out stays closed.
+    const defaults = stored.defaults ?? false;
     // Indexes were once stored without being used, or checked for being usable.
-    const prepared = prepareRulesBundle({ ...stored, indexes: usableIndexes(stored.indexes ?? [], stored.vectorFields ?? []) });
+    const prepared = prepareRulesBundle({ ...stored, defaults, indexes: usableIndexes(stored.indexes ?? [], stored.vectorFields ?? []) });
     if (!prepared.ok) {
       throw new FlamingoError("INTERNAL_ERROR", "Stored database rules failed to compile.", {
         details: { diagnostics: prepared.diagnostics },
@@ -313,6 +327,7 @@ export class DatabaseRulesStore {
       indexedFields: bundle.indexedFields,
       fullTextFields: bundle.fullTextFields,
       vectorFields: bundle.vectorFields,
+      defaults: bundle.defaults,
     };
   }
 
@@ -429,6 +444,7 @@ export class DatabaseRulesStore {
 
   async securityAudit(auth: AuthContext): Promise<SecurityAuditReport> {
     this.deps.assertOrg(auth);
-    return runSecurityAudit(this.loadRulesSync().bundle.source);
+    const { source, defaults } = this.loadRulesSync().bundle;
+    return runSecurityAudit(source, { defaults });
   }
 }

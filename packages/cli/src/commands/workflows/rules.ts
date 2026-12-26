@@ -152,7 +152,7 @@ const rulesStatusCommand: CliCommand = {
   category: CATEGORY,
   summary: "Inspect the active Security Rules, indexes, and field settings",
   description:
-    "Shortcut for rules_inspect({ siteId, action: 'get' }). Prints the active Security Rules source, JSON AST, version, indexes, indexedFields, fullTextFields, and vectorFields.",
+    "Shortcut for rules_inspect({ siteId, action: 'get' }). Prints the active Security Rules source, JSON AST, version, indexes, indexedFields, fullTextFields, vectorFields, and whether the default rules hold where the source says nothing (defaults).",
   async run(ctx) {
     const siteId = await requireSiteId(ctx);
     const result = await (await ctx.connect()).call("rules_inspect", {

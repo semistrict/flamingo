@@ -334,6 +334,48 @@ describe("Wave 3B — Git-Only Config Activation (Rules, Indexes, APIs, Bindings
     });
   });
 
+  it("leaves closed what older rules say nothing about, until a push changes the rules", async () => {
+    const { orgId, dbStub, ownerAuth } = await setupDatabase("before-defaults");
+    const rules = "match /docs/{id} {\n  allow read: if request.auth != null;\n}\n";
+    await deployTestConfigDo(dbStub, ownerAuth, { rules });
+    await dbStub.batch(ownerAuth, [{ op: "create", collection: "claims", id: "c1", data: { token: "t" } }]);
+    const memberId = createId("user");
+    await env.MEMBER_DO.getByName(doNames.member(orgId, memberId)).upsertMember({
+      orgId,
+      principalId: memberId,
+      principalType: "user",
+      roles: ["member"],
+      siteGrants: ["*"],
+    });
+    const memberAuth: AuthContext = {
+      ...ownerAuth,
+      uid: memberId,
+      member: { id: `mem_${orgId}:${memberId}`, roles: ["member"], siteGrants: ["*"] },
+      siteRoles: [],
+      claims: { name: "Member" },
+    };
+    const readClaim = async () => await dbStub.getRecord(memberAuth, "claims/c1");
+    expect(await readClaim()).toMatchObject({ data: { token: "t" } });
+
+    // As the site was stored by a version of Flamingo without default rules.
+    await runInDurableObject(dbStub, (instance, state) => {
+      state.storage.sql.exec("UPDATE _rules SET bundle_json = json_remove(bundle_json, '$.defaults')");
+      (instance as unknown as { stores: { rulesStore: { invalidateCache(): void } } }).stores.rulesStore.invalidateCache();
+    });
+    await expect(readClaim()).rejects.toThrow("denied by rules");
+    expect((await dbStub.rulesGet(ownerAuth)).defaults).toBe(false);
+    expect((await dbStub.securityAudit(ownerAuth)).checks.map(({ id }) => id)).toEqual(["rules.before_defaults"]);
+
+    // A push about something else, even one that stores the rules again, opens nothing.
+    await deployTestConfigDo(dbStub, ownerAuth, { files: { "README.md": "Docs" } });
+    await deployTestConfigDo(dbStub, ownerAuth, { indexedFields: [{ match: "docs/{id}", fields: ["state"] }] });
+    await expect(readClaim()).rejects.toThrow("denied by rules");
+
+    await deployTestConfigDo(dbStub, ownerAuth, { rules: `// Edited\n${rules}` });
+    expect((await dbStub.rulesGet(ownerAuth)).defaults).toBe(true);
+    expect(await readClaim()).toMatchObject({ data: { token: "t" } });
+  });
+
   it("does not revert Git-deployed Security Rules when rolling back a data checkpoint", async () => {
     const { dbStub, ownerAuth } = await setupDatabase("checkpoint-preserves-rules");
 

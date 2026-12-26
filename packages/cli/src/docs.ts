@@ -198,12 +198,11 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
   - \`{ "$secret": "<plaintext>" }\` (write-only encrypted secret; reads back only as \`{ "$secret": true, "hint": "..." }\`)
 - Use \`--if-version <n>\` (or \`ifVersion\` in \`records mutate\`) for race-safe compare-and-swap (e.g. task claims/leases). Competing writers get \`VERSION_CONFLICT\`.
 
-## 3. Security Rules (Default Org Read + Owner/Dev Write)
+## 3. Security Rules (Default: Org Reads, Editors Write)
 
-- Default rule on every new database:
-  \`match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\`
-- Owners bypass rules; everyone else's writes are denied until allowed.
-- Rules are OR-ed and can ONLY grant access. To make one collection more private, narrow the global rule (e.g. \`&& document[0] != 'private'\`) and add a narrower \`match\`.
+- Documents no rule is about follow the default: org members read, the site's \`editor\`s write. Owners bypass rules. Never write a rule that only repeats this.
+- An \`allow\` for reading in a \`match\` that covers a document, or one above it, replaces the read default there; one for writing replaces the write default. What those rules leave out is denied (with only \`allow create\`, just owners update).
+- To make a collection private, say who reads it: \`match /private/{id} { allow read: if resource.flamingo.owner_id == request.auth.uid; }\`.
 - **Rules are not filters:** queries and subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`. Always constrain \`--where\` to match the rule predicate.
 - Local rules workflow (rules and indexes live in Git and activate atomically on \`deploy\` / \`git push\`):
   - \`npx @semistrict/flamingo rules fmt flamingo.rules [--ast]\` (offline canonical format)
@@ -390,8 +389,9 @@ description: Author, format, test, deploy via Git, and audit Flamingo Security R
 
 ## Rules Semantics
 - Top-level \`function\` and \`match\` blocks with database-relative paths (\`match /tasks/{taskId}\`, \`match /{document=**}\`) in \`flamingo.rules\`.
-- Default rule on new sites: org members read everything; site owners write (they bypass rules); everyone else cannot write.
-- Rules are OR-ed and can ONLY grant access. Narrow the global rule (\`&& document[0] != 'secret'\`) to restrict a collection.
+- Documents no rule is about follow the default: org members read, the site's \`editor\`s write. Owners bypass rules. Write only what differs.
+- An \`allow\` for reading in a \`match\` that covers a document, or one above it, replaces the read default there; one for writing replaces the write default. What those rules leave out is denied. \`invoke\` has no default.
+- Restrict a collection by saying who reads it: \`match /secret/{id} { allow read: if false; }\`. Rules are OR-ed: no \`allow\` takes away what another grants.
 - **Rules are not filters:** queries and live subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`.
 - Identity lives at \`request.auth.uid\` and \`request.auth.token.flamingo\` (\`principal_type\`, \`org_member\`, \`roles\`, \`agent\`, \`session\`).
 - Unforgeable doc metadata lives at \`resource.flamingo\` (\`owner_id\`, \`session_id\`, \`version\`, \`create_time\`, \`update_time\`).

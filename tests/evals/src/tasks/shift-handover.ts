@@ -68,10 +68,6 @@ const RULES = `function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
 
-match /{document=**} {
-  allow read: if isOrgMember();
-}
-
 match /handovers/{id} {
   allow create: if isOrgMember() && request.resource.data.by == request.auth.uid;
 }
