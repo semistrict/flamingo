@@ -140,6 +140,13 @@ test("hosted pages support live cursors, cursor chat, reactions, selection highl
       .poll(async () => frameB.locator("body").evaluate(() => Math.round(window.scrollY)), { timeout: 5_000 })
       .toBeGreaterThan(500);
 
+    // Scrolling back up slides the site bar open again, which moves the page down. A clicks once it is still.
+    const barA = pageA.locator("flamingo-chrome .bar");
+    await expect(barA).toHaveClass(/collapsed/);
+    await frameA.locator("body").evaluate(() => window.scrollTo(0, 0));
+    await expect(barA).not.toHaveClass(/collapsed/);
+    await pageA.locator("#flamingo-site").evaluate((frame) => Promise.all(frame.getAnimations().map((slide) => slide.finished)));
+
     // Navigate A to /second and verify B follows route navigation
     await frameA.locator("#go-second").click();
     await expect(frameA.locator("#second-heading")).toBeVisible();
