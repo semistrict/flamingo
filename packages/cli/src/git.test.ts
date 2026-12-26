@@ -460,7 +460,10 @@ describe("flamingo git-credential, clone, and deploy", () => {
     const { project, entry } = await makeApp(site.workspace);
     await site.cliJson(["deploy"], project);
     const cli = `node ${JSON.stringify(join(import.meta.dirname, "bin.ts"))}`;
-    await gitOk(["config", "--replace-all", `credential.${site.emu.gitUrl}.helper`, `!${cli} git-credential`], project);
+    const signedIn = '!f() { echo username=flamingo; echo "password=$FLAMINGO_TOKEN"; }; f';
+    await gitOk(["config", "--replace-all", `credential.${site.emu.gitUrl}.helper`, signedIn], project);
+    const installHook = async () =>
+      expect(await site.cliJson(["git", "install-hook", "--command", `${cli} git pre-push "$@"`], project)).toMatchObject({ installed: true });
     const commit = async (source: string) => {
       await writeFile(entry, source);
       await gitOk(["commit", "-am", "change"], project);
@@ -471,7 +474,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
       project,
       entry,
       commit,
-      cli,
+      installHook,
       push: (option: string | null = null, refspec = "main") =>
         runGit(["push", ...(option ? [option] : []), "origin", refspec], project, site.baseEnv),
       liveApp: async () => appOf(await site.fetchLiveSiteHtml(), site.emu.url),
@@ -489,8 +492,8 @@ describe("flamingo git-credential, clone, and deploy", () => {
   });
 
   it("has a plain `git push` build the commit first, with the hook", async () => {
-    const { project, entry, cli, cliJson, commit, push, liveApp } = await changedApp();
-    expect(await cliJson(["git", "install-hook", "--command", `${cli} git pre-push "$@"`], project)).toMatchObject({ installed: true });
+    const { entry, installHook, push, liveApp } = await changedApp();
+    await installHook();
     // The commit is what is built, and not what the working tree holds.
     await writeFile(entry, "not even JavaScript");
     const built = await push();
@@ -503,7 +506,11 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(back.code, back.stderr).toBe(0);
     expect(back.stderr).toMatch(/Flamingo: the site has a build of \w+ already/);
     expect(await liveApp()).toContain("First");
+  });
 
+  it("has the hook stop a push of an app that cannot be built", async () => {
+    const { commit, installHook, push } = await changedApp();
+    await installHook();
     await commit("export default () => <h1>;\n");
     const broken = await push();
     expect(broken.code).not.toBe(0);
