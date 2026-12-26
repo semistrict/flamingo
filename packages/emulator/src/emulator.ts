@@ -2,7 +2,6 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { createClient, type FlamingoClient } from "@flamingo/client";
-import { nodeSiteCompiler } from "@flamingo/code-compiler/node";
 import { doNames, FlamingoError, type ProjectDevUserSpec } from "@flamingo/protocol";
 import { WebSocketServer, type WebSocket as NodeWs } from "ws";
 import { findChrome } from "./browser/find-chrome.ts";
@@ -52,12 +51,12 @@ export interface StartEmulatorOptions {
   /**
    * Optional local directory of the site's files, served straight from disk (zero DB/Git upload on save).
    * With an `app.jsx` or `app.tsx` in it, and no `site.build` in `projectDir`, it is an app in built-in
-   * React, compiled when a page is asked for.
+   * React, built when a page is asked for.
    */
   siteDir?: string;
   /** Reload open pages whenever a file of `siteDir` is saved. */
   watchSite?: boolean;
-  /** Told when the site's app stops compiling, why, and when it compiles again. */
+  /** Told when the site's app can no longer be built, why, and when it can again. */
   onSiteCompile?: (event: SiteCompileEvent) => void;
   /** Load `flamingo.rules`, `flamingo.jsonc`, and `apis/*.jsonc` from `projectDir` into `DatabaseDO` on startup. */
   loadProjectConfig?: boolean;
@@ -356,7 +355,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       ? new ChangeWatcher(
           () => localSite.watched(),
           async (revision) => {
-            await localSite.compile();
+            await localSite.build();
             for (const shell of waitingShells) shell.send(revision);
           },
         )
@@ -376,7 +375,6 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
         shellScript,
       }),
     handleRpc: (request, mainTarget, rpcOptions) => handleNodeCapnwebRpc(request, mainTarget, rpcOptions),
-    siteCompiler: nodeSiteCompiler(),
     ...(shellScript.userBar || shellScript.reload ? { shellBarScriptUrl: SHELL_SCRIPT_URL } : {}),
     ...(localSite
       ? {
@@ -454,6 +452,7 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
         message?: string;
         syncOrg?: boolean;
         isOrgAdmin?: boolean;
+        keepsSite?: boolean;
       }) => Promise<unknown>
     )({
       ref: "refs/heads/main",
@@ -461,6 +460,8 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
       message: "Load local project config",
       syncOrg: true,
       isOrgAdmin: true,
+      // Pages come from the project's directory.
+      keepsSite: true,
     });
   };
 
@@ -595,8 +596,8 @@ export async function startEmulator(options: StartEmulatorOptions = {}): Promise
     }
   });
 
-  // Before the first page is asked for, so that what does not compile is said at once.
-  await localSite?.compile();
+  // Before the first page is asked for, so that what is wrong with the app is said at once.
+  await localSite?.build();
   await siteWatcher?.start();
 
   await new Promise<void>((resolveListen, rejectListen) => {

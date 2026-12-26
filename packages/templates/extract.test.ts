@@ -53,6 +53,18 @@ describe("extractTemplates", () => {
     expect(git(clone, "log", "--format=%s", one!.commit).split("\n")).toEqual(["Give one a page", "Add two templates"]);
   });
 
+  it("brings along what an app is built to, and nothing for pages of HTML", async () => {
+    write("templates/one/site/app.jsx", "export default () => <p>One</p>;");
+    write("templates/two/site/index.html", "<h1>Two</h1>");
+    commit("Give both a site");
+
+    const [one, two] = await extract();
+    const { entry } = one!.build!.settings.app!;
+    expect(one!.build!.files.map(({ path }) => path)).toEqual([entry]);
+    expect(Buffer.from(one!.build!.files[0]!.content, "base64").toString()).toContain("One");
+    expect(two!.build).toBeNull();
+  });
+
   it("moves only the template that changed, to a descendant of the commit it had", async () => {
     const before = await extract();
     write("README.md", "changed");

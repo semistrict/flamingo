@@ -3,6 +3,9 @@ import { FlamingoError } from "@flamingo/protocol";
 import { resolveBearerToken } from "../../auth/credentials.ts";
 import { printJson, type CliCommand, type CliContext } from "../../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
+import { uploadPushedBuild } from "../../deploy/pre-push.ts";
+import { siteBuildsApi } from "../../deploy/upload-build.ts";
+import { installPushHook } from "../../git/push-hook.ts";
 import { runGit } from "../../git/run-git.ts";
 import { configureCredentialHelper, ensureGitExcludeEntry, gitCredentialHelperValue, type GitStatusInfo } from "../../git/site-repo.ts";
 
@@ -28,6 +31,8 @@ function parseGitCredentialInput(raw: string): Record<string, string> {
   return result;
 }
 
+const tokenFor = ({ token, store }: CliContext, mcpUrl: string) => resolveBearerToken({ mcpUrl, token, store });
+
 const gitCredentialCommand: CliCommand = {
   path: ["git-credential"],
   category: "Project Sync (flamingo.jsonc)",
@@ -47,17 +52,48 @@ const gitCredentialCommand: CliCommand = {
     if (protocol && host) {
       targetMcpUrl = `${protocol}://${host}/mcp`;
     }
-    if (!targetMcpUrl) return;
-
-    const token = await resolveBearerToken({
-      mcpUrl: targetMcpUrl,
-      token: ctx.token,
-      store: ctx.store,
-    }).catch(() => undefined);
-
+    const token = targetMcpUrl && (await tokenFor(ctx, targetMcpUrl).catch(() => undefined));
     if (!token) return;
     ctx.io.stdout("username=flamingo");
     ctx.io.stdout(`password=${token}`);
+  },
+};
+
+const prePushCommand: CliCommand = {
+  path: ["git", "pre-push"],
+  category: "Project Sync (flamingo.jsonc)",
+  summary: "What the hook of `flamingo git install-hook` runs: build the pushed commit and upload the build",
+  description:
+    "Implements Git's `pre-push` hook protocol. The site is built from the commit itself, whatever the working tree holds; only `site.build` runs in the working tree, which then has to be at the commit. A site that cannot be built stops the push.",
+  positionals: [{ name: "remote" }, { name: "url" }],
+  async run(ctx, { positionals: [, url] }) {
+    const gitUrl = url!;
+    const token = await tokenFor(ctx, new URL("/mcp", gitUrl).href);
+    await uploadPushedBuild(
+      { gitUrl, lines: await readStdinText(ctx) },
+      { git: { cwd: ctx.cwd, env: ctx.io.env }, api: siteBuildsApi(gitUrl, { token, fetch: ctx.fetch }), say: ctx.io.stderr },
+    );
+  },
+};
+
+const installHookCommand: CliCommand = {
+  path: ["git", "install-hook"],
+  category: "Project Sync (flamingo.jsonc)",
+  summary: "Have plain `git push` build the site and upload the build first",
+  description:
+    "Writes `.git/hooks/pre-push`, which `flamingo clone` and `flamingo deploy --create` do by themselves. A site is served from a build of its live commit, and refuses a push without one. The hook makes that build on this machine; pushes to other places go on as they are. `flamingo deploy` needs no hook. A repository with a hook of its own, or a tool that manages them, keeps it: this then prints the line to add.",
+  options: {
+    command: { type: "string", valueName: "cmd", description: "Override the command that the hook runs" },
+  },
+  async run(ctx, { options }) {
+    const command = typeof options.command === "string" ? options.command : undefined;
+    const hook = await installPushHook({ cwd: ctx.cwd, env: ctx.io.env }, command);
+    printJson(ctx.io, hook);
+    if (!hook.installed) {
+      ctx.io.stderr("This repository has a pre-push hook of its own, or a tool that manages them. Add this line to it, for pushes to Flamingo:");
+      ctx.io.stderr(`  ${hook.add}`);
+      return 1;
+    }
   },
 };
 
@@ -66,7 +102,7 @@ const cloneCommand: CliCommand = {
   category: "Project Sync (flamingo.jsonc)",
   summary: "Clone a site's built-in Git repository and link .flamingo.json",
   description:
-    "Clones the site's built-in Git Smart HTTP repository into [dir], configures the Flamingo Git credential helper in .git/config, and writes .flamingo.json (ignored via .git/info/exclude) so `flamingo dev` and `flamingo deploy` work immediately.",
+    "Clones the site's built-in Git Smart HTTP repository into [dir], configures the Flamingo Git credential helper in .git/config and the hook that builds the site before a push, and writes .flamingo.json (ignored via .git/info/exclude) so `flamingo dev` and `flamingo deploy` work immediately.",
   positionals: [
     { name: "site", optional: true },
     { name: "dir", optional: true },
@@ -74,6 +110,7 @@ const cloneCommand: CliCommand = {
   options: {
     branch: { type: "string", short: "b", valueName: "name", description: "Check out a specific branch after cloning" },
     "no-link": { type: "boolean", description: "Do not write .flamingo.json in the cloned directory" },
+    "no-hook": { type: "boolean", description: "Do not write .git/hooks/pre-push, which builds the site before a push" },
     "no-credential-helper": {
       type: "boolean",
       description: "Do not configure credential.<url>.helper in the cloned repo's .git/config",
@@ -116,6 +153,8 @@ const cloneCommand: CliCommand = {
       await configureCredentialHelper(status.gitUrl, helper, { cwd: targetDir, env: ctx.io.env });
     }
 
+    if (options["no-hook"] !== true) await installPushHook({ cwd: targetDir, env: ctx.io.env });
+
     if (options["no-link"] !== true) {
       await updateConfigFile(join(targetDir, PROJECT_CONFIG_FILENAME), {
         server: ctx.requireServerUrl(),
@@ -138,4 +177,4 @@ const cloneCommand: CliCommand = {
   },
 };
 
-export const GIT_COMMANDS: readonly CliCommand[] = [gitCredentialCommand, cloneCommand];
+export const GIT_COMMANDS: readonly CliCommand[] = [gitCredentialCommand, prePushCommand, installHookCommand, cloneCommand];

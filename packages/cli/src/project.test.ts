@@ -133,7 +133,7 @@ describe("flamingo project format (flamingo.jsonc): init, validate, seed", () =>
 
     const validation = await validateProjectOffline(projectDir);
     expect(validation.rules).toMatchObject({ valid: true });
-    expect(validation.site).toMatchObject({ app: "app.jsx", routes: ["/app.jsx"] });
+    expect(validation.site).toMatchObject({ app: "app.jsx" });
   });
 
   it("supports `flamingo seed` with idempotency and offline --dry-run", async () => {

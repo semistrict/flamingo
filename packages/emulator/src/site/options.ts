@@ -4,7 +4,7 @@ import { readManifestObject } from "../project/manifest.ts";
 
 /** What `site` in `flamingo.jsonc` says about serving the site. */
 export interface LocalSiteOptions {
-  /** The site is what `site.build` writes, so none of it is compiled here. */
+  /** The site is what `site.build` writes, so none of it is built here. */
   build: boolean;
   spa: boolean;
   hideChrome: boolean;

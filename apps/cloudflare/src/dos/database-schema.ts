@@ -24,7 +24,7 @@ import { VIEW_SQL } from "./page-views.ts";
 import { RECORD_TABLES_SQL } from "./record-store.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL } from "./scheduled-tasks.ts";
 import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL } from "./secret-store.ts";
-import { SITE_BUILD_COLUMN_MIGRATIONS, SITE_BUILD_TABLES_SQL } from "./site-builds.ts";
+import { SITE_BUILD_TABLES_SQL } from "./site-builds.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 
 export interface DatabaseSchemaDependencies {
@@ -95,7 +95,6 @@ export function initializeDatabaseSchemaSync(deps: DatabaseSchemaDependencies): 
   sql.exec(UPLOAD_TABLES_SQL);
   sql.exec(GIT_TABLES_SQL);
   sql.exec(SITE_BUILD_TABLES_SQL);
-  addMissingColumns(sql, SITE_BUILD_COLUMN_MIGRATIONS);
   // Existing databases backfill direct grants on first activation, off the request path.
   if (deps.getMetaValue("org_id") && !deps.getMetaValue("role_catalog")) {
     deps.transactionSync(() => {

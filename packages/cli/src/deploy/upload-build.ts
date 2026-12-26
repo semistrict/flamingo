@@ -9,23 +9,34 @@ import {
   type SiteBuildCreated,
   type SiteBuildInfo,
 } from "@flamingo/protocol";
-import type { SiteFile } from "../project/site-files.ts";
+import type { SiteFile } from "@flamingo/site-build";
 import { inParallel } from "./in-parallel.ts";
 
 const CONCURRENT_UPLOADS = 4;
 const UPLOAD_ATTEMPTS = 3;
 
-export interface SiteBuildUpload extends Pick<SiteBuildCreate, "sourceCommit" | "force" | "settings"> {
+/** Where to send a site's builds, and as whom. */
+export interface SiteBuildsApi {
   /** The site's API, e.g. `https://flamingo.example.com/v1/orgs/org_1/sites/site_1`. */
   siteApiUrl: string;
   token: string;
-  files: readonly SiteFile[];
   fetch?: typeof globalThis.fetch;
+}
+
+/** The site whose Git repository is at `gitUrl`: its builds are beside that. */
+export function siteBuildsApi(gitUrl: string, caller: Pick<SiteBuildsApi, "token" | "fetch">): SiteBuildsApi {
+  return { ...caller, siteApiUrl: gitUrl.replace(/\/git\/?$/, "") };
+}
+
+export interface SiteBuildUpload extends SiteBuildsApi, Pick<SiteBuildCreate, "sourceCommit" | "force" | "forPush" | "settings"> {
+  files: readonly SiteFile[];
   /** Wait before the nth retry of an upload (default 250 ms, doubling). */
   retryDelayMs?: (retry: number) => number;
 }
 
-export interface UploadedSiteBuild extends SiteBuildInfo {
+export interface UploadedSiteBuild {
+  id: string;
+  fileCount: number;
   /** File contents the site did not have yet, and their bytes. */
   uploadedFiles: number;
   uploadedBytes: number;
@@ -36,13 +47,17 @@ interface HashedContent {
   content: Uint8Array;
 }
 
-/** Store the files as a build of the site and make it live. The site changes only once all of it is there. */
+/**
+ * Store the files as a build of the site, which nobody sees yet: pushing its commit puts it live
+ * (`forPush`), or {@link publishSiteBuild}.
+ */
 export async function uploadSiteBuild(upload: SiteBuildUpload): Promise<UploadedSiteBuild> {
   const hashed = upload.files.map(({ path, bytes }) => ({ path, content: bytes, hash: sha256(bytes) }));
   const created = await post<SiteBuildCreated>(upload, "", {
     json: {
       sourceCommit: upload.sourceCommit,
       force: upload.force,
+      forPush: upload.forPush,
       settings: upload.settings,
       files: hashed.map(({ path, hash, content }) => ({ path, hash, size: content.byteLength })),
     } satisfies SiteBuildCreate,
@@ -55,12 +70,17 @@ export async function uploadSiteBuild(upload: SiteBuildUpload): Promise<Uploaded
     sendContents(upload, `${buildPath}/files`, contents, signal),
   );
 
-  const published = await post<SiteBuildInfo>(upload, `${buildPath}/publish`, {});
   return {
-    ...published,
+    id: created.buildId,
+    fileCount: hashed.length,
     uploadedFiles: missing.length,
     uploadedBytes: missing.reduce((total, { content }) => total + content.byteLength, 0),
   };
+}
+
+/** Make an uploaded build live, with a commit the site has already or is not to have. */
+export function publishSiteBuild(api: SiteBuildsApi, buildId: string): Promise<SiteBuildInfo> {
+  return post<SiteBuildInfo>(api, `/${encodeURIComponent(buildId)}/publish`, {});
 }
 
 /** Split contents into requests, each filled up to what one may hold. */
@@ -105,7 +125,7 @@ function mayPass(err: unknown): boolean {
 }
 
 async function post<T>(
-  { siteApiUrl, token, fetch = globalThis.fetch }: SiteBuildUpload,
+  { siteApiUrl, token, fetch = globalThis.fetch }: SiteBuildsApi,
   path: string,
   request: { json?: unknown; bytes?: Uint8Array<ArrayBuffer>; signal?: AbortSignal },
 ): Promise<T> {

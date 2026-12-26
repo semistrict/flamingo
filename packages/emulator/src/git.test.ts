@@ -256,36 +256,4 @@ describe("Built-in per-database Git Smart HTTP (real git CLI)", () => {
     }>("site_inspect", { siteId: emu.siteId, section: "git" });
     expect(statusAfterRestart.deploy?.commit).toBe(commit1);
   });
-
-  it("compiles the app in a commit, and refuses one that does not compile with every error in Git's own output", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "flamingo-git-app-"));
-    dirs.push(dir);
-    const project = join(dir, "project");
-    const emulator = await startEmulator({ dataDir: join(dir, "data"), port: 0 });
-    emulators.push(emulator);
-    const token = emulator.asUser("owner").oauthToken;
-    const push = async (files: Record<string, string>) => {
-      await mkdir(join(project, "site"), { recursive: true });
-      for (const [path, text] of Object.entries(files)) await writeFile(join(project, path), text);
-      await gitOk(["add", "-A"], project);
-      await gitOk(["commit", "-m", "app"], project);
-      return runGit(["push", emulator.gitUrl, "main"], project, token);
-    };
-    const servedPage = async () => {
-      const shell = await (await fetch(emulator.siteUrl)).text();
-      return (await fetch(new URL(/data-src="([^"]+)"/.exec(shell)![1]!, emulator.url))).text();
-    };
-    await gitOk(["init", "-b", "main", project], dir);
-
-    const good = await push({ "flamingo.jsonc": `{ "name": "app" }`, "site/app.jsx": "export default () => <p>One</p>;\n" });
-    expect(good.code, good.stderr).toBe(0);
-    const before = await servedPage();
-    expect(before).toMatch(/import App from "[^"]+\/app\.jsx"/);
-
-    const bad = await push({ "site/app.jsx": "export default () => <p>;\n", "site/row.jsx": "const = 1;\n" });
-    expect(bad.code).not.toBe(0);
-    expect(bad.stderr).toMatch(/remote: site\/app\.jsx:1:\d+: /);
-    expect(bad.stderr).toMatch(/remote: site\/row\.jsx:1:\d+: /);
-    expect(await servedPage()).toContain("/app.jsx");
-  });
 });

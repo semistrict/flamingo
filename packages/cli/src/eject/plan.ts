@@ -1,11 +1,12 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
-import { isDocument } from "@flamingo/core";
+import { hasFileRoutes, isDocument, isRootRoute } from "@flamingo/core";
 import { FlamingoError } from "@flamingo/protocol";
+import { ROUTES_APP, TYPED_ROUTES_APP, viteConfig } from "@flamingo/site-build/project";
 import { setJsoncValue } from "../project/edit-jsonc.ts";
 import { deriveProjectSiteName } from "../project/site-name.ts";
 import type { EjectableProject } from "./checks.ts";
-import { BUILD_COMMAND, DEV_SETTINGS, entryModule, gitignoreWith, indexHtml, packageJson, viteConfig } from "./files.ts";
+import { BUILD_COMMAND, DEV_SETTINGS, entryModule, gitignoreWith, indexHtml, packageJson } from "./files.ts";
 import { standaloneTsconfig } from "./tsconfig.ts";
 
 /** A file that eject writes. */
@@ -17,23 +18,36 @@ export interface EjectedFile {
   content: string;
 }
 
+/** The routes that `routes/` makes, beside the app that imports them. */
+const ROUTE_TREE = "routeTree.gen.ts";
+
 /** Everything that ejecting `project` writes. No file of the app is among it. */
 export async function planEject(project: EjectableProject): Promise<EjectedFile[]> {
-  const { dir, manifest, manifestFile, siteDir, entry } = project;
-  const [atTop, inSite] = await Promise.all([readdir(dir), readdir(join(dir, siteDir))]);
-  const hasDocuments = (await readdir(join(dir, siteDir), { recursive: true })).some(isDocument);
+  const { dir, manifest, manifestFile, siteDir, paths, entry } = project;
+  const atTop = await readdir(dir);
+  const contents = {
+    hasDocuments: [...paths].some(isDocument),
+    hasFileRoutes: hasFileRoutes(paths),
+  };
   const read = (path: string) => readFile(join(dir, path), "utf8");
   const tsconfig = atTop.includes("tsconfig.json") ? standaloneTsconfig(await read("tsconfig.json"), siteDir) : null;
 
   const extension = isDocument(entry) ? ".jsx" : extname(entry);
-  const main = `${freeName("main", inSite.map((name) => basename(name, extname(name))))}${extension}`;
+  const app = isRootRoute(entry) ? `app${extension}` : entry;
+  const main = `${freeName("main", [...paths].map((path) => basename(path, extname(path))))}${extension}`;
   const outDir = freeName("dist", atTop);
 
   const created = {
-    "package.json": packageJson({ isTypeScript: extension === ".tsx" || tsconfig !== null, hasDocuments }),
-    "vite.config.js": viteConfig({ siteDir, outDir, hasDocuments }),
+    "package.json": packageJson({ ...contents, isTypeScript: extension === ".tsx" || tsconfig !== null }),
+    "vite.config.js": viteConfig({
+      siteDir,
+      outDir,
+      hasDocuments: contents.hasDocuments,
+      routeTree: contents.hasFileRoutes ? `${siteDir}/${ROUTE_TREE}` : null,
+    }),
     [`${siteDir}/index.html`]: indexHtml({ title: manifest.name ?? deriveProjectSiteName(dir), entryModule: main }),
-    [`${siteDir}/${main}`]: entryModule(entry),
+    [`${siteDir}/${main}`]: entryModule(app),
+    ...(app === entry ? {} : { [`${siteDir}/${app}`]: extension === ".tsx" ? TYPED_ROUTES_APP : ROUTES_APP }),
   };
   const taken = atTop.find((name) => /^vite\.config\.[cm]?[jt]s$/.test(name));
   if (taken) {

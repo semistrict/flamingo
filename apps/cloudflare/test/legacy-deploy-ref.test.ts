@@ -30,7 +30,7 @@ async function deployAsBefore(site: TestSite, sourceCommit: string, files: Recor
 describe("a site deployed before there were builds", () => {
   it("serves the same files from a build, whoever comes first, and forgets the ref", async () => {
     const site = await openSite("moves");
-    const source = await site.push({ "flamingo.jsonc": JSON.stringify({ site: { build: "make" } }), "site/a.txt": "source" });
+    const source = await site.pushBeforeBuild({ "flamingo.jsonc": JSON.stringify({ site: { build: "make" } }), "site/a.txt": "source" });
     const deployCommit = await deployAsBefore(site, source, { "a.txt": "built", "big.txt": large("big"), "empty.txt": "" });
 
     const [page, bigPage, refs, status, builds] = await Promise.all([
@@ -152,10 +152,10 @@ describe("a site that cannot be moved", () => {
     expect(await site.page("a.txt")).toEqual([200, "after"]);
   });
 
-  it("takes a push: one that needs a build leaves it as it is, any other goes live", async () => {
+  it("takes a push: one whose build is to follow leaves it as it is, any other goes live", async () => {
     const { site, storage } = await openUnmovable("stuck-push");
     const config = { "flamingo.jsonc": JSON.stringify({ site: { build: "make" } }) };
-    await site.push({ ...config, "site/a.txt": "source" });
+    await site.pushBeforeBuild({ ...config, "site/a.txt": "source" });
     await site.pushBeforeBuild({ "site/a.txt": "build to come" });
     expect(await site.page("a.txt")).toEqual([200, "before"]);
 
@@ -186,18 +186,11 @@ describe("a deploy by CLI 0.7.0", () => {
     expect((await site.builds()).builds.map(({ sourceCommit }) => sourceCommit)).toEqual([first, second]);
   });
 
-  it("leaves an app as its push compiled it, and says when only a newer CLI can deploy one", async () => {
+  it("is refused for an app, which only a newer CLI can build", async () => {
     const site = await openSite("old-cli-app");
-    const app = { "app.jsx": "export default () => <p>Hi</p>;" };
-    const source = await site.push({ "site/app.jsx": app["app.jsx"] });
-    const live = await site.builds();
-
-    await site.push({ ...app, ...settingsFile({ sourceCommit: source }) }, DEPLOY_REF);
-    expect(await site.builds()).toEqual(live);
-    expect((await site.page("app.jsx"))[1]).not.toContain("<p>");
-
-    const other = await site.push({ "site/app.jsx": "export default () => <p>Draft</p>;" }, "refs/heads/draft");
-    await expect(site.push({ ...app, ...settingsFile({ sourceCommit: other }) }, DEPLOY_REF)).rejects.toThrow(/too old .*@latest/);
-    expect(await site.builds()).toEqual(live);
+    const app = "export default () => <p>Hi</p>;";
+    const source = await site.push({ "site/app.jsx": app }, "refs/heads/next");
+    await expect(site.push({ "app.jsx": app, ...settingsFile({ sourceCommit: source }) }, DEPLOY_REF)).rejects.toThrow(/too old .*@latest/);
+    expect(await site.builds()).toEqual({ liveBuildId: null, builds: [] });
   });
 });

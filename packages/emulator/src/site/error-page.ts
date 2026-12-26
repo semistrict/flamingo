@@ -6,15 +6,15 @@ const LINES_BEFORE = 2;
 /** Longer lines are nobody's own writing, and would hide the place in them. */
 const MAX_LINE_LENGTH = 300;
 
-/** The page in place of an app that does not compile: what is wrong, and where. */
-export function renderErrorPage(errors: readonly SiteError[], sourceOf: (error: SiteError) => string | undefined, reloads: boolean): string {
+/** The page in place of an app that cannot be built: what is wrong, and where. */
+export function renderErrorPage(errors: readonly SiteError[], sources: ReadonlyMap<string, string>, reloads: boolean): string {
   const count = errors.length === 1 ? "An error keeps" : `${errors.length} errors keep`;
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Not compiled</title>
+<title>Not built</title>
 <link rel="stylesheet" href="/__flamingo/ui.css">
 <style>
   h1 { margin: 0; font-size: 1.25rem; line-height: 1.3; }
@@ -32,7 +32,7 @@ export function renderErrorPage(errors: readonly SiteError[], sourceOf: (error: 
     <h1>${count} this page from showing</h1>
     ${reloads ? '<p class="note">Fix it and save: the page comes back by itself.</p>' : '<p class="note">Fix it, then reload the page.</p>'}
   </header>
-${errors.map((error) => renderError(error, sourceOf(error))).join("\n")}
+${errors.map((error) => renderError(error, sources.get(error.path))).join("\n")}
 </main>
 <script>console.error(${JSON.stringify(errors.map(formatSiteError).join("\n")).replaceAll("<", "\\u003c")});</script>
 </body>

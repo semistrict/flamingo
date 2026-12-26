@@ -19,7 +19,7 @@ export async function writeNpmPackage(outdir: string, dist: string, manifest: Ru
   const { dir: icons } = manifest.production.icons;
   cpSync(join(dist, icons), join(outdir, icons), { recursive: true });
   for (const name of [...KIT_SPECIFIERS.map(entryName), ICON_TYPES.name, VITE_PLUGIN.name]) cpSync(join(dist, "types", `${name}.d.ts`), join(outdir, `${name}.d.ts`));
-  await build({ entryPoints: { [VITE_PLUGIN.name]: VITE_PLUGIN.source }, outdir, bundle: true, format: "esm", platform: "node", target: "node22" });
+  await build({ entryPoints: { [VITE_PLUGIN.name]: VITE_PLUGIN.source }, outdir, bundle: true, format: "esm", platform: "node", target: "node22", external: ["@tanstack/*"] });
   cpSync(join(REPOSITORY, "LICENSE"), join(outdir, "LICENSE"));
   cpSync("README.md", join(outdir, "README.md"));
   writeFileSync(join(outdir, "THIRD_PARTY_NOTICES.txt"), noticesOf(metafiles));

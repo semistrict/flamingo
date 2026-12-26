@@ -36,12 +36,12 @@ chmodSync("dist/flamingo.js", 0o755);
 rmSync("dist/templates", { recursive: true, force: true });
 for (const [name, dir] of await templateDirs()) cpSync(dir, join("dist/templates", name), { recursive: true });
 
-// What only a site written in built-in React needs, read when there is one: the compiler, and React
-// for its pages and its author's editor.
-for (const dir of ["dist/react", "dist/wasm"]) rmSync(dir, { recursive: true, force: true });
+// What only a site written in built-in React needs, read when there is one: React for its pages and
+// its author's editor, and what names the tools it is built with, which the CLI installs then.
+for (const dir of ["dist/react", "dist/build-tools", "dist/wasm"]) rmSync(dir, { recursive: true, force: true });
 cpSync("../emulator/generated/react", "dist/react", { recursive: true });
-mkdirSync("dist/wasm");
-copyFileSync("../code-compiler/wasm/compiler.wasm", "dist/wasm/compiler.wasm");
+cpSync("../site-build/tools", "dist/build-tools", { recursive: true });
+copyFileSync("../react/dist-package/flamingo-vite.js", "dist/build-tools/flamingo-vite.js");
 
 const manifest = {
   name: "@semistrict/flamingo",
@@ -53,7 +53,7 @@ const manifest = {
   type: "module",
   engines: { node: ">=22" },
   bin: { flamingo: "./flamingo.js" },
-  files: ["flamingo.js", "react", "templates", "wasm", "THIRD_PARTY_NOTICES.txt"],
+  files: ["build-tools", "flamingo.js", "react", "templates", "THIRD_PARTY_NOTICES.txt"],
 };
 writeFileSync("dist/package.json", JSON.stringify(manifest, null, 2) + "\n");
 copyFileSync("../../LICENSE", "dist/LICENSE");

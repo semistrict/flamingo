@@ -6,6 +6,7 @@ const CACHE_DIR = fileURLToPath(new URL("node_modules/.cache/extracted", import.
 
 const LIST = "virtual:flamingo-templates";
 const PACK = `${LIST}/pack/`;
+const BUILD = `${LIST}/build/`;
 
 /**
  * A Vite plugin for a build that bundles the templates (`index.ts` imports `virtual:flamingo-templates`):
@@ -26,19 +27,19 @@ export function templates(): {
 
   return {
     name: "flamingo:templates",
-    resolveId: (id) => (id === LIST || id.startsWith(PACK) ? `\0${id}` : undefined),
+    resolveId: (id) => (id === LIST || id.startsWith(PACK) || id.startsWith(BUILD) ? `\0${id}` : undefined),
     async load(id) {
       if (id === `\0${LIST}`) {
         const entries = (await extract()).map(
           ({ name, title, description, commit }) =>
             `{ name: ${JSON.stringify(name)}, title: ${JSON.stringify(title)}, description: ${JSON.stringify(description)}, commit: ${JSON.stringify(commit)}, ` +
-            `pack: () => import(${JSON.stringify(PACK + name)}) }`,
+            `pack: () => import(${JSON.stringify(PACK + name)}), build: () => import(${JSON.stringify(BUILD + name)}) }`,
         );
         return `export const TEMPLATES = [\n  ${entries.join(",\n  ")}\n];\n`;
       }
-      if (id.startsWith(`\0${PACK}`)) {
-        const template = (await extract()).find(({ name }) => id === `\0${PACK}${name}`);
-        return template && `export default ${JSON.stringify(template.pack)};\n`;
+      for (const template of await extract()) {
+        if (id === `\0${PACK}${template.name}`) return `export default ${JSON.stringify(template.pack)};\n`;
+        if (id === `\0${BUILD}${template.name}`) return `export default ${JSON.stringify(template.build)};\n`;
       }
       return undefined;
     },

@@ -8,7 +8,7 @@ import {
   type AuditActor,
   type BatchOperation,
 } from "@flamingo/protocol";
-import type { DatabaseGitStore, GitImportOutcome } from "./database-git.ts";
+import type { DatabaseGitStore, GitImportOutcome, ImportedBuild } from "./database-git.ts";
 import type { DatabaseWritesStore } from "./database-writes.ts";
 import type { RecordStore } from "./record-store.ts";
 import { serviceAuth } from "./service-auth.ts";
@@ -17,6 +17,8 @@ export interface SiteImportInput {
   /** The commit to bring `refs/heads/main` to, and a Git pack holding its whole history. */
   commit: string;
   pack: Uint8Array;
+  /** What the commit builds to; null when its files are served as they are. */
+  build: { settings: ImportedBuild["settings"]; files: ReadonlyArray<{ path: string; content: Uint8Array }> } | null;
   /** The commit the last import left the branch at: still there, nobody has edited the site's code. */
   replaces: string | null;
   /** Also create the records of the project's seed file that do not exist. */
@@ -36,7 +38,12 @@ export interface SiteImportDependencies {
  * failed part way finishes the job: a commit already there stays, and so does every existing record.
  */
 export async function importSite(deps: SiteImportDependencies, input: SiteImportInput): Promise<GitImportOutcome> {
-  const outcome = await deps.gitStore.importCommit(input);
+  const { build } = input;
+  const outcome = await deps.gitStore.importCommit({
+    ...input,
+    // Functions do not go from one object to another, and this comes from the organization's.
+    build: build && { settings: build.settings, files: build.files.map(({ path, content }) => ({ path, read: async () => content })) },
+  });
   if (input.seed && outcome !== "diverged") await createSeedRecords(deps, input.actor);
   return outcome;
 }

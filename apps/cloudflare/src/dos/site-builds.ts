@@ -22,7 +22,7 @@ import type { SiteDeploys } from "./site-deploys.ts";
 import { readSiteSettings, siteFileEntries, type SiteIndex } from "./site-serving.ts";
 import type { StoredContents } from "./stored-contents.ts";
 
-export { SITE_BUILD_COLUMN_MIGRATIONS, SITE_BUILD_TABLES_SQL } from "./site-builds/rows.ts";
+export { SITE_BUILD_TABLES_SQL } from "./site-builds/rows.ts";
 
 /** How long a build may take from its creation to going live. */
 const UNPUBLISHED_BUILD_MS = 24 * 60 * 60_000;
@@ -57,7 +57,7 @@ export interface GoLiveOptions {
   atIso: string;
   /** Someone picked a kept build: the next deploy may still build on what was live before. */
   chosen?: boolean;
-  /** The branch the build was compiled from, and the commit that branch is at now. */
+  /** The branch whose push puts the build live, and the commit that branch is at now. */
   branch?: { ref: string; commit: string };
 }
 
@@ -105,8 +105,10 @@ export class SiteBuilds {
     const caller = this.#deps.access.assertWrite(auth, "deploy this site");
     assertConsistentFiles(request.files);
     await this.#deps.settle();
-    await this.assertMayDeploy(request);
-    return this.#createSync({ ...request, createdBy: caller.uid ?? null });
+    const { forPush, ...build } = request;
+    // Git itself refuses a push that would undo someone's work, and the site does not have the commit yet.
+    if (!forPush) await this.assertMayDeploy(build);
+    return this.#createSync({ ...build, createdBy: caller.uid ?? null });
   }
 
   /** Store contents the build lists. Answers how many the site did not have yet. */
@@ -204,15 +206,20 @@ export class SiteBuilds {
     }
   }
 
-  /** The kept build compiled from what `compiledFrom` names: there is no need for another. */
-  findCompiledSync(compiledFrom: string): string | null {
-    return this.#rows.compiledSync(compiledFrom);
+  /** The build made of a commit with all its contents here, the newest if there are several. */
+  ofCommitSync(commit: string): string | null {
+    return this.#rows.ofCommitSync(commit).find((id) => this.#rows.missingSync(id).length === 0) ?? null;
   }
 
-  /** Keep a build, whatever else is deployed, until {@link discardSync}. */
+  /** Keep a build, whatever else is deployed, until {@link releaseSync} or {@link discardSync}. */
   holdSync(buildId: string): void {
     this.#buildSync(buildId);
     this.#held.holdSync(buildId);
+  }
+
+  /** Let go of a held build, which stays for as long as others of its age do. */
+  releaseSync(buildId: string): void {
+    this.#held.releaseSync(buildId);
   }
 
   /** Let go of a held build, and delete it if it never went live: nobody is going to publish it. */
@@ -266,11 +273,17 @@ export class SiteBuilds {
    * Call it in a transaction, which may do more; the caller has decided that the build may go live,
    * and tells the rest of the world once it is.
    */
-  goLiveSync(buildId: string, { by, atIso, chosen, branch }: GoLiveOptions): void {
-    const { sourceCommit } = this.#buildSync(buildId);
-    this.#assertComplete(buildId);
-    // A build that is used again is by now made from a later commit than when it was stored.
-    if (branch) this.#rows.setSourceCommitSync(buildId, branch.commit);
+  goLiveSync(uploadedId: string, { by, atIso, chosen, branch }: GoLiveOptions): void {
+    const { sourceCommit } = this.#buildSync(uploadedId);
+    this.#assertComplete(uploadedId);
+    // Most commits that leave the site alone build to what is kept already. That goes live again, so
+    // that the kept builds are ones worth going back to.
+    const same = branch ? this.#rows.publishedLikeSync(uploadedId) : null;
+    const buildId = same ?? uploadedId;
+    if (branch && same) {
+      this.#rows.setSourceCommitSync(same, branch.commit);
+      this.#rows.removeSync([uploadedId]);
+    }
     const deploy = {
       commit: branch?.commit ?? sourceCommit,
       ref: branch?.ref ?? null,

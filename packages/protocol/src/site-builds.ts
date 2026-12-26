@@ -12,7 +12,8 @@ import type { SiteAppDescriptor } from "./site-app.ts";
  *     by its hash, and answers which contents the site does not have yet.
  *  2. `POST …/builds/:buildId/files` ({@link encodeSiteBuildFiles}) sends those, in as many
  *     requests as they need.
- *  3. `POST …/builds/:buildId/publish` makes the complete build live.
+ *  3. Pushing the commit it was made of (`forPush`) puts the complete build live together with the
+ *     commit. `POST …/builds/:buildId/publish` does so without a push, for a commit the site has.
  */
 
 export const MAX_SITE_BUILD_FILES = 20_000;
@@ -24,8 +25,8 @@ export const MAX_SITE_BUILD_UPLOAD_BYTES = 8 * 1024 * 1024;
 export const KEPT_SITE_BUILDS = 5;
 
 /**
- * Sent as `1` with a `git push` whose commit a build will follow: the site goes on serving what it
- * does until that build is published. Without it, a commit that can serve by itself goes live.
+ * Sent as `1` with a `git push` whose commit a build will follow, by CLIs up to 0.11, which upload it
+ * afterwards: the site goes on serving what it does until that build is published.
  */
 export const BUILD_FOLLOWS_HEADER = "X-Flamingo-Build-Follows";
 
@@ -85,6 +86,8 @@ export const SiteBuildCreateSchema = z
     sourceCommit: z.string().regex(COMMIT_RE),
     /** Go live even though the live commit is not an ancestor of `sourceCommit`. */
     force: z.boolean().default(false),
+    /** The commit is about to be pushed, and that push is what puts the build live. */
+    forPush: z.boolean().default(false),
     settings: SiteBuildSettingsSchema.default({}),
     files: z.array(SiteBuildFileSchema).min(1).max(MAX_SITE_BUILD_FILES),
   })

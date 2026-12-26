@@ -1,6 +1,6 @@
 import { ZERO_OID, type GitRefUpdateCommand } from "@flamingo/core/git";
 import { FlamingoError, toFlamingoError, type AuditActor } from "@flamingo/protocol";
-import type { BranchSites, CompiledBranchSite, PreparedBranchSite } from "./branch-sites.ts";
+import type { BranchSite, BranchSites } from "./branch-sites.ts";
 import { allChecks } from "./commit-refusal.ts";
 import { isConfigBranchRef, type PreparedGitConfig } from "./git-config-activation.ts";
 import { servedBranch, type GitRefs } from "./git-refs.ts";
@@ -10,14 +10,17 @@ export interface PushedBy {
   actor: AuditActor;
   deployedBy: string | null;
   isOrgAdmin: boolean;
-  /** Whoever pushes is about to deploy a build of it, so what is live stays until then. */
-  buildFollows?: boolean;
+  /**
+   * What is live stays, whatever the commit holds: CLIs up to 0.11 upload its build after the push,
+   * and the emulator commits configuration alone.
+   */
+  keepsSite?: boolean;
 }
 
 export interface GitPushPlanDeps {
   refs: Pick<GitRefs, "getSync" | "listSync" | "headSync">;
   deploys: Pick<SiteDeploys, "currentSync" | "followsBranchSync">;
-  branchSites: Pick<BranchSites, "compile" | "store" | "discardSync">;
+  branchSites: Pick<BranchSites, "find" | "holdSync" | "releaseSync">;
   prepareConfig(commitOid: string): Promise<PreparedGitConfig>;
 }
 
@@ -28,7 +31,7 @@ interface BranchTip {
 }
 
 interface ReadySite extends BranchTip {
-  prepared: PreparedBranchSite;
+  site: BranchSite;
 }
 
 /**
@@ -64,7 +67,7 @@ export class GitPushPlan {
       const next = this.#siteAfterSync(left);
       if (!next || this.#isReady(next)) break;
       try {
-        await this.#storeSite(next, await this.#deps.branchSites.compile(next.commit));
+        this.#keepSite(next, await this.#deps.branchSites.find(next.commit));
       } catch (err) {
         const before = this.#servedNowSync();
         const cause = left.find(({ refName }) => refName === next.ref) ?? left.find(({ refName }) => refName === before);
@@ -94,7 +97,7 @@ export class GitPushPlan {
 
   /** Let go of what did not go live. */
   releaseSync(): void {
-    if (this.#site) this.#deps.branchSites.discardSync(this.#site.prepared);
+    if (this.#site) this.#deps.branchSites.releaseSync(this.#site.site);
     this.#site = null;
   }
 
@@ -105,15 +108,16 @@ export class GitPushPlan {
     const activates = isConfigBranchRef(ref, refs.headSync(), refs.listSync().length === 0);
     const [config, site] = await allChecks([
       activates ? this.#deps.prepareConfig(commit) : null,
-      isServed ? branchSites.compile(commit) : null,
+      isServed ? branchSites.find(commit) : null,
     ]);
     if (config) this.#configs.set(ref, config);
-    if (site) await this.#storeSite({ ref, commit }, site);
+    if (site) this.#keepSite({ ref, commit }, site);
   }
 
-  async #storeSite(tip: BranchTip, site: CompiledBranchSite): Promise<void> {
+  #keepSite(tip: BranchTip, site: BranchSite): void {
     this.releaseSync();
-    this.#site = { ...tip, prepared: await this.#deps.branchSites.store(site, this.pushedBy.deployedBy) };
+    this.#deps.branchSites.holdSync(site);
+    this.#site = { ...tip, site };
   }
 
   #isReady({ ref, commit }: BranchTip): boolean {
@@ -126,8 +130,8 @@ export class GitPushPlan {
 
   /** What the site is to serve once `moves` are made; `null` when they change nothing about it. */
   #siteAfterSync(moves: readonly GitRefUpdateCommand[]): BranchTip | null {
-    // Nothing of this push goes live, and its commit may well not compile without what is to follow.
-    if (this.pushedBy.buildFollows) return null;
+    // Nothing of this push goes live.
+    if (this.pushedBy.keepsSite) return null;
     const { refs, deploys } = this.#deps;
     const ref = servedAfter(refs, moves);
     const move = moves.find(({ refName }) => refName === ref);

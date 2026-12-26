@@ -8,7 +8,9 @@
     "flamingo": "./src/bin.ts"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./bin": "./src/bin.ts",
+    "./push-hook": "./src/git/push-hook.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -19,12 +21,12 @@
   },
   "dependencies": {
     "@bouncer/client": "^0.18.0",
-    "@flamingo/code-compiler": "workspace:*",
     "@flamingo/commands": "workspace:*",
     "@flamingo/core": "workspace:*",
     "@flamingo/emulator": "workspace:*",
     "@flamingo/protocol": "workspace:*",
     "@flamingo/react": "workspace:*",
+    "@flamingo/site-build": "workspace:*",
     "@modelcontextprotocol/client": "2.4.0",
     "jsonc-parser": "^3.3.1",
     "zod": "^4.6.7"

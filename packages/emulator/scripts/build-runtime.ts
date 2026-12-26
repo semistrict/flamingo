@@ -3,7 +3,6 @@ import { cpSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
-import { buildCompiler } from "../../code-compiler/build.ts";
 
 /**
  * Bundles Flamingo's real Cloudflare Worker API + 4 Durable Objects (`OrgDO`, `UserDO`,
@@ -14,8 +13,7 @@ import { buildCompiler } from "../../code-compiler/build.ts";
  *  1. Vite `?raw` imports (browser bundles + docs markdown) are inlined as strings.
  *  2. `"cloudflare:workers"` resolves to `src/runtime/cloudflare-workers-shim.ts`.
  *
- * Also what an app in built-in React needs here: the compiler (`packages/code-compiler/wasm`), and
- * React's files, copied to `generated/react/`.
+ * Also React's files, which an app's pages load from here, copied to `generated/react/`.
  */
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -24,8 +22,6 @@ const repoRoot = resolve(emulatorRoot, "../..");
 const cfAppDir = resolve(repoRoot, "apps/cloudflare");
 const shimPath = resolve(emulatorRoot, "src/runtime/cloudflare-workers-shim.ts");
 const outFile = resolve(emulatorRoot, "generated/worker-runtime.mjs");
-/** Names what the compiler was built from (`COMPILER_VERSION` in `packages/code-compiler`). */
-const compilerHashFile = resolve(repoRoot, "packages/code-compiler/wasm/inputs.sha256");
 /** Apart from the Worker's own `dist-browser/`, which its build may be emptying or reading at the same time. */
 const browserDir = resolve(emulatorRoot, "generated/browser");
 /** Built by `packages/react`, which the Worker's browser build runs when its sources changed. */
@@ -99,15 +95,14 @@ const emulatorStubsPlugin: Plugin = {
   name: "flamingo-emulator-stubs",
   setup(b) {
     // Bindings / code_execute emulation is intentionally omitted in the local SQLite emulator,
-    // so the Worker's compiler isolate is stubbed. Sites' apps are compiled in Node.js (`src/site/`).
+    // so the Worker's compiler isolate is stubbed.
     b.onResolve({ filter: /^@flamingo\/code-compiler$/ }, (args) => ({
       path: args.path,
       namespace: "emulator-code-stub",
     }));
-    // The version is the real one: what an older compiler made of an app is not used again.
     b.onLoad({ filter: /.*/, namespace: "emulator-code-stub" }, () => ({
       contents: `
-        export const COMPILER_VERSION = ${JSON.stringify(readFileSync(compilerHashFile, "utf8").trim().slice(0, 16))};
+        export const COMPILER_VERSION = "none";
         export function compilerModules() { throw new Error("Code/bindings execution is not enabled in the local Flamingo emulator."); }`,
       loader: "js",
     }));
@@ -124,7 +119,6 @@ const emulatorStubsPlugin: Plugin = {
 };
 
 export async function buildWorkerRuntime(): Promise<void> {
-  buildCompiler();
   buildBrowserBundles();
   await copyReact();
   mkdirSync(dirname(outFile), { recursive: true });

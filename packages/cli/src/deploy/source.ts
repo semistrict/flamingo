@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { gitBlobTooLargeMessage, MAX_GIT_BLOB_BYTES } from "@flamingo/core/git";
 import { BUILD_FOLLOWS_HEADER, FlamingoError } from "@flamingo/protocol";
 import { PROJECT_CONFIG_FILENAMES } from "../config.ts";
+import { installPushHook, NO_PUSH_HOOK } from "../git/push-hook.ts";
 import { runGit, type GitRunOptions } from "../git/run-git.ts";
 import { configureCredentialHelper, gitCredentialHelperValue, type GitStatusInfo } from "../git/site-repo.ts";
 
@@ -81,7 +82,7 @@ export interface SourcePush {
   commit: string;
   ref: string;
   force: boolean;
-  /** A build of this commit will be uploaded: until then the site is to go on serving what it does. */
+  /** A build of this commit will be published: until then the site is to go on serving what it does. */
   buildFollows: boolean;
 }
 
@@ -89,7 +90,11 @@ export interface SourcePush {
 export async function pushSource({ git, repo, token, commit, ref, force, buildFollows }: SourcePush): Promise<void> {
   const { siteId, gitUrl } = repo;
   const header = buildFollows ? ["-c", `http.extraHeader=${BUILD_FOLLOWS_HEADER}: 1`] : [];
-  const pushed = await runGit([...header, "push", gitUrl, `${force ? "+" : ""}HEAD:${ref}`], { ...git, token });
+  const pushed = await runGit([...header, "push", gitUrl, `${force ? "+" : ""}HEAD:${ref}`], {
+    ...git,
+    token,
+    env: { ...git.env, [NO_PUSH_HOOK]: "1" },
+  });
   if (pushed.code !== 0) {
     const stderr = pushed.stderr.trim();
     if (isNonFastForwardStderr(stderr)) {
@@ -114,6 +119,7 @@ export async function pushSource({ git, repo, token, commit, ref, force, buildFo
   if (origin.code !== 0) {
     await runGit(["remote", "add", "origin", gitUrl], git);
     await configureCredentialHelper(gitUrl, gitCredentialHelperValue(), git);
+    await installPushHook(git);
   }
 }
 

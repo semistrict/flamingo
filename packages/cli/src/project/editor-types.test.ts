@@ -3,8 +3,9 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { buildSiteApp, buildTools } from "@flamingo/site-build";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ASSET_EXTENSIONS, writeEditorTypes } from "./editor-types.ts";
+import { writeEditorTypes } from "./editor-types.ts";
 
 let project: string;
 
@@ -94,9 +95,26 @@ export default function App() {
     expect(await exists(".flamingo")).toBe(false);
   });
 
-  it("declares every kind of file the compiler makes a URL of", async () => {
-    const compiler = await readFile(new URL("../../../code-compiler/src/site/imports.rs", import.meta.url), "utf8");
-    const assets = /const ASSETS: [^=]+= \[([^\]]+)\]/.exec(compiler)![1]!;
-    expect([...ASSET_EXTENSIONS].sort()).toEqual([...assets.matchAll(/"(\w+)"/g)].map(([, name]) => name).sort());
+  it("types routes from files, whose tree is generated", async () => {
+    await write({
+      "site/routes/__root.tsx": `import { createRootRoute, Outlet } from "flamingo/router";\nexport const Route = createRootRoute({ component: () => <Outlet /> });\n`,
+      "site/routes/items.$id.tsx": `import { createFileRoute, Link } from "flamingo/router";
+export const Route = createFileRoute("/items/$id")({ component: Item });
+function Item() {
+  const { id } = Route.useParams();
+  return <Link to="/items/$id" params={{ id }}>{id.toUpperCase()}</Link>;
+}
+`,
+    });
+    await writeEditorTypes(project, undefined);
+    const paths = new Set(["routes/__root.tsx", "routes/items.$id.tsx"]);
+    const routeTree = join(project, ".flamingo/site/routeTree.gen.ts");
+    await buildSiteApp({ siteDir: join(project, "site"), paths, tools: await buildTools(), dir: "site", spa: true, routeTree });
+    expect(await typeErrors()).toEqual([]);
+
+    await write({ "site/routes/items.$id.tsx": `import { createFileRoute, Link } from "flamingo/router";
+export const Route = createFileRoute("/items/$id")({ component: () => <Link to="/nowhere">Go</Link> });
+` });
+    expect((await typeErrors())[0]).toMatch(/^site\/routes\/items\.\$id\.tsx\(2,\d+\): error .*nowhere/);
   });
 });

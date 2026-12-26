@@ -1,6 +1,5 @@
 import type { GitRefRefusal } from "@flamingo/core/git";
-import { ERROR_META, FlamingoError, formatSiteError, toFlamingoError } from "@flamingo/protocol";
-import { SiteAppError } from "./branch-sites.ts";
+import { ERROR_META, FlamingoError, toFlamingoError } from "@flamingo/protocol";
 
 /** Lines shown to whoever pushes: more errors than anyone fixes at once. */
 const MAX_LINES = 50;
@@ -34,7 +33,6 @@ export function refusalOf(err: unknown): GitRefRefusal {
 }
 
 function linesOf(error: FlamingoError): string[] {
-  if (error instanceof SiteAppError) return error.errors.map(formatSiteError);
   // A code's usual hint is for callers of the API, and says nothing about this push.
   return error.hint === ERROR_META[error.code].defaultHint ? [error.message] : [`${error.message} ${error.hint}`];
 }

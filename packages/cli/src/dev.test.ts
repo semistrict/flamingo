@@ -210,11 +210,11 @@ createServer((_, res) => res.setHeader("Content-Type", "text/html").end("<!docty
 
     const { stderr, stop } = await startDev([projectDir, "--data-dir", makeTempDir("flamingo-data-")]);
     try {
-      expect(stderr.join("\n")).not.toContain("compile");
+      expect(stderr.join("\n")).not.toContain("cannot be built");
       writeFileSync(entry, "export default () => <p>Two;\n");
-      await vi.waitFor(() => expect(stderr.join("\n")).toMatch(/does not compile:\n {2}site\/app\.jsx:\d+:\d+: /));
+      await vi.waitFor(() => expect(stderr.join("\n")).toMatch(/cannot be built:\n {2}site\/app\.jsx:\d+:\d+: /));
       writeFileSync(entry, "export default () => <p>Three</p>;\n");
-      await vi.waitFor(() => expect(stderr.at(-1)).toBe("The site's app compiles again."));
+      await vi.waitFor(() => expect(stderr.at(-1)).toBe("The site's app builds again."));
       // Types for the editor, and nothing that was compiled.
       expect(readdirSync(projectDir).sort()).toEqual([".flamingo", "flamingo.jsonc", "flamingo.rules", "site"]);
       expect(readdirSync(join(projectDir, "site"))).toEqual(["app.jsx"]);

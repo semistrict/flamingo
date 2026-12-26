@@ -273,13 +273,40 @@ async function refOidHttp(fetchFn: FetchFn, site: TestSiteAddress, refName: stri
   return parseRefOid(textDecoder.decode(await res.arrayBuffer()), refName);
 }
 
+/** What a commit builds to: its files, by their paths in the site, and the settings of its pages. */
+export interface TestBuild {
+  files: Record<string, string>;
+  settings?: SiteBuildSettings;
+}
+
+/** Upload what `commit` builds to, as the CLI does before it pushes that commit. */
+export async function uploadTestBuildHttp(fetchFn: FetchFn, site: TestSiteAddress, commit: string, build: TestBuild): Promise<string> {
+  const files = await Promise.all(Object.entries(build.files).map(([path, body]) => testBuildFile(path, body)));
+  const post = async (path: string, body: BodyInit) => {
+    const res = await fetchFn(`${siteApiUrl(site)}/builds${path}`, { method: "POST", headers: site.headers, body });
+    if (!res.ok) throw new Error(`Uploading a build failed (${res.status}): ${await res.text()}`);
+    return res;
+  };
+  const { buildId, missing } = (await (
+    await post("", JSON.stringify({
+      sourceCommit: commit,
+      forPush: true,
+      settings: build.settings ?? {},
+      files: files.map(({ path, hash, size }) => ({ path, hash, size })),
+    } satisfies SiteBuildCreate))
+  ).json()) as SiteBuildCreated;
+  if (missing.length > 0) await post(`/${buildId}/files`, encodeSiteBuildFiles(files.filter(({ hash }) => missing.includes(hash))));
+  return buildId;
+}
+
 /** Commit files to a branch of a site and push it over HTTP (`SELF.fetch`), as `git push` does. */
 export async function pushTestFilesHttp(
   fetchFn: FetchFn,
-  params: TestSiteAddress & { files: TestSiteFiles } & PushTestFilesOptions,
+  params: TestSiteAddress & { files: TestSiteFiles; build?: TestBuild } & PushTestFilesOptions,
 ): Promise<PushedCommit> {
   const ref = params.ref ?? MAIN_REF;
   const { commitOid, treeOid, body } = buildReceivePackPayload(params.files, await refOidHttp(fetchFn, params, ref), ref, params);
+  if (params.build) await uploadTestBuildHttp(fetchFn, params, commitOid, params.build);
   const pushRes = await fetchFn(`${siteApiUrl(params)}/git/git-receive-pack`, {
     method: "POST",
     headers: { ...params.headers, "Content-Type": "application/x-git-receive-pack-request" },

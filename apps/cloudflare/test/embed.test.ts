@@ -22,7 +22,7 @@ import {
 } from "./embed-setup.ts";
 import { APP_ORIGIN } from "./fake-bouncer.ts";
 import { agentToken, callTool, fakeIssuer, TOKEN_AUDIENCE } from "./fake-issuer.ts";
-import { applyTestRulesDo, deployTestConfigDo, pushTestFilesDo } from "./git-site-helper.ts";
+import { applyTestRulesDo, deployTestConfigDo, deployTestSiteDo } from "./git-site-helper.ts";
 
 let restore: () => void;
 let nth = 0;
@@ -179,12 +179,12 @@ describe("an embed grant", () => {
 
   it("opens the page of an app in built-in React", async () => {
     const { reader, panel } = await setup();
-    await pushTestFilesDo(panel.db, panel.auth, { "site/app.jsx": "export default () => <h1>Hi</h1>;" });
+    await deployTestSiteDo(panel.db, panel.auth, { "assets/app.js": "" }, { settings: { app: { entry: "assets/app.js", modules: ["assets/app.js"], styles: [] } } });
     const { opened } = await openEmbed(panel.url.replace("/?", "/tasks/42?"), await embedCredential(reader));
     expect(opened).toMatchObject({ route: "tasks/42", config: { chrome: false } });
     const html = await (await SELF.fetch(`${APP_ORIGIN}${opened!.sandboxUrl}`)).text();
     expect(html).toContain('<script type="importmap">');
-    expect(html).toMatch(/import App from "\/sandbox\/[^/"]+\/app\.jsx";/);
+    expect(html).toMatch(/import App from "\/sandbox\/[^/"]+\/assets\/app\.js";/);
   });
 
   it("does nothing outside embeds: not the Console, the API, MCP, or the normal page", async () => {

@@ -193,7 +193,6 @@ export function createDatabaseStores(input: {
 
   siteCode = createSiteCodeStores({
     ...storage,
-    env,
     objects: core.objects,
     audit: core.audit,
     rulesStore: runtime.rulesStore,

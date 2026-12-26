@@ -7,20 +7,29 @@ import { failure, setup } from "./code-setup.ts";
 import { env } from "./env.ts";
 import { deployTestSiteDo } from "./git-site-helper.ts";
 
+type Templates = OrgTemplatesDependencies["templates"];
+type TemplateVersion = Templates[number];
+
 /** One template over time: each `release` is a commit on top of the last, as a rebuilt Worker would bundle it. */
 function project(name: string) {
   let parent: string | null = null;
   let objects: GitObject[] = [];
   return {
-    release(files: Record<string, string>) {
+    /** `built` is what an app builds to. Without one, the files are served as they are. */
+    release(files: Record<string, string>, built: string | null = null) {
       const tree = buildGitTreeFromFiles(files);
       const commit = createGitCommit({ tree: tree.rootTreeOid, parents: parent ? [parent] : [], message: "Release" });
       parent = commit.oid;
       objects = [...new Map([...objects, ...tree.objects, commit].map((object) => [object.oid, object])).values()];
       const packed = buildPackfile(objects);
-      return { name, title: `The ${name}`, description: "", commit: commit.oid, pack: async () => packed };
+      return { name, title: `The ${name}`, description: "", commit: commit.oid, pack: async () => packed, build: async () => (built === null ? null : appBuild(built)) };
     },
   };
+}
+
+function appBuild(source: string): Awaited<ReturnType<TemplateVersion["build"]>> {
+  const app = { entry: "assets/app.js", modules: ["assets/app.js"], styles: [] };
+  return { settings: { app }, files: [{ path: "assets/app.js", content: new TextEncoder().encode(source) }] };
 }
 
 const RULES = "match /{document=**} {\n  allow read: if request.auth != null;\n}\n";
@@ -35,7 +44,6 @@ const files = (page: string) => ({
   "pages/index.html": page,
 });
 
-type Templates = OrgTemplatesDependencies["templates"];
 
 async function organization(init: { temporary?: boolean } = {}) {
   const orgId = createId("org");
@@ -151,7 +159,7 @@ describe("the templates Flamingo ships, in every organization", () => {
     expect(await t.ledger()).toMatchObject([{ state: "diverged", due_at: null }]);
   });
 
-  it("compiles a template that is an app, and keeps bringing it up to date", async () => {
+  it("puts the build of a template that is an app live, and keeps bringing it up to date", async () => {
     const t = await organization();
     const tracker = project("tracker");
     const app = (title: string) => {
@@ -163,21 +171,22 @@ describe("the templates Flamingo ships, in every organization", () => {
       return { liveBuildId, kept: builds.length };
     };
 
-    await t.start([tracker.release(app("v1"))]);
+    await t.start([tracker.release(app("v1"), "v1")]);
     const [site] = await t.sites();
     expect(site).toMatchObject({ hasSite: true, siteRoute: "/" });
     const v1 = await live(site!.id);
     expect(v1).toEqual({ liveBuildId: expect.any(String), kept: 1 });
 
-    await t.start([tracker.release({ ...app("v1"), "README.md": "The same app" })]);
+    await t.start([tracker.release({ ...app("v1"), "README.md": "The same app" }, "v1")]);
     expect(await live(site!.id)).toEqual(v1);
 
-    await t.start([tracker.release(app("v2"))]);
+    await t.start([tracker.release(app("v2"), "v2")]);
     const v2 = await live(site!.id);
     expect(v2.kept).toBe(2);
     expect(v2.liveBuildId).not.toBe(v1.liveBuildId);
 
-    await t.start([tracker.release(app("v3</p>"))]);
+    // Never without a build of it.
+    await t.start([tracker.release(app("v3"))]);
     expect(await t.ledger()).toMatchObject([{ attempts: 1 }]);
     expect(await live(site!.id)).toEqual(v2);
 

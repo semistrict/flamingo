@@ -1,9 +1,12 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { installPushHook } from "@flamingo/cli/push-hook";
 import type { Page } from "@playwright/test";
+import { CLI, CLI_ENV } from "./cli.ts";
 import { E2E_SECRETS, type Org } from "./flamingo.ts";
 
 const execFileAsync = promisify(execFile);
@@ -66,7 +69,8 @@ export function siteUrl(org: Pick<Org, "baseUrl" | "orgId">, siteId: string, rou
 
 /**
  * Deploy hosted site files and/or declarative config (`flamingo.rules`, `flamingo.jsonc`,
- * `bindings/*.ts`, `apis/*.jsonc`, `site/...`) via Git push to `refs/heads/main`.
+ * `bindings/*.ts`, `apis/*.jsonc`, `site/...`) via Git push to `refs/heads/main`, with the CLI's hook
+ * that builds an app.
  * Fetches `origin/main` first so subsequent calls overlay changes on top of prior commits. With
  * `branch`, the commit goes to that branch instead.
  */
@@ -79,7 +83,8 @@ export async function deploySiteFiles(
   const dir = await mkdtemp(join(tmpdir(), "flamingo-e2e-site-"));
   const remoteUrl = `${org.baseUrl}/v1/orgs/${encodeURIComponent(org.orgId)}/sites/${encodeURIComponent(siteId)}/git`;
   const authHeader = `http.extraHeader=Authorization: Bearer ${org.token}`;
-  const git = (args: string[]) => execFileAsync("git", ["-c", authHeader, ...args], { cwd: dir });
+  const env = { ...process.env, ...CLI_ENV, FLAMINGO_CONFIG_DIR: join(dir, ".git/flamingo"), FLAMINGO_TOKEN: org.token };
+  const git = (args: string[]) => execFileAsync("git", ["-c", authHeader, ...args], { cwd: dir, env });
   try {
     await git(["init", "-b", "main"]);
     await git(["config", "user.name", "E2E"]);
@@ -92,6 +97,7 @@ export async function deploySiteFiles(
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, content);
     }
+    if (existsSync(join(dir, "site/app.jsx"))) await installPushHook({ cwd: dir }, `"${process.execPath}" "${CLI}" git pre-push "$@"`);
     await git(["add", "-A"]);
     await git(["commit", "--allow-empty", "-m", message]);
     await git(["push", "origin", `HEAD:refs/heads/${branch}`]);

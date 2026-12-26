@@ -1,0 +1,15 @@
+{
+  "name": "flamingo-build-tools",
+  "private": true,
+  "description": "What the CLI installs, once for each version, to build sites with.",
+  "dependencies": {
+    "@mdx-js/rollup": "^3.1.1",
+    "@tanstack/router-generator": "1.169.0",
+    "@tanstack/router-plugin": "1.170.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "oxc-transform-react": "0.164.0",
+    "remark-frontmatter": "^5.0.0",
+    "remark-gfm": "^4.0.1",
+    "vite": "^8.4.1"
+  }
+}
