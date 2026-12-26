@@ -1,4 +1,4 @@
-//! A module on its own (`code_execute` code, a stored binding): TypeScript to JavaScript, and its
+//! A module (`code_execute` code, a stored binding): TypeScript to JavaScript, and its
 //! declarations (as with `isolatedDeclarations`).
 
 use oxc_allocator::Allocator;

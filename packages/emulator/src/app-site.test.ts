@@ -76,11 +76,11 @@ describe("an app served from disk", () => {
       expect(response.status, path).toBe(200);
       expect(response.headers.get("content-type"), path).toMatch(/javascript/);
     }
-    const module = preloads.find((path) => path.endsWith("/app.jsx"))!;
+    const module = preloads.find((path) => path.includes("/assets/app-"))!;
     expect(await getText(new URL(module, running.url).href)).toContain("react/jsx-runtime");
   });
 
-  it("says what does not compile, on the page and to whoever runs the emulator", async () => {
+  it("says what is wrong, on the page and to whoever runs the emulator", async () => {
     save("site/app.jsx", "export default () => <p>;\n");
     const events: SiteCompileEvent[] = [];
     const running = await start({ onSiteCompile: (event) => events.push(event) });

@@ -1,4 +1,3 @@
-import type { SiteCompiler } from "@flamingo/core";
 import type { SiteAppDescriptor } from "@flamingo/protocol";
 import type { RpcSessionOptions } from "capnweb";
 import "./globals.ts";
@@ -45,7 +44,6 @@ export interface EmulatorHooks {
   handleRpc?(request: Request, mainTarget: unknown, options: RpcSessionOptions): Promise<Response>;
   shellBarScriptUrl?: string;
   /** Compiles the apps in commits pushed here, where there are no isolates to do it in. */
-  siteCompiler: SiteCompiler;
   resolveLocalSitePage?(input: {
     orgId: string;
     siteId: string;

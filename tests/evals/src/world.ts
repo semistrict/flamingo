@@ -3,8 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { installPushHook } from "@flamingo/cli/push-hook";
 import { createClient, type FlamingoClient } from "@flamingo/client";
 import { startEmulator, type EmulatorHandle } from "@flamingo/emulator";
+import { BUILD_TOOLS_DIR, CLI } from "./build-tools.ts";
 import { openSite, type OpenSite, type Screen } from "./browser.ts";
 import { packagesImportedBy } from "./site-imports.ts";
 import type { EvalTask } from "./task.ts";
@@ -104,7 +106,7 @@ export class World {
     return documents;
   }
 
-  /** Commit `files` on top of the site's `main` and push, as the owner. */
+  /** Commit `files` on top of the site's `main` and push, as the owner, with the CLI's hook that builds an app. */
   async deploy(message: string, files: Record<string, string>): Promise<void> {
     await this.#inClone(async (dir, git) => {
       for (const [path, content] of Object.entries(files)) {
@@ -113,6 +115,7 @@ export class World {
       }
       await git("add", "-A");
       await git("commit", "-m", message);
+      await installPushHook({ cwd: dir }, `"${process.execPath}" "${CLI}" git pre-push "$@"`);
       await git("push", "origin", "HEAD:refs/heads/main");
     });
   }
@@ -157,7 +160,7 @@ export class World {
       const { stdout } = await execFileAsync("git", ["-c", auth, ...identity, ...args], {
         cwd: dir,
         // Nothing of the machine's own Git setup (hooks, signing) applies.
-        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" },
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", FLAMINGO_BUILD_TOOLS_DIR: BUILD_TOOLS_DIR, FLAMINGO_TOKEN: this.emulator.asUser("owner").oauthToken },
       });
       return stdout.trim();
     };

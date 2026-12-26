@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Alert, Button, Card, CardAction, CardContent, CardHeader, CardTitle, Empty, LiveStatus, PageAction, PageHeader, PageTitle, Stack, Stat, Tabs, TabsList, TabsTrigger, useLive } from "flamingo/react";
 import { Chart, Sparkline } from "flamingo/charts";
+import { createFileRoute } from "flamingo/router";
 import { DataTable } from "flamingo/table";
 import Upload from "flamingo/icons/upload";
-import { SalesImport } from "./sales-import.jsx";
+import { SalesImport } from "../sales-import.jsx";
 
 const USD = { style: "currency", currency: "USD", maximumFractionDigits: 0 };
 const dollars = new Intl.NumberFormat("en-US", USD);
@@ -16,8 +17,10 @@ const COLUMNS = [
   { id: "total", header: "Total", accessorFn: (row) => row.online + row.retail, format: USD },
 ];
 
+export const Route = createFileRoute("/")({ component: Sales });
+
 /** Sales by month, from the `sales` collection. Everything here changes with its records. */
-export function Sales() {
+function Sales() {
   const sales = useLive("sales", { orderBy: [{ field: "month", dir: "asc" }], limit: 120 });
   const [look, setLook] = useState("bar");
   const [importing, setImporting] = useState(false);

@@ -8,8 +8,8 @@ import {
   type SiteBuildInfo,
 } from "@flamingo/protocol";
 import { describe, expect, it } from "vitest";
-import type { SiteFile } from "../project/site-files.ts";
-import { uploadSiteBuild, type SiteBuildUpload } from "./upload-build.ts";
+import type { SiteFile } from "@flamingo/site-build";
+import { publishSiteBuild, siteBuildsApi, uploadSiteBuild, type SiteBuildUpload } from "./upload-build.ts";
 
 const COMMIT = "a".repeat(40);
 const SITE_API = "https://flamingo.test/v1/orgs/org_1/sites/site_1";
@@ -79,15 +79,19 @@ const upload = (site: { fetch: typeof globalThis.fetch }, files: SiteFile[], res
   });
 
 describe("uploadSiteBuild", () => {
-  it("names the files, commit and settings, sends what is missing once, and publishes", async () => {
+  it("names the files, commit and settings, and sends what is missing once", async () => {
     const site = fakeSite({ has: [new TextEncoder().encode("old")] });
     const build = await upload(site, [file("index.html", "new"), file("assets/a.css", "old"), file("copy.html", "new")], {
       force: true,
+      forPush: true,
+      clean: true,
       settings: { spa: false, theme: undefined },
     });
     expect(site.state.created).toEqual({
       sourceCommit: COMMIT,
       force: true,
+      forPush: true,
+      clean: true,
       settings: { spa: false },
       files: [
         { path: "index.html", hash: sha256(Buffer.from("new")), size: 3 },
@@ -95,13 +99,14 @@ describe("uploadSiteBuild", () => {
         { path: "copy.html", hash: sha256(Buffer.from("new")), size: 3 },
       ],
     });
-    expect(build).toMatchObject({ id: "bld_1", live: true, fileCount: 3, uploadedFiles: 1, uploadedBytes: 3 });
+    expect(build).toEqual({ id: "bld_1", fileCount: 3, uploadedFiles: 1, uploadedBytes: 3 });
+    expect(site.state.published).toBe(false);
   });
 
-  it("publishes at once when the site has every content", async () => {
+  it("sends nothing when the site has every content", async () => {
     const site = fakeSite({ has: [new TextEncoder().encode("same")] });
     const build = await upload(site, [file("index.html", "same")]);
-    expect(site.requests).toEqual(["/builds", "/builds/bld_1/publish"]);
+    expect(site.requests).toEqual(["/builds"]);
     expect(build).toMatchObject({ uploadedFiles: 0, uploadedBytes: 0 });
   });
 
@@ -111,7 +116,6 @@ describe("uploadSiteBuild", () => {
     await upload(site, files);
     expect(site.uploads).toHaveLength(1);
     expect(site.uploads[0]!.files).toBe(2_000);
-    expect(site.state.published).toBe(true);
   });
 
   it("keeps requests of the largest files within the limit, several under way at once", async () => {
@@ -122,17 +126,15 @@ describe("uploadSiteBuild", () => {
     expect(site.uploads.map((u) => u.files).sort()).toEqual([1, 3, 3, 3, 3]);
     expect(Math.max(...site.uploads.map((u) => u.bytes))).toBeLessThanOrEqual(MAX_SITE_BUILD_UPLOAD_BYTES);
     expect(site.state.mostUnderWay).toBeGreaterThan(1);
-    expect(site.state.published).toBe(true);
   });
 
   it("sends a request again that failed in passing", async () => {
     const site = fakeSite({ onFiles: (n) => (n === 1 ? new Response("bad gateway", { status: 502 }) : null) });
     await upload(site, [file("index.html", "x")]);
     expect(site.uploads).toHaveLength(2);
-    expect(site.state.published).toBe(true);
   });
 
-  it("does not publish when contents cannot be sent, and passes the server's error on", async () => {
+  it("passes the server's error on when contents cannot be sent", async () => {
     const refusal = new FlamingoError("STORAGE_LIMIT_EXCEEDED", "The site is full.", { hint: "Delete something." });
     const site = fakeSite({ onFiles: () => errorResponse(refusal) });
     await expect(upload(site, [file("index.html", "x")])).rejects.toMatchObject({
@@ -141,10 +143,9 @@ describe("uploadSiteBuild", () => {
       hint: "Delete something.",
     });
     expect(site.uploads).toHaveLength(1);
-    expect(site.requests).not.toContain("/builds/bld_1/publish");
   });
 
-  it("does not publish when the network is gone, and says how to go on", async () => {
+  it("says how to go on when the network is gone", async () => {
     const site = fakeSite();
     const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const res = await site.fetch(input, init);
@@ -157,7 +158,6 @@ describe("uploadSiteBuild", () => {
       hint: expect.stringContaining("flamingo deploy"),
     });
     expect(site.uploads).toHaveLength(3);
-    expect(site.state.published).toBe(false);
   });
 
   it("advises to rebase or force when a newer commit is live", async () => {
@@ -170,5 +170,15 @@ describe("uploadSiteBuild", () => {
       hint: expect.stringMatching(/git pull --rebase.*--force/),
     });
     expect(site.requests).toEqual(["/builds"]);
+  });
+});
+
+describe("publishSiteBuild", () => {
+  it("makes an uploaded build live, at the site of the Git repository", async () => {
+    const site = fakeSite();
+    const { id } = await upload(site, [file("index.html", "x")]);
+    const api = siteBuildsApi(`${SITE_API}/git`, { token: "tok", fetch: site.fetch });
+    expect(await publishSiteBuild(api, id)).toMatchObject({ id, live: true });
+    expect(site.state.published).toBe(true);
   });
 });

@@ -153,7 +153,12 @@ export class LegacyDeployRef {
   async #deploy(objects: GitObjectReader, commitOid: string, caller: { by: string | null; actor: AuditActor }): Promise<void> {
     const commit = await readDeployCommit(objects, commitOid);
     if (!commit) throw new FlamingoError("INVALID_QUERY", `Ref '${DEPLOY_REF}' must point to a commit object.`);
-    if (findSiteAppEntry(commit.files.keys())) return this.#assertAppLive(commit);
+    if (findSiteAppEntry(commit.files.keys())) {
+      // It comes as its source, which cannot be served.
+      throw new FlamingoError("INVALID_QUERY", "This CLI is too old to deploy a site with an app. Use @semistrict/flamingo@latest.", {
+        hint: "Run 'npx @semistrict/flamingo@latest deploy'.",
+      });
+    }
     await this.#deps.builds.assertMayDeploy(commit);
     const buildId = await this.#deps.builds.store({ ...commit, files: sourceFiles(objects, commit), createdBy: caller.by });
     try {
@@ -161,18 +166,6 @@ export class LegacyDeployRef {
     } finally {
       this.#deps.builds.discardSync(buildId);
     }
-  }
-
-  /**
-   * An app comes here as its source, which cannot be served. Usually there is nothing left to do: old
-   * CLIs push `main` first, and that has put the compiled app live.
-   */
-  #assertAppLive({ sourceCommit }: DeployCommit): void {
-    const live = this.#deps.deploys.currentSync();
-    if (sourceCommit && live?.commit === sourceCommit && live.ref !== null && live.buildId !== null) return;
-    throw new FlamingoError("INVALID_QUERY", "This CLI is too old to deploy a site with an app.jsx or app.tsx. Use @semistrict/flamingo@latest.", {
-      hint: "Run 'npx @semistrict/flamingo@latest deploy', or push the commit to the site's main branch.",
-    });
   }
 
   async #move(): Promise<void> {

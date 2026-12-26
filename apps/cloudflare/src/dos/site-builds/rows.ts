@@ -16,8 +16,8 @@ export const SITE_BUILD_TABLES_SQL = `
     published_at TEXT,
     -- Orders builds by when they last went live, however close together.
     published_seq INTEGER,
-    -- Names what Flamingo compiled it from. NULL: it was uploaded.
-    compiled_from TEXT
+    -- 1: nothing uncommitted is in it. NULL: whoever made it did not say so.
+    clean INTEGER
   );
 
   CREATE TABLE IF NOT EXISTS _site_build_files (
@@ -40,7 +40,7 @@ export const SITE_BUILD_TABLES_SQL = `
   );
 `;
 
-export const SITE_BUILD_COLUMN_MIGRATIONS = [["_site_builds", "compiled_from", "TEXT"]] as const;
+export const SITE_BUILD_COLUMN_MIGRATIONS = [["_site_builds", "clean", "INTEGER"]] as const;
 
 /** Rows per statement, whose parameter is one JSON text of at most 2 MB. */
 const INSERT_BATCH = 500;
@@ -51,10 +51,10 @@ export interface NewSiteBuild {
   /** Go live whatever is live. */
   force: boolean;
   settings: SiteBuildSettings;
+  /** Made of the source commit, with nothing uncommitted in it. */
+  clean?: boolean;
   files: readonly SiteBuildFile[];
   createdBy: string | null;
-  /** Names what Flamingo compiled it from; the same name, the same build. */
-  compiledFrom?: string;
 }
 
 export interface SiteBuildRow {
@@ -62,6 +62,7 @@ export interface SiteBuildRow {
   sourceCommit: string | null;
   force: boolean;
   settings: SiteBuildSettings;
+  clean: boolean;
   fileCount: number;
   sizeBytes: number;
   createdAt: string;
@@ -74,6 +75,7 @@ type BuildColumns = {
   source_commit: string | null;
   force: number;
   settings_json: string;
+  clean: number | null;
   file_count: number;
   size_bytes: number;
   created_at: string;
@@ -87,6 +89,7 @@ function toBuild(row: BuildColumns): SiteBuildRow {
     sourceCommit: row.source_commit,
     force: row.force === 1,
     settings: JSON.parse(row.settings_json) as SiteBuildSettings,
+    clean: row.clean === 1,
     fileCount: Number(row.file_count),
     sizeBytes: Number(row.size_bytes),
     createdAt: row.created_at,
@@ -110,17 +113,17 @@ export class SiteBuildRows {
   createSync(build: NewSiteBuild, nowIso: string): string {
     const id = createId("build");
     this.#sql.exec(
-      `INSERT INTO _site_builds (id, source_commit, force, settings_json, file_count, size_bytes, created_at, created_by, compiled_from)
+      `INSERT INTO _site_builds (id, source_commit, force, settings_json, clean, file_count, size_bytes, created_at, created_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       build.sourceCommit,
       build.force ? 1 : 0,
       JSON.stringify(build.settings),
+      build.clean ? 1 : null,
       build.files.length,
       build.files.reduce((total, { size }) => total + size, 0),
       nowIso,
       build.createdBy,
-      build.compiledFrom ?? null,
     );
     for (let i = 0; i < build.files.length; i += INSERT_BATCH) {
       this.#sql.exec(
@@ -138,16 +141,28 @@ export class SiteBuildRows {
     return row ? toBuild(row) : null;
   }
 
-  /** The build compiled from what `compiledFrom` names, if it has been live and is still kept. */
-  compiledSync(compiledFrom: string): string | null {
-    const row = this.#sql
+  /** The builds made of `commit`, newest first. */
+  ofCommitSync(commit: string): string[] {
+    return this.#sql
+      .exec<{ id: string }>("SELECT id FROM _site_builds WHERE source_commit = ? ORDER BY rowid DESC", commit)
+      .toArray()
+      .map(({ id }) => id);
+  }
+
+  /** Another build with the files and settings of `id` that has been live and is still kept. */
+  publishedLikeSync(id: string): string | null {
+    const like = this.#sql
       .exec<{ id: string }>(
-        `SELECT id FROM _site_builds WHERE compiled_from = ? AND published_at IS NOT NULL
-         ORDER BY published_seq DESC LIMIT 1`,
-        compiledFrom,
+        `SELECT other.id FROM _site_builds AS other JOIN _site_builds AS this ON this.id = ?
+         WHERE other.id <> this.id AND other.published_at IS NOT NULL
+           AND other.settings_json = this.settings_json AND other.file_count = this.file_count AND other.size_bytes = this.size_bytes
+         ORDER BY other.published_seq DESC`,
+        id,
       )
-      .toArray()[0];
-    return row?.id ?? null;
+      .toArray();
+    if (like.length === 0) return null;
+    const files = JSON.stringify(this.filesSync(id));
+    return like.find((other) => JSON.stringify(this.filesSync(other.id)) === files)?.id ?? null;
   }
 
   setSourceCommitSync(id: string, commit: string): void {
@@ -288,13 +303,12 @@ export class SiteBuildRows {
       .exec<{ id: string }>(
         `SELECT id FROM _site_builds
          WHERE published_at IS NULL AND source_commit IS ? AND force = ? AND settings_json = ? AND created_by IS ?
-           AND compiled_from IS ? AND file_count = ?
+           AND file_count = ?
          ORDER BY rowid DESC`,
         build.sourceCommit,
         build.force ? 1 : 0,
         JSON.stringify(build.settings),
         build.createdBy,
-        build.compiledFrom ?? null,
         build.files.length,
       )
       .toArray();

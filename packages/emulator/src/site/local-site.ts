@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { findSiteAppEntry, normalizeSiteRoute, SITE_PAGE_CONTENT_TYPE, siteContentType, siteRouteAnswers } from "@flamingo/core";
+import { findSiteAppEntry, isCompiledSiteFile, normalizeSiteRoute, SITE_PAGE_CONTENT_TYPE, siteContentType, siteRouteAnswers } from "@flamingo/core";
 import { isIgnoredSiteFile, PROJECT_MANIFEST_FILENAMES, type SiteError } from "@flamingo/protocol";
 import type { LocalResolvedSitePage } from "../runtime/load-worker.ts";
 import { LocalAppBuilder, type LocalApp } from "./app.ts";
@@ -11,7 +11,7 @@ import { onceQuiet } from "./once-quiet.ts";
 import { readLocalSiteOptions, type LocalSiteOptions } from "./options.ts";
 import type { WatchedState } from "./watch.ts";
 
-/** How compiling the site's app went, when that is not how it went the time before. */
+/** How building the site's app went, when that is not how it went the time before. */
 export type SiteCompileEvent = { ok: true } | { ok: false; errors: readonly SiteError[] };
 
 export interface LocalSiteConfig {
@@ -31,7 +31,7 @@ interface FoundFile {
 
 /**
  * The site in a project's directory, answered from the files as they are at each request: nothing
- * is uploaded, and what is compiled is written nowhere.
+ * is uploaded, and what is built is written nowhere.
  */
 export class LocalSite {
   readonly #config: LocalSiteConfig;
@@ -61,8 +61,8 @@ export class LocalSite {
     return file && { ...served, ...fileAnswer(file, siteContentType(file.route, { app: false })) };
   }
 
-  /** Compile the app, if the site is one, for `onCompile` to hear how it goes before anyone opens a page. */
-  async compile(): Promise<void> {
+  /** Build the app, if the site is one, for `onCompile` to hear how it goes before anyone opens a page. */
+  async build(): Promise<void> {
     await this.#buildApp(await readLocalSiteOptions(this.#config.projectDir));
   }
 
@@ -113,29 +113,38 @@ export class LocalSite {
   }
 
   async #answerFromApp(
-    { result, files, sources }: LocalApp,
+    { result, files }: LocalApp,
     route: string,
     options: LocalSiteOptions,
     served: ServedSettings,
   ): Promise<LocalResolvedSitePage | null> {
     const answers = siteRouteAnswers(route, { app: true });
-    const found = answers.files.find((file) => files.has(file.slice(1)));
+    const built = result.ok ? result.files : new Map<string, Uint8Array>();
+    const found = answers.files.find((file) => built.has(file.slice(1)) || (files.has(file.slice(1)) && !isCompiledSiteFile(file)));
     if (found) {
-      const compiled = result.ok ? result.modules.get(found.slice(1)) : undefined;
-      const file = compiled ? { route: found, bytes: compiled } : await this.#readFile(found, options);
-      return file && { ...served, ...fileAnswer(file, siteContentType(found, { app: result.ok })) };
+      const bytes = built.get(found.slice(1));
+      const file = bytes ? { route: found, bytes } : await this.#readFile(found, options);
+      return file && { ...served, ...fileAnswer(file, siteContentType(found, { app: false })) };
     }
     if (!answers.app) return null;
 
     const page = { ...served, pageId: "/", route: "/", contentType: SITE_PAGE_CONTENT_TYPE };
     if (result.ok) return { ...page, etag: etagOf(JSON.stringify(result.app)), app: result.app };
+    const body = renderErrorPage(result.errors, await this.#sourcesOf(result.errors), this.#config.reloads);
+    return { ...page, etag: etagOf(body), title: "Not built", body };
+  }
+
+  /** The text of each file that errors are about, by the path they have. */
+  async #sourcesOf(errors: readonly SiteError[]): Promise<Map<string, string>> {
+    const { siteDir } = this.#config;
     const dir = this.#projectPath();
-    const sourceOf = ({ path }: SiteError) => {
-      const source = sources.get(dir && path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : path);
-      return source && new TextDecoder().decode(source);
-    };
-    const body = renderErrorPage(result.errors, sourceOf, this.#config.reloads);
-    return { ...page, etag: etagOf(body), title: "Not compiled", body };
+    const sources = new Map<string, string>();
+    for (const path of new Set(errors.map((error) => error.path))) {
+      const file = join(siteDir, dir && path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : path);
+      const text = await readFile(file, "utf8").catch(() => null);
+      if (text !== null) sources.set(path, text);
+    }
+    return sources;
   }
 
   /** The file that answers `route` of a site that is no app. */
@@ -163,13 +172,19 @@ export class LocalSite {
   }
 }
 
-/** Whether the directory has an app's entry at its top. Asked for every request, so it looks no further. */
+/** Whether the directory has an app's entry. Asked for every request, so it looks only where one can be. */
 function holdsAppEntry(siteDir: string): Promise<boolean> {
   return onceQuiet(async () => {
-    const [names, directory] = await Promise.all([readdir(siteDir).catch(() => []), stat(siteDir).catch(() => null)]);
-    const found = findSiteAppEntry(names) !== null;
+    const places = await Promise.all(
+      ["", "routes/"].map(async (parent) => {
+        const directory = join(siteDir, parent);
+        const [names, info] = await Promise.all([readdir(directory).catch(() => []), stat(directory).catch(() => null)]);
+        return { paths: names.map((name) => `${parent}${name}`), changedAt: info?.ctimeMs ?? 0 };
+      }),
+    );
+    const found = findSiteAppEntry(places.flatMap(({ paths }) => paths)) !== null;
     // Without one, it may be on its way back: some editors save a file by replacing it.
-    return { found, changedAt: found ? 0 : (directory?.ctimeMs ?? 0) };
+    return { found, changedAt: found ? 0 : Math.max(...places.map(({ changedAt }) => changedAt)) };
   });
 }
 

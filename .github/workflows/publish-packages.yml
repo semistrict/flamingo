@@ -58,7 +58,6 @@ jobs:
           # Its npm is new enough for trusted publishing.
           node-version: "24"
           cache: pnpm
-      - uses: ./.github/actions/code-compiler
       - run: pnpm install --frozen-lockfile
 
       # The sources' own tests have passed: the deploy waited for them.

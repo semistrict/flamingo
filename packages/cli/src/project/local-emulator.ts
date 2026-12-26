@@ -8,11 +8,11 @@ import {
   type ProjectSeedDocument,
   type SiteProjectManifest,
 } from "@flamingo/protocol";
+import { listSiteErrors } from "@flamingo/site-build";
 import type { CliIo } from "../cli-command.ts";
 import { readProjectManifestOnly, runProjectSiteBuild } from "./build.ts";
 import { startDevServer } from "./dev-server.ts";
 import { findSeedFile, loadSeedDocuments } from "./load.ts";
-import { listSiteErrors } from "./site-app.ts";
 import { deriveProjectSiteName } from "./site-name.ts";
 
 /** A project served by the local emulator, for `flamingo dev` and `flamingo dev preview`. */
@@ -120,9 +120,9 @@ async function startEmulatorOf(options: ProjectEmulatorOptions): Promise<Pick<Pr
     watchSite: options.watch,
     onSiteCompile: (event) => {
       if (event.ok) {
-        io.stderr("The site's app compiles again.");
+        io.stderr("The site's app builds again.");
       } else {
-        io.stderr(`The site's app does not compile:\n${listSiteErrors(event.errors)}`);
+        io.stderr(`The site's app cannot be built:\n${listSiteErrors(event.errors)}`);
       }
     },
     onConfigReload: (event) => {

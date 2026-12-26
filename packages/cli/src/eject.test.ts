@@ -9,7 +9,8 @@ import client from "../../client/package.json" with { type: "json" };
 import react from "../../react/package.json" with { type: "json" };
 import cli from "../package.json" with { type: "json" };
 import { runCli } from "./cli.ts";
-import { MDX_VERSIONS, TOOL_VERSIONS, TYPE_VERSIONS } from "./eject/files.ts";
+import { MDX_VERSIONS, ROUTES_VERSIONS, TOOL_VERSIONS } from "@flamingo/site-build/project";
+import { TYPE_VERSIONS } from "./eject/files.ts";
 
 let project: string;
 
@@ -146,12 +147,21 @@ describe("flamingo eject", () => {
     expect(JSON.parse(read("package.json"))).toMatchObject({ devDependencies: MDX_VERSIONS });
   });
 
+  it("has a site of nothing but routes make them itself", async () => {
+    commit({ "flamingo.jsonc": "{}", "site/routes/__root.jsx": "", "site/routes/index.jsx": "" });
+    expect((await eject()).code).toBe(0);
+    expect(read("site/main.jsx")).toContain('import App from "./app.jsx";');
+    expect(read("site/app.jsx")).toContain('import { routeTree } from "./routeTree.gen";');
+    expect(read("vite.config.js")).toContain('fileRoutes({ site, routeTree: "site/routeTree.gen.ts" })');
+    expect(JSON.parse(read("package.json"))).toMatchObject({ devDependencies: ROUTES_VERSIONS });
+  });
+
   it.each<[why: string, files: Record<string, string>, message: string, hint: string]>([
     ["there is no project", { "flamingo.jsonc": "" }, "There is no flamingo.jsonc", "eject <dir>"],
     ["it has a build", { "flamingo.jsonc": `{ "site": { "dir": "out", "build": "make" } }` }, "'site.build' in flamingo.jsonc is 'make'", "nothing to eject from"],
     ["it has a package.json", { "package.json": "{}" }, "already has a package.json", "delete it"],
     ["it has a Vite config", { "vite.config.ts": "" }, "already has a vite.config.ts", "Delete it"],
-    ["there is no app", { "site/app.jsx": "", "site/index.html": "<p>" }, "there is no site/app.jsx, app.tsx or app.mdx", "plain HTML"],
+    ["there is no app", { "site/app.jsx": "", "site/index.html": "<p>" }, "there is no app.jsx, app.tsx, app.mdx or routes/__root.jsx in site/", "plain HTML"],
     ["a page takes the app's place", { "site/index.html": "<p>" }, "has both site/index.html and site/app.jsx", "commit it"],
     ["the site is the whole project", { "flamingo.jsonc": `{ "site": { "dir": "." } }`, "app.jsx": APP["site/app.jsx"] }, "a directory of its own", "site/"],
     ["site.ignore would leave out the build", { "flamingo.jsonc": `{ "site": { "ignore": ["assets"] } }` }, "such as assets/index.js", "more exactly"],

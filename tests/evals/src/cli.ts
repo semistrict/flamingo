@@ -10,6 +10,7 @@ import { formatComparison, formatRun, type Run } from "./report.ts";
 import type { EvalTask } from "./task.ts";
 import { TASKS } from "./tasks/index.ts";
 import { runTrial, type Trial } from "./trial.ts";
+import { installBuildTools } from "./build-tools.ts";
 import { REPO_ROOT } from "./workspace.ts";
 
 const RESULTS_DIR = fileURLToPath(new URL("../results/", import.meta.url));
@@ -82,6 +83,7 @@ async function main(argv: string[]): Promise<number> {
   };
   const dir = join(RESULTS_DIR, run.name);
   await mkdir(dir, { recursive: true });
+  await installBuildTools();
 
   const trialsPerTask = positive("trials", values.trials);
   const queue = Array.from({ length: trialsPerTask }, (_, i) => tasks.map((task) => ({ task, trial: i + 1 }))).flat();

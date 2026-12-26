@@ -1,7 +1,7 @@
 # Issue Tracker
 
-A full-featured, keyboard-first issue tracker. Its page is a React app that Flamingo compiles
-itself: no `package.json`, no build. `useLive()` from `flamingo/react` keeps everything on it up to date.
+A full-featured, keyboard-first issue tracker. Its page is a React app
+with no `package.json` and no build to set up. `useLive()` from `flamingo/react` keeps everything on it up to date.
 
 ## Features Exercised
 

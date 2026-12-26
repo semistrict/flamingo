@@ -28,6 +28,7 @@ import {
 } from "@flamingo/protocol";
 import type { AuditLogStore } from "./audit-log.ts";
 import type { BranchSites } from "./branch-sites.ts";
+import type { SiteBuilds, StoreSiteBuildInput } from "./site-builds.ts";
 import { refusalOf } from "./commit-refusal.ts";
 import type { DatabaseBindingsStore } from "./database-bindings.ts";
 import type { DbMeta } from "./database-lifecycle.ts";
@@ -67,6 +68,9 @@ interface PushEffect {
   siteChanged: boolean;
 }
 
+/** The build that comes with an imported commit. */
+export type ImportedBuild = Pick<StoreSiteBuildInput, "settings" | "files">;
+
 /**
  * What {@link DatabaseGitStore.importCommit} did: `imported` the commit; found it there already
  * (`current`); or left alone a branch that has gone its own way (`diverged`).
@@ -83,7 +87,8 @@ export interface DatabaseGitDependencies {
   refs: GitRefs;
   objects: GitObjects;
   deploys: SiteDeploys;
-  branchSites: Pick<BranchSites, "compile" | "store" | "goLiveSync" | "discardSync">;
+  builds: Pick<SiteBuilds, "store" | "discardSync">;
+  branchSites: Pick<BranchSites, "find" | "holdSync" | "releaseSync" | "goLiveSync">;
   access: SiteCodeAccess;
   legacyDeploys: Pick<LegacyDeployRef, "settle" | "isDeployRef" | "isDeployPush" | "receiveDeploy">;
   audit: Pick<AuditLogStore, "recordSync">;
@@ -147,7 +152,7 @@ export class DatabaseGitStore {
     }
 
     const isOrgAdmin = Boolean(caller.member?.roles.includes("admin"));
-    const plan = this.#newPlan({ actor, deployedBy: by, isOrgAdmin, buildFollows });
+    const plan = this.#newPlan({ actor, deployedBy: by, isOrgAdmin, keepsSite: buildFollows });
     const effect = noEffect();
     const refusals = new Map<string, GitRefRefusal>();
     const validateRefUpdates = async (commands: readonly GitRefUpdateCommand[], options: { atomic: boolean }) => {
@@ -250,12 +255,12 @@ export class DatabaseGitStore {
       else refs.setSync(refName, newOid, now);
     }
 
-    const { buildFollows, deployedBy } = plan.pushedBy;
+    const { keepsSite, deployedBy } = plan.pushedBy;
     const isBuildOfOthers = !followsBranch && before !== null && before.kind !== "commit";
-    if (buildFollows) {
+    if (keepsSite) {
       deploys.keepSync(before, now);
     } else if (site) {
-      branchSites.goLiveSync(site.prepared, site, { by: deployedBy, atIso: now });
+      branchSites.goLiveSync(site.site, site, { by: deployedBy, atIso: now });
     } else if (!isBuildOfOthers && refs.getSync(deploys.currentSync()?.ref ?? branch) === null) {
       deploys.clearSync();
     }
@@ -357,11 +362,13 @@ export class DatabaseGitStore {
   async importCommit(input: {
     commit: string;
     pack: Uint8Array;
+    /** What the commit builds to; null when its files are served as they are. */
+    build: ImportedBuild | null;
     replaces: string | null;
     actor: AuditActor;
   }): Promise<GitImportOutcome> {
-    const { commit, replaces, actor } = input;
-    const { refs, objects, deploys, legacyDeploys } = this.#deps;
+    const { commit, build, replaces, actor } = input;
+    const { refs, objects, builds, deploys, legacyDeploys } = this.#deps;
     await legacyDeploys.settle();
     const main = refs.getSync(MAIN_REF)?.oid ?? null;
     if (main && (await isCommitAncestor(objects, commit, main))) return "current";
@@ -379,7 +386,9 @@ export class DatabaseGitStore {
     const effect = noEffect();
     const update: GitRefUpdateCommand = { refName: MAIN_REF, oldOid: main ?? ZERO_OID, newOid: commit };
     let orphanedCommits = true;
+    let buildId: string | null = null;
     try {
+      buildId = build && (await builds.store({ ...build, sourceCommit: commit, createdBy: null }));
       const moved = await this.#carryOut(plan, async () => {
         await objects.put(imported);
         await this.#prepareMove(plan, update);
@@ -391,6 +400,7 @@ export class DatabaseGitStore {
       if (!moved) return "diverged";
       ({ orphanedCommits } = await this.#finishRefUpdates(actor, [update], effect));
     } finally {
+      if (buildId) builds.discardSync(buildId);
       if (orphanedCommits) await this.#collectGarbage();
     }
     return "imported";
@@ -407,6 +417,8 @@ export class DatabaseGitStore {
     syncOrg?: boolean;
     actor?: AuditActor;
     isOrgAdmin?: boolean;
+    /** The files are configuration only: what is live stays. */
+    keepsSite?: boolean;
   }): Promise<{ commitOid: string; treeOid: string }> {
     const { refs, objects, legacyDeploys } = this.#deps;
     await legacyDeploys.settle();
@@ -420,7 +432,7 @@ export class DatabaseGitStore {
     });
 
     const actor: AuditActor = input.actor ?? { id: null, type: "system", source: "system" };
-    const plan = this.#newPlan({ actor, deployedBy: null, isOrgAdmin: Boolean(input.isOrgAdmin) });
+    const plan = this.#newPlan({ actor, deployedBy: null, isOrgAdmin: Boolean(input.isOrgAdmin), keepsSite: input.keepsSite });
     const move: GitRefUpdateCommand = { refName, oldOid: parent ?? ZERO_OID, newOid: commit.oid };
     const effect = noEffect();
     try {

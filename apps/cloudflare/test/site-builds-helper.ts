@@ -17,6 +17,7 @@ import {
   testBuildFile,
   tryPushTestFilesHttp,
   type DeployTestSiteOptions,
+  type TestBuild,
   type TestSiteFiles,
 } from "./git-site-helper.ts";
 import { liveSandboxToken } from "./sandbox-helper.ts";
@@ -63,6 +64,9 @@ export async function openSite(label: string) {
     deploy: (files: TestSiteFiles, options?: DeployTestSiteOptions) => deployTestSiteDo(dbStub, org.owner, files, options),
     push: async (files: TestSiteFiles, ref?: string) =>
       (await pushTestFilesHttp(SELF.fetch.bind(SELF), { ...address, files, ref })).commitOid,
+    /** The push of a commit whose build was uploaded before it. */
+    pushBuilt: async (files: TestSiteFiles, build: TestBuild, ref?: string) =>
+      (await pushTestFilesHttp(SELF.fetch.bind(SELF), { ...address, files, build, ref })).commitOid,
     /** The push of a deploy that goes on to upload a build. */
     pushBeforeBuild: async (files: TestSiteFiles, options: { ref?: string; force?: boolean } = {}) => {
       const headers = { ...address.headers, [BUILD_FOLLOWS_HEADER]: "1" };

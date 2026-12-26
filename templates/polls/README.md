@@ -30,7 +30,7 @@ stored binding is the only way to it, for the page and for agents alike.
   for members.
 - `bindings/polls.ts`: the `POLLS` binding, in TypeScript. `code_describe` shows agents the
   declarations extracted from it.
-- `pages/app.jsx`: the page, in React, which Flamingo compiles itself (no build). It
+- `pages/app.jsx`: the page, in React, with no build to set up. It
   follows the polls, `poll.jsx` shows one, and `new-poll.jsx` opens one.
 - `seed.jsonc`: two polls with no votes yet. The seed is written by whoever deploys (an owner, whom rules never stop), so it can fill the locked collections.
 

@@ -1,12 +1,11 @@
-import { readdir } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
-import { entryConflicts, findSiteAppEntry } from "@flamingo/core";
+import { APP_ENTRY_NAMES, entryConflicts, findSiteAppEntry } from "@flamingo/core";
 import { DEFAULT_SITE_DIR, FlamingoError, isIgnoredSiteFile, PROJECT_MANIFEST_FILENAME, type SiteProjectManifest } from "@flamingo/protocol";
+import { listSiteErrors } from "@flamingo/site-build";
 import { uncommittedFiles } from "../deploy/source.ts";
 import { runGit } from "../git/run-git.ts";
 import { readProjectManifestOnly } from "../project/build.ts";
-import { fileExists } from "../project/load.ts";
-import { listSiteErrors } from "../project/site-app.ts";
+import { fileExists, filesIn } from "../project/load.ts";
 
 /** A project in built-in React, which can be ejected. */
 export interface EjectableProject {
@@ -16,7 +15,9 @@ export interface EjectableProject {
   manifest: SiteProjectManifest;
   /** The site directory from the project's, with forward slashes. */
   siteDir: string;
-  /** `app.jsx`, `app.tsx` or `app.mdx`. */
+  /** Every file of the site directory, by its path within it. */
+  paths: ReadonlySet<string>;
+  /** Which of them the app starts at. */
   entry: string;
 }
 
@@ -42,10 +43,11 @@ export async function requireEjectable(dir: string, env: Record<string, string |
     });
   }
   const siteDir = siteDirOf(dir, manifest, manifestFile);
-  const entry = await requireAppEntry(join(dir, siteDir), siteDir);
+  const paths = await filesIn(join(dir, siteDir));
+  const entry = requireAppEntry(paths, siteDir);
   requireServableBuild(manifest, manifestFile);
   await requireCommitted(dir, env);
-  return { dir, manifestFile, manifest, siteDir, entry };
+  return { dir, manifestFile, manifest, siteDir, paths, entry };
 }
 
 function siteDirOf(dir: string, manifest: SiteProjectManifest, manifestFile: string): string {
@@ -57,11 +59,10 @@ function siteDirOf(dir: string, manifest: SiteProjectManifest, manifestFile: str
   });
 }
 
-async function requireAppEntry(absoluteDir: string, siteDir: string): Promise<string> {
-  const files = new Set(await readdir(absoluteDir).catch(() => []));
+function requireAppEntry(files: ReadonlySet<string>, siteDir: string): string {
   const entry = findSiteAppEntry(files);
   if (!entry) {
-    throw new FlamingoError("NOT_FOUND", `This site has no app to eject: there is no ${siteDir}/app.jsx, app.tsx or app.mdx.`, {
+    throw new FlamingoError("NOT_FOUND", `This site has no app to eject: there is no ${APP_ENTRY_NAMES} in ${siteDir}/.`, {
       hint: "Eject is for sites written in built-in React. Pages of plain HTML need no build.",
     });
   }

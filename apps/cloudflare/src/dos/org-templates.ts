@@ -235,9 +235,11 @@ export class OrgTemplatesStore {
     template: TemplateVersion,
     { replaces, actor }: Pick<SiteImportInput, "replaces" | "actor">,
   ): Promise<GitImportOutcome> {
+    const [pack, build] = await Promise.all([template.pack(), template.build()]);
     return this.deps.importSite(siteId, {
       commit: template.commit,
-      pack: await template.pack(),
+      pack,
+      build,
       replaces,
       seed: replaces === null,
       actor,

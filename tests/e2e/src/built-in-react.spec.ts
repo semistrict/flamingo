@@ -229,7 +229,7 @@ export default function App() {
   await expect(app.locator(".fl-toast-error")).toContainText("site.readFile() cannot read");
 });
 
-test("a push that does not compile says where, and the site stays as it was", async ({ page, flamingo }) => {
+test("a push of an app with an error says where, and the site stays as it was", async ({ page, flamingo }) => {
   const org = await bootstrapOrg(flamingo.url, "Built-in React errors");
   const siteId = await createSite(org, "tasks");
   await deploySiteFiles(org, siteId, PROJECT);
@@ -241,8 +241,8 @@ test("a push that does not compile says where, and the site stays as it was", as
     () => "",
     (error: { stderr: string }) => error.stderr,
   );
-  expect(refused).toMatch(/^remote: site\/app\.jsx:3:\d+: .*'span'/m);
-  expect(refused).toMatch(/\[remote rejected\] HEAD -> main \(site\/app\.jsx:3:\d+: /);
+  expect(refused).toMatch(/^ {2}site\/app\.jsx:3:\d+: .*span/m);
+  expect(refused).toContain("error: failed to push some refs");
 
   await signInToSite(page, org, siteId);
   await page.goto(siteUrl(org, siteId));

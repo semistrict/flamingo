@@ -99,21 +99,11 @@ test("the output of site.build goes live outside Git, and an earlier build can b
     expect(kept.liveBuildId).toBe(first);
     expect(kept.builds.map((build) => build.id).sort()).toEqual([first, second].sort());
 
-    // A plain push leaves the pages alone: Git has only their source.
+    // A push without the hook that `deploy` wrote has only their source, and is refused.
     await project.commit("Third");
-    await project.git(...pushArgs(org, siteId, "HEAD:refs/heads/main"));
+    await expect(project.git(...pushArgs(org, siteId, "HEAD:refs/heads/main"))).rejects.toThrow(/\[remote rejected\] .*There is no build of commit/);
     await expectVersion("First");
-
-    // CLI 0.7.0 pushed the built files, in a commit of their own, to a ref of their own.
-    const sourceCommit = (await project.git("rev-parse", "HEAD")).trim();
-    const oldDeploy = await createRepo(join(root, "old-deploy"), {
-      ".flamingo-deploy.json": JSON.stringify({ sourceCommit }),
-      "index.html": "<!doctype html><h1>Third</h1>",
-    });
-    await oldDeploy("add", "-A");
-    await oldDeploy("commit", "-m", "Deploy");
-    await oldDeploy(...pushArgs(org, siteId, "+HEAD:refs/flamingo/deploy"));
-    await expectVersion("Third");
+    await deploy("Fourth");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -147,5 +137,5 @@ test("a browser that comes back has the site's files already, until the next dep
 
 function pushArgs(org: Org, siteId: string, refspec: string): string[] {
   const url = `${org.baseUrl}/v1/orgs/${org.orgId}/sites/${siteId}/git`;
-  return ["-c", `http.extraHeader=Authorization: Bearer ${org.token}`, "push", url, refspec];
+  return ["-c", `http.extraHeader=Authorization: Bearer ${org.token}`, "push", "--no-verify", url, refspec];
 }

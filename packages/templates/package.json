@@ -14,7 +14,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@flamingo/protocol": "workspace:*"
+    "@flamingo/protocol": "workspace:*",
+    "@flamingo/site-build": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0"

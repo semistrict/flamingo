@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rename, rm, truncate, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rename, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,30 +40,45 @@ const APP = {
 };
 
 describe("an app's files", () => {
-  it("answers pages with what the Worker writes their HTML from, and modules compiled", async () => {
+  it("answers pages with what the Worker writes their HTML from, and the rest as it is", async () => {
     await write({ ...APP, "site/report.html": "<title>Report</title>" });
-    const page = await get("/");
+    const page = (await get("/"))!;
     expect(page).toMatchObject({
       contentType: "text/html; charset=utf-8",
-      app: { entry: "app.jsx", modules: ["app.jsx", "parts/row.tsx"], styles: ["app.css"] },
+      app: { entry: expect.stringMatching(/^assets\/app-.+\.js$/), styles: [expect.stringMatching(/^assets\/app-.+\.css$/)] },
     });
     expect(page).not.toHaveProperty("body");
     expect(await get("/tasks/42")).toEqual(page);
-    expect(await get("/parts/row.tsx")).toMatchObject({
+    expect(await get(`/${page.app!.entry}`)).toMatchObject({
       contentType: "application/javascript; charset=utf-8",
-      body: expect.not.stringContaining("props:"),
+      body: expect.stringContaining("react/jsx-runtime"),
     });
-    expect((await get("/app.jsx"))!.body).toContain("./parts/row.tsx");
     expect(await get("/report")).toMatchObject({ route: "/report.html", title: "Report" });
     expect(await get("/gone.js")).toBeNull();
+    // Its source is not part of the site.
+    expect(await get("/app.jsx")).toBeNull();
   });
 
-  it("finds the file an import names again when that is another one", async () => {
+  it("are built anew when one has changed", async () => {
     await write(APP);
-    expect((await get("/app.jsx"))!.body).toContain("./parts/row.tsx");
-    // The text of app.jsx is the same, and what it has to be compiled to is not.
+    const before = await get("/");
+    expect(await get("/")).toEqual(before);
     await write({ "site/parts/row.js": "export const Row = () => null;" });
-    expect((await get("/app.jsx"))!.body).toContain("./parts/row.js");
+    expect((await get("/"))!.app!.entry).not.toBe(before!.app!.entry);
+  });
+
+  it("can be nothing but routes, whose types an editor finds beside the project", async () => {
+    await write({
+      "flamingo.jsonc": APP["flamingo.jsonc"],
+      "site/routes/__root.jsx": `import { createRootRoute } from "flamingo/router";\nexport const Route = createRootRoute();\n`,
+      "site/routes/tasks.$id.jsx": `import { createFileRoute } from "flamingo/router";\nexport const Route = createFileRoute("/tasks/$id")({ component: () => null });\n`,
+    });
+    expect(await get("/tasks/42")).toHaveProperty("app");
+    // Nothing lands in a project whose editor has nothing yet.
+    expect(existsSync(join(projectDir, ".flamingo"))).toBe(false);
+    await write({ ".flamingo/.gitignore": "*", "site/routes/index.jsx": `import { createFileRoute } from "flamingo/router";\nexport const Route = createFileRoute("/")({ component: () => null });\n` });
+    expect(await get("/")).toHaveProperty("app");
+    expect(await readFile(join(projectDir, ".flamingo/site/routeTree.gen.ts"), "utf8")).toContain("../../site/routes/tasks.$id");
   });
 
   it("leaves what site.build writes as it is", async () => {
@@ -72,7 +88,7 @@ describe("an app's files", () => {
   });
 });
 
-describe("an app that does not compile", () => {
+describe("an app that cannot be built", () => {
   it("shows where and why on its pages, tells once, and recovers", async () => {
     await write({ ...APP, "site/app.jsx": `export default () => (\n\t<p>1 & 2 <b></p>\n);\n`, "site/logo.svg": "<svg/>" });
     const page = (await get("/tasks/42"))!;

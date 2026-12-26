@@ -12,7 +12,7 @@ function nextSteps(dir: string): string[] {
     "npm install",
     "npx @semistrict/flamingo dev  (starts Vite too: look at the site in a browser)",
     "git add -A && git commit -m 'Eject from built-in React'",
-    "npx @semistrict/flamingo deploy  (builds the site and puts it live; 'git push' alone no longer does)",
+    "npx @semistrict/flamingo deploy  (builds the site and puts it live)",
   ];
 }
 
@@ -22,8 +22,8 @@ const ejectCommand: CliCommand = {
   summary: "Give a site in built-in React its own npm packages and Vite build (one way)",
   supportsDryRun: true,
   description: [
-    "For a site written in built-in React (site/app.jsx or site/app.tsx) that needs an npm package, or anything else that takes a build. Your code stays as it is, and 'flamingo dev' and 'flamingo deploy' stay the commands.",
-    "Writes package.json, vite.config.js, the site's index.html and the module that mounts the app, sets site.build, site.dir and dev in flamingo.jsonc, and adds node_modules/ and the build's output to .gitignore. It installs and commits nothing: 'next' in its output says what to run.",
+    "For a site written in built-in React (site/app.jsx or site/routes/) that needs an npm package, or a build of its own. Your code stays as it is, and 'flamingo dev' and 'flamingo deploy' stay the commands.",
+    "Writes out the project that Flamingo builds every such site with: package.json, vite.config.js, the site's index.html and the module that mounts the app, sets site.build, site.dir and dev in flamingo.jsonc, and adds node_modules/ and the build's output to .gitignore. It installs and commits nothing: 'next' in its output says what to run.",
     "There is no command to go back, so it wants everything committed first. From then on the project has its own React and flamingo/react, and gets newer ones with npm instead of with each Flamingo release.",
   ].join("\n\n"),
   positionals: [{ name: "dir", optional: true }],

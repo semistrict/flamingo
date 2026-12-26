@@ -1,4 +1,3 @@
-import { siteCompiler } from "../code/site-compiler.ts";
 import type { Env } from "../env.ts";
 import { BranchSites } from "./branch-sites.ts";
 import { DatabaseGitStore, type DatabaseGitDependencies } from "./database-git.ts";
@@ -16,11 +15,11 @@ import { StoredContents, type StoredContentsDeps } from "./stored-contents.ts";
 const GIT_GC_DELAY_MS = 15_000;
 
 export interface SiteCodeStoreDeps
-  extends Omit<DatabaseGitDependencies, "refs" | "objects" | "deploys" | "branchSites" | "access" | "legacyDeploys" | "scheduleGcSync" | "publishLiveSite">,
+  extends Omit<DatabaseGitDependencies, "refs" | "objects" | "deploys" | "builds" | "branchSites" | "access" | "legacyDeploys" | "scheduleGcSync" | "publishLiveSite">,
     Omit<DatabaseSiteDeps, "gitObjects" | "deploys" | "builds" | "legacyDeploys" | "assertOrg" | "broadcastInvalidation">,
     Omit<StoredContentsDeps, "objects"> {
   sql: SqlStorage;
-  env: Pick<Env, "LOADER" | "EMULATOR" | "SITE_MANIFESTS" | "SESSION_SECRET">;
+  env: Pick<Env, "SITE_MANIFESTS" | "SESSION_SECRET">;
   objects: DatabaseObjects;
   assertOrg: ConstructorParameters<typeof SiteCodeAccess>[0]["assertOrg"];
   recordStorageFreedSync(bytes: number): void;
@@ -78,9 +77,9 @@ export function createSiteCodeStores(deps: SiteCodeStoreDeps): SiteCodeStores {
     refs,
     objects: gitObjects,
     deploys,
+    builds: siteBuilds,
     branchSites: new BranchSites({
       objects: gitObjects,
-      compiler: deps.env.EMULATOR?.siteCompiler ?? siteCompiler(deps.env.LOADER),
       builds: siteBuilds,
       deploys,
     }),

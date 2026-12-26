@@ -1,5 +1,7 @@
-/** `flamingo/vite`: what apps with a build of their own need for React Compiler to do as it does in Flamingo. */
+/** `flamingo/vite`: what the builds of sites need besides Vite's own plugins. */
 import { hideFunctionsThatRunLater } from "./run-later.ts";
+
+export { fileRoutes, type FileRoutesOptions } from "./file-routes.ts";
 
 const COMPILED = /\.(jsx|tsx?)$/;
 

@@ -624,7 +624,7 @@ export const PROJECT_SYNC_GUIDE = [
   "When editing a site's frontend files, Security Rules (`flamingo.rules`), stored bindings (`bindings/*.ts`), outside APIs (`apis/*.jsonc`), or `flamingo.jsonc` — and you have shell access — prefer the Flamingo CLI (`npx @semistrict/flamingo`) and Git:",
   "(1) Clone: run `npx @semistrict/flamingo clone <siteId> ./my-site`.",
   "(2) Edit with your normal filesystem tools and look at the page locally, before anyone else can: `npx @semistrict/flamingo dev` serves it, and `npx @semistrict/flamingo dev preview --out page.png` takes a screenshot of it with the Chrome on this machine.",
-  "(3) Deploy: commit and run `npx @semistrict/flamingo deploy` (or `git push`) to deploy atomically.",
+  "(3) Deploy: commit and run `npx @semistrict/flamingo deploy`. It builds the site, pushes the commit and puts both live at once. `git push` does the same in a project that the CLI set up; elsewhere it is refused for a site that needs a build, until `npx @semistrict/flamingo git install-hook` has run there once.",
   `(4) ${SITE_SET_PREVIEW_HINT}`,
 ].join(" ");
 

@@ -9,6 +9,7 @@ A concise guide to the monorepo layout and recently decomposed modules so new hu
 | `packages/protocol` | Zero-runtime-dependency wire schemas, query AST, error envelopes, limits, provider catalog, and RPC types | `src/types.ts`, `src/errors.ts`, `src/provider-catalog.ts`, `src/apis.ts`, `src/site.ts`, `src/rpc.ts`, `src/docs.ts` |
 | `packages/core` | Runtime-agnostic engine: Security Rules parser/evaluator/audit, query matcher, index planner, HTML linter, CSV/tar, pure Web Crypto AWS SigV4/STS signer, and `CodeRuntime` seam | `src/rules/`, `src/query.ts`, `src/indexing.ts`, `src/html-lint.ts`, `src/aws-sigv4.ts`, `src/code/runner.ts` |
 | `packages/code-compiler` | Rust/WASM oxc TypeScript stripper & `isolatedDeclarations` extractor running in its own isolate (rebuilt by `build.ts` / Vite plugin) | `src/`, `build.ts`, `vite` plugin |
+| `packages/site-build` | Builds sites written in React with Vite, on the client: the project that `flamingo eject` writes, kept out of sight | `src/site.ts`, `src/project.ts`, `src/build.ts`, `src/tools.ts` |
 | `packages/commands` | Single source of truth for every Flamingo command (name, Zod schema, scopes, annotations, handler) | `src/catalog/` |
 | `packages/mcp` | `/mcp` Streamable HTTP MCP server registering scope-permitted commands with progressive disclosure | `src/` |
 | `packages/client` | Zero-dependency universal TypeScript SDK (`FlamingoClient`, `live()`, `liveTree()`, Cap'n Web RPC) | `src/` |
@@ -109,12 +110,12 @@ Every Flamingo operation is defined **once** in `packages/commands/src/catalog/`
   - `project/templates.ts`: what `init --template` starts from: `packages/cli/starters/*` and each `templates/*` with a `flamingo.jsonc`, shipped in the npm package
   - `project/local-emulator.ts`: the project served locally, for `dev` and `dev preview`; `project/dev-server.ts` runs its `dev.command`
   - `project/edit-jsonc.ts`: changes to `flamingo.jsonc` that keep its comments
-- **`eject/`:** What `eject` checks (`checks.ts`), decides (`plan.ts`) and writes (`files.ts`, `tsconfig.ts`)
+- **`eject/`:** What `eject` checks (`checks.ts`), decides (`plan.ts`) and writes (`files.ts`, `tsconfig.ts`); the project itself is defined in `packages/site-build/src/project.ts`
 - **`commands/server-commands.ts` & `commands/discovery.ts`:** Auto-generates CLI subcommands from `FLAMINGO_COMMANDS` and live `/v1/commands` discovery schemas.
 - **`auth/`:** Serialized credential storage (`credential-store.ts`), token refresh (`credentials.ts`), OAuth 2.1 + temporary workspace login (`login.ts`, `oauth-provider.ts`), device login (`device-login.ts`).
 - **`commands/workflows/`:** Rich local & composite CLI workflows that extend or override raw server tools:
   - `login.ts` (`login`) & `setup.ts` (`logout`, `auth scopes`, `use`, `status`)
-  - `git.ts` (`git-credential`, `clone`), `deploy.ts` (`deploy`; its steps are in `src/deploy/`: pushing the source, whether a build is needed, uploading it), `project.ts` (`init`, `seed`), `eject.ts` (`eject`), `dev.ts` (`dev` local SQLite emulator), & `dev-preview.ts` (`dev preview` screenshots with the machine's own Chrome)
+  - `git.ts` (`git-credential`, `clone`), `deploy.ts` (`deploy`; its steps are in `src/deploy/`: whether a build is needed, uploading it, pushing the source; `pre-push.ts` does the same for a plain `git push`), `project.ts` (`init`, `seed`), `eject.ts` (`eject`), `dev.ts` (`dev` local SQLite emulator), & `dev-preview.ts` (`dev preview` screenshots with the machine's own Chrome)
   - `site.ts` (`site create/rename/set-slug/checkpoint/rollback/audit/delete/check`) & `open.ts` (`open`), `doctor.ts` (`doctor`)
   - `cli-meta.ts` & `complete.ts` (`search`, `schema`, and shell completion generation)
   - `docs.ts` (`docs`, `docs search`, `skill` — offline embedded guides from `src/docs/embedded.json`)

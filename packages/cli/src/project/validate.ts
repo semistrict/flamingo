@@ -1,8 +1,7 @@
 import { prepareRulesBundle } from "@flamingo/core";
 import { FlamingoError } from "@flamingo/protocol";
+import { buildSite } from "@flamingo/site-build";
 import { loadProject, loadSeedDocuments } from "./load.ts";
-import { compileProjectApp } from "./site-app.ts";
-import { collectSiteFiles } from "./site-files.ts";
 import type { OfflineProjectValidationResult } from "./types.ts";
 
 /**
@@ -51,12 +50,11 @@ export async function validateProjectOffline(
 
   let siteOut: OfflineProjectValidationResult["site"];
   if (project.siteDir) {
-    const files = await collectSiteFiles({ dir: project.dir, siteDir: project.siteDir, ignore: manifest.site?.ignore });
-    const compiled = await compileProjectApp(project, files);
+    const { files, entry } = await buildSite({ dir: project.dir, site: manifest.site });
     siteOut = {
       count: files.length,
-      routes: files.map((f) => `/${f.path}`),
-      ...(compiled ? { app: compiled.app.entry } : {}),
+      // An app has its own routes, and its files are named by the build.
+      ...(entry ? { app: entry } : { routes: files.map((f) => `/${f.path}`) }),
     };
   }
 

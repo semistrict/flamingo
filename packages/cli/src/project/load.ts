@@ -32,6 +32,12 @@ export async function fileExists(path: string): Promise<boolean> {
   }
 }
 
+/** Every file below `dir`, by its path within it, with forward slashes. None when there is no such directory. */
+export async function filesIn(dir: string): Promise<Set<string>> {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => []);
+  return new Set(entries.filter((entry) => entry.isFile()).map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/")));
+}
+
 async function isDirectory(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();

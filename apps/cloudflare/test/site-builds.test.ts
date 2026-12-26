@@ -106,8 +106,28 @@ describe("uploading a build", () => {
     expect(await site.create([file!, file!])).toMatchObject(refused);
     expect(await site.post("", "{")).toMatchObject(refused);
     expect(await site.publish("build_unknown")).toMatchObject({ status: 404, body: { error: { code: "NOT_FOUND" } } });
-    const get = await SELF.fetch(site.buildsUrl);
-    expect([get.status, get.headers.get("Allow")]).toEqual([405, "POST"]);
+    const put = await SELF.fetch(site.buildsUrl, { method: "PUT" });
+    expect([put.status, put.headers.get("Allow")]).toEqual([405, "GET, POST"]);
+  });
+
+  it("says whether a commit has its build: a complete one, with nothing uncommitted in it", async () => {
+    const site = await openSite("of-commit");
+    const commit = "c".repeat(40);
+    const ofCommit = async (of = commit) => {
+      const res = await SELF.fetch(`${site.buildsUrl}?commit=${of}`, { headers: { Authorization: `Bearer ${site.org.accessToken}` } });
+      return { status: res.status, body: await res.json() };
+    };
+    const files = await buildFiles({ "a.txt": "a" });
+    const { buildId } = (await site.create(files, { sourceCommit: commit, forPush: true, clean: true })).body;
+    expect(await ofCommit()).toEqual({ status: 200, body: { buildId: null } });
+    await site.upload(buildId, files);
+    expect(await ofCommit()).toEqual({ status: 200, body: { buildId } });
+    expect(await ofCommit("d".repeat(40))).toEqual({ status: 200, body: { buildId: null } });
+    expect(await ofCommit("main")).toMatchObject({ status: 400, body: { error: { code: "INVALID_QUERY" } } });
+
+    // A push takes the newest build of its commit, so an older clean one does not help.
+    await site.create(files, { sourceCommit: commit, forPush: true });
+    expect(await ofCommit()).toEqual({ status: 200, body: { buildId: null } });
   });
 
   it("is for whoever may push; members may list the builds", async () => {
@@ -120,10 +140,11 @@ describe("uploading a build", () => {
     const member: AuthContext = { ...owner, uid, member: { ...owner.member!, id: `mem_${orgId}:${uid}` } };
     const [file] = await buildFiles({ "b.txt": "b" });
     const { path, hash, size } = file!;
-    const request = { sourceCommit: "1".repeat(40), force: true, settings: {}, files: [{ path, hash, size }] };
+    const request = { sourceCommit: "1".repeat(40), force: true, forPush: false, clean: false, settings: {}, files: [{ path, hash, size }] };
     const forbidden = { code: "FORBIDDEN_SCOPE" };
     expect(await rejection(site.dbStub.createSiteBuild(member, request))).toMatchObject(forbidden);
     expect(await rejection(site.dbStub.uploadSiteBuildFiles(member, id, encodeSiteBuildFiles([file!])))).toMatchObject(forbidden);
+    expect(await rejection(site.dbStub.siteBuildOfCommit(member, "1".repeat(40)))).toMatchObject(forbidden);
     expect(await rejection(site.dbStub.publishSiteBuild(member, id))).toMatchObject(forbidden);
     expect(await rejection(site.dbStub.publishKeptSiteBuild(member, id))).toMatchObject(forbidden);
     expect(await site.dbStub.listSiteBuilds(member)).toMatchObject({ liveBuildId: id });
@@ -143,12 +164,12 @@ describe("uploading a build", () => {
 describe("deploying over what is live", () => {
   it("refuses a build of a commit that does not contain the live one, unless forced", async () => {
     const site = await openSite("stale");
-    const first = await site.push({ "flamingo.jsonc": manifest({ build: "make" }), "a.txt": "1" });
+    const first = await site.pushBeforeBuild({ "flamingo.jsonc": manifest({ build: "make" }), "a.txt": "1" });
     const files = await buildFiles({ "a.txt": "built" });
     const slow = (await site.create(files, { sourceCommit: first })).body.buildId;
     await site.upload(slow, files);
 
-    const second = await site.push({ "flamingo.jsonc": manifest({ build: "make" }), "a.txt": "2" });
+    const second = await site.pushBeforeBuild({ "flamingo.jsonc": manifest({ build: "make" }), "a.txt": "2" });
     const live = await site.deploy({ "a.txt": "second" }, { sourceCommit: second });
 
     const conflict = { status: 409, body: { error: { code: "VERSION_CONFLICT" } } };
@@ -161,17 +182,17 @@ describe("deploying over what is live", () => {
     expect(await site.page("a.txt")).toEqual([200, "built"]);
   });
 
-  it("takes a push to main whatever is live, after which its build needs force", async () => {
+  it("takes the push of an older CLI to main whatever is live, after which its build needs force", async () => {
     const site = await openSite("topic");
     const config = { "flamingo.jsonc": manifest({ build: "make" }) };
-    await site.push(config);
+    await site.pushBeforeBuild(config);
     const topic = await site.push({ ...config, "topic.txt": "" }, "refs/heads/topic");
     const files = await buildFiles({ "a.txt": "topic" });
     const topicBuild = (await site.create(files, { sourceCommit: topic, force: true })).body.buildId;
     await site.upload(topicBuild, files);
     await site.publish(topicBuild);
 
-    const main = await site.push({ ...config, "main.txt": "" });
+    const main = await site.pushBeforeBuild({ ...config, "main.txt": "" });
     expect((await site.builds()).liveBuildId).toBe(topicBuild);
     expect(await site.create(files, { sourceCommit: main })).toMatchObject({ status: 409 });
     const { buildId } = (await site.create(files, { sourceCommit: main, force: true })).body;
@@ -181,8 +202,8 @@ describe("deploying over what is live", () => {
   it("goes back to an earlier build, after which the next deploy still works", async () => {
     const site = await openSite("back");
     const config = { "flamingo.jsonc": manifest({ build: "make" }) };
-    const first = await site.deploy({ "a.txt": "one" }, { sourceCommit: await site.push(config) });
-    const second = await site.deploy({ "a.txt": "two" }, { sourceCommit: await site.push({ ...config, "b.txt": "" }) });
+    const first = await site.deploy({ "a.txt": "one" }, { sourceCommit: await site.pushBeforeBuild(config) });
+    const second = await site.deploy({ "a.txt": "two" }, { sourceCommit: await site.pushBeforeBuild({ ...config, "b.txt": "" }) });
 
     const back = await site.goBackTo(first.id);
     expect(back).toMatchObject({ isError: false, body: { id: first.id, live: true } });
@@ -192,7 +213,7 @@ describe("deploying over what is live", () => {
       [first.id, true],
     ]);
 
-    await site.deploy({ "a.txt": "three" }, { sourceCommit: await site.push({ ...config, "c.txt": "" }) });
+    await site.deploy({ "a.txt": "three" }, { sourceCommit: await site.pushBeforeBuild({ ...config, "c.txt": "" }) });
     expect(await site.page("a.txt")).toEqual([200, "three"]);
   });
 
@@ -215,13 +236,10 @@ describe("a push after a build", () => {
     expect(await site.builds()).toMatchObject({ liveBuildId: null, builds: [{ live: false }] });
   });
 
-  it.each([
-    ["it declares site.build", { "flamingo.jsonc": manifest({ build: "make" }), "site/a.txt": "source" }],
-    ["it has no site files", { "flamingo.jsonc": "{}", "README.md": "hello" }],
-  ])("keeps the build live when %s", async (label, files) => {
-    const site = await openSite(`push-${label.length}`);
+  it("keeps the build live when it has no site files", async () => {
+    const site = await openSite("push-no-site");
     const build = await site.deploy({ "a.txt": "built" });
-    await site.push(files);
+    await site.push({ "flamingo.jsonc": "{}", "README.md": "hello" });
     expect(await site.page("a.txt")).toEqual([200, "built"]);
     expect((await site.builds()).liveBuildId).toBe(build.id);
   });
@@ -248,6 +266,7 @@ describe("a push after a build", () => {
   });
 });
 
+// What CLIs up to 0.11 do, and `flamingo deploy --allow-dirty` still does when the push alone cannot put the build live.
 describe("a push whose build is to follow", () => {
   const source = (text: string) => ({ "site/a.txt": text, "site/source.txt": "not for visitors" });
 
@@ -314,7 +333,6 @@ describe("a push whose build is to follow", () => {
     const site = await openSite("follows-given-up");
     await site.push({ "site/a.txt": "live" });
     await site.pushBeforeBuild(source("never built"));
-    await site.push({ "flamingo.jsonc": manifest({ build: "make" }), "site/a.txt": "source" });
     expect(await site.page("a.txt")).toEqual([200, "live"]);
 
     const pushed = await site.push({ "site/a.txt": "pushed" });
@@ -428,7 +446,7 @@ describe("builds that go", () => {
 
   it("go with their site, whose organization gets the storage back", async () => {
     const site = await openSite("deleted");
-    await site.push({ "flamingo.jsonc": manifest({ build: "make" }), "source.txt": large("source") });
+    await site.pushBeforeBuild({ "flamingo.jsonc": manifest({ build: "make" }), "source.txt": large("source") });
     await site.deploy({ "a.txt": large("a") });
     const keys = await objectKeys(site);
     expect(await site.usedBytes()).toBeGreaterThan(2 * 70_000);

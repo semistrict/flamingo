@@ -232,3 +232,43 @@ test("live queries go on while a router runs through many pages", async ({ page,
   await expect(live).toHaveText("live: Paint");
   expect(problems).toEqual([]);
 });
+
+const ROUTES = {
+  "site/routes/__root.jsx": `import { createRootRoute, Link, Outlet } from "flamingo/router";
+export const Route = createRootRoute({ component: () => <><Link to="/">Tasks</Link><Outlet /></> });
+`,
+  "site/routes/index.jsx": `import { createFileRoute, Link } from "flamingo/router";
+export const Route = createFileRoute("/")({ component: () => <><h1>Tasks</h1><Link to="/tasks/$id" params={{ id: "42" }}>Task 42</Link></> });
+`,
+  "site/routes/tasks.$id.jsx": `import { createFileRoute } from "flamingo/router";
+export const Route = createFileRoute("/tasks/$id")({ component: Task });
+function Task() {
+  return <h1>Task {Route.useParams().id}</h1>;
+}
+`,
+};
+
+test("each file in routes/ is a page, whose code loads when somebody opens it", async ({ page, flamingo }) => {
+  const org = await bootstrapOrg(flamingo.url, "File routes");
+  const siteId = await createSite(org, "tasks");
+  await deploySiteFiles(org, siteId, ROUTES);
+  const loaded: string[] = [];
+  page.on("request", (request) => loaded.push(new URL(request.url()).pathname));
+  await signInToSite(page, org, siteId);
+  await page.goto(siteUrl(org, siteId));
+  const app = page.frameLocator("#flamingo-site");
+  const heading = app.getByRole("heading", { level: 1 });
+  await expect(heading).toHaveText("Tasks");
+  // What the page looks like is not loaded yet, only that there is one.
+  const ofTask = () => loaded.filter((path) => /\/assets\/tasks\./.test(path)).length;
+  const before = ofTask();
+
+  await app.getByRole("link", { name: "Task 42" }).click();
+  await expect(heading).toHaveText("Task 42");
+  expect(ofTask()).toBe(before + 1);
+  await expect(page).toHaveURL(siteUrl(org, siteId, "/tasks/42"));
+  await page.reload();
+  await expect(heading).toHaveText("Task 42");
+  await page.goBack();
+  await expect(heading).toHaveText("Tasks");
+});

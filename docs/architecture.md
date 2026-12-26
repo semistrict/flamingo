@@ -80,22 +80,23 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
 ## Site Builds
 
 Git holds a site's source and configuration.
-What a site serves is either the files on its `main` branch (without one, the branch `HEAD` names) or a **build**: a stored set of files, such as what `site.build` wrote or what Flamingo compiled from an [`app.jsx`](#sites-written-in-react).
+What a site serves is either the files on its `main` branch (without one, the branch `HEAD` names) or a **build**: a stored set of files, made on somebody's machine from an [`app.jsx`](#sites-written-in-react) or by `site.build`. The server builds nothing.
 How builds look to users is in [hosted-sites.md](../apps/cloudflare/src/docs/hosted-sites.md#builds); the wire contract and its limits are in `packages/protocol/src/site-builds.ts`.
 
 **What is live.** The deploy record (`dos/site-deploys.ts`, rows of `_git_meta`) says what is live: a build, or a branch's files. It is the only place that does.
 
 - Publishing a build writes the record in one transaction, so nothing partial is ever served.
-- A push that moves the branch makes what the branch holds live, in the push's transaction, if the pushed commit can serve by itself: its `flamingo.jsonc` declares no `site.build`, and its site directory holds a file. An app is compiled and stored as a build before that transaction. Otherwise the live build stays until the next one is published.
-- The record's `ref` names the branch while the site follows it, whether it serves the branch's files or the app compiled from them. It is null while a build someone uploaded or went back to is live, and while one is still to come.
-- A push with the header `X-Flamingo-Build-Follows: 1` (`BUILD_FOLLOWS_HEADER`) leaves what is live alone, whatever the commit holds, and compiles nothing. `flamingo deploy` decides before it pushes whether it will upload a build, and sends the header if so, so that nobody sees the commit without the files Git does not have. If the upload then fails, the old pages stay: the record names the commit they come from, which Git clean-up keeps.
+- **A push is what puts a site live** (`dos/branch-sites.ts`). When it moves the branch, what the pushed commit serves goes live in the push's transaction: the build that was uploaded for that commit, or else its files, if they can be served as they are. A commit that has to be built (it has an app, or its `flamingo.jsonc` declares `site.build`) and has no build is refused, with `details.reason: "not_built"`, and nothing changes.
+- So a build is uploaded before its commit is pushed (`forPush`), by `flamingo deploy` or by the `pre-push` hook with which plain `git push` works too (`flamingo git pre-push`; `init`, `clone` and `deploy` install it). If the upload fails, nothing is pushed.
+- The hook makes no build when the site has one of the commit (`GET …/builds?commit=…`), such as after a push that failed. Only a build uploaded as `clean` counts there: `flamingo deploy --allow-dirty` puts changes into one that the commit does not have.
+- The record's `ref` names the branch while the site follows it, whether it serves the branch's files or the build that was pushed with them. It is null while a build someone published by itself or went back to is live, and while one is still to come.
+- A build is published without a push when the branch has its commit already, or with `flamingo deploy --branch`. A push with the header `X-Flamingo-Build-Follows: 1` (`BUILD_FOLLOWS_HEADER`) leaves what is live alone, whatever the commit holds, and the build is published afterwards. CLIs before 0.12 deploy `site.build` sites that way.
 - `dos/database-site.ts` picks what is live and answers pages from one index of files, whichever holds them (`dos/site-serving.ts`; `dos/git-site-serving.ts` makes a commit's).
 - Both ways of serving leave out the same files (`packages/protocol/src/site-files.ts`: dotfiles, `node_modules`, `site.ignore`). The CLI uses the same function when it collects a build.
 
 **Making a build.** `POST …/builds` lists the files by hash and answers which contents are missing, `POST …/builds/:buildId/files` stores those after checking their hashes, and `POST …/builds/:buildId/publish` makes the complete build live (`ASSET_NOT_UPLOADED` while contents are missing).
-A build made on the server goes through the same store: `SiteBuilds.store`, then `goLiveSync` in the transaction that moves the branch.
 Whoever may push to the site's repository may make builds, and whoever may read the site may list them.
-A build whose `sourceCommit` does not descend from the deployed commit is refused with `VERSION_CONFLICT` unless `force` is set, and so is one whose commit the site does not have. This is checked when the build is created and again when it is published.
+A build whose `sourceCommit` does not descend from the deployed commit is refused with `VERSION_CONFLICT` unless `force` is set, and so is one whose commit the site does not have. This is checked when the build is created and again when it is published. A build made `forPush` names a commit that is still to come, so for it the push itself is the check: Git refuses one that does not descend from the branch.
 `site_manage({ action: "publish_build" })` skips that check, since it is an explicit choice of an older build. The record then also keeps the commit that was live before, so the next normal deploy may descend from either.
 
 **Storage** (`dos/site-builds.ts`, its SQL in `dos/site-builds/rows.ts`). `_site_builds` has a row per build, `_site_build_files` its paths and their hashes, and `_site_build_contents` each content once per SHA-256, whatever its size in R2 through `DatabaseObjects`, encrypted like every other object.
@@ -119,7 +120,7 @@ R2 objects go through the `_object_deletes` queue and outlive the restore window
 
 **CLI 0.7.0 and older** (`dos/legacy-deploy-ref.ts`) know no builds. They push a commit with the site's files to `refs/flamingo/deploy`.
 Such a push is turned into a build and answered as Git would, but the ref is never stored or advertised.
-For an app the push of `main` has done the work already, so this one changes nothing. If it has not, as with `--branch`, the push is refused and names the newer CLI.
+An app is refused, and so is every push of an app's commit by a CLI before 0.12, which uploads no build of it: the answer names the newer CLI.
 They push `main` first and without the header above, so for a project without `site.build` whose files are not all in Git, the pages are incomplete between their two pushes, as they were before.
 Sites that still have the ref from before builds existed are moved over once, by themselves, before the first request that needs their files or repository: the ref's commit becomes the first live build, then the ref and the objects only it reached are deleted.
 A full storage quota does not stop the move. If it fails, the site is served from the ref's commit as it is, a request some time later goes on where the move stopped, and anything newly deployed takes the ref's place.
@@ -127,21 +128,29 @@ Nothing outside that module may use the ref.
 
 ## Sites Written in React
 
-A site with an `app.jsx` or `app.tsx` in `site.dir` is an app: React, with no `package.json` and no build of its own.
+A site with an `app.jsx`, an `app.tsx` or a `routes/__root` in `site.dir` is an app: React, with no `package.json` and no build of its own.
 What authors see is in [react.md](../apps/cloudflare/src/docs/react.md).
 
-**One compiler, three callers.** `packages/core/src/site-app/` decides what an app may import, what is wrong with it, and what its pages must load. It gets the compiler (`SiteCompiler`) from its caller:
+**A build is an eject that nobody sees.** `packages/site-build/` has the one definition of the project that builds a site: its Vite configuration, its plugins and their versions (`src/project.ts`).
+`flamingo eject` writes that project out; every other build makes it in a directory of its own, runs Vite's production build there and takes the directory away again. So ejecting changes who owns the build and not what it makes.
+Vite, its plugins and React's compiler are not dependencies of the CLI, which most commands need none of: `src/tools.ts` installs them from a lock file the first time a site is built, once for each version of the CLI, into `~/.cache/flamingo/build-tools/` (or `FLAMINGO_BUILD_TOOLS_DIR`). Coding agents run in sandboxes that may write only to their project and the temp directory: builds only read the tools, and if they cannot be installed in the cache, a directory of the user's own in the temp directory takes its place.
 
-- The Worker, when a push moves the branch, in the compiler isolate (`dos/branch-sites.ts`).
-- `flamingo dev`, which compiles in memory when a page is asked for (`packages/emulator/src/site/`).
-- `flamingo deploy`, only when it uploads a build because `main` does not hold what is to be served.
+**Who builds.** Always the client, never the Worker:
 
-The compiler itself is `@flamingo/code-compiler`: oxc turns each module into one JavaScript file at the same path. Nothing is bundled and no types are checked.
-React Compiler (`oxc_react_compiler`, `src/site/memoize.rs`) is a part of it, so authors write no `useMemo`, `useCallback` or `memo`. A component that it cannot compile is served as it is written. `flamingo/react` itself is compiled in the same way when it is built (`packages/react/scripts/build/react-compiler.ts`), and there that is an error. React Compiler takes the functions that hooks are given to run at once, and would read `open.id` of `useAction(() => remove(open.id))` while rendering, when `open` may be null: `src/site/later.rs` keeps it from that, and so does the Vite plugin `flamingo/vite` (`packages/react/src/vite/`) in the builds of `flamingo/react`, the Console and ejected sites.
+- `flamingo deploy`: the project's directory, which may hold nothing uncommitted without `--allow-dirty`.
+- The `pre-push` hook: the commit that is pushed, from a checkout of it, whatever the directory holds by then.
+- `flamingo dev`, when a page is asked for after a file changed (`packages/emulator/src/site/`).
+- Flamingo's own build, for the [templates](#templates-in-every-organization), whose builds the Worker carries along with their sources.
 
-**On push.** The app is compiled before the branch moves. If that fails, the push is refused with every error (`SiteAppError`) and nothing changes.
-Otherwise it is stored as a build, together with the site's other files, and goes live in the transaction that moves the branch. If the push then fails, the build is deleted.
-A build remembers what it was compiled from (`compiled_from`: the compiler's version, the settings, and the content of every file), so a push that changes none of it makes no new one.
+If an app cannot be built, every error is listed with its file and line (`SiteError`), and nothing is uploaded or pushed.
+
+**What Vite leaves out.** `react`, `react-dom` and the packages of `flamingo/…` stay imports (`src/imports.ts`), which the page's import map answers. What an app may import, and which icons and packages there are, is decided in `packages/core/src/site-app/`.
+A build has a descriptor (`src/descriptor.ts`, `packages/protocol/src/site-app.ts`): the module to start at, its stylesheets, and what to preload.
+
+**Routes from files.** `functionsRunLater()` and `fileRoutes()` are plugins of `flamingo/vite` (`packages/react/src/vite/`). The second runs TanStack's router plugin over `site/routes/`, if there is one. The route tree that it writes is part of the hidden project, and never lands among the author's files.
+
+**React Compiler** compiles every component, so authors write no `useMemo`, `useCallback` or `memo`. One that it cannot compile is served as it is written; in the builds of `flamingo/react` and the Console, that is an error.
+It takes the functions that hooks are given to run at once, and would read `open.id` of `useAction(() => remove(open.id))` while rendering, when `open` may be null: `functionsRunLater()` keeps it from that, in all of these builds.
 
 **The page** (`packages/protocol/src/site-app.ts`, `apps/cloudflare/src/sites/`). There is no HTML file: the server writes one with the theme, the stylesheets in import order, an import map, preloads for every module, and a script that hands the app's default export to `mount()`.
 The preloads matter far away from the site's object: without them, each level of imports costs a round trip.
@@ -206,7 +215,7 @@ Bindings are live objects, in the object-capability style of Workers RPC (and Ca
 
 A stored binding is a document (description, and a TypeScript source exporting a class), so it is versioned, checkpointed, copied with templates and audited like any document. Writes to the collection need an owner, and `DatabaseDO.prepareDocumentWrite` re-validates the definition and compiles and loads the module once (`CodeRuntime.inspect`: a class with at least one method) before saving.
 
-Modules are TypeScript (JavaScript is TypeScript too), and there is no separate declaration of a binding's API: its declarations are extracted from its source. No TypeScript compiler is involved: `@flamingo/code-compiler` is a small Rust crate over oxc (its parser, its transformer, which erases types, and `oxc_isolated_declarations`), built to a 3.3 MB wasm module during the build (never committed: the Worker's Vite build builds it when the crate's sources changed, and CI caches it by their hash). A compiler isolate runs it (`LOADER.get`, shared by every database, since it only parses what it is given); the wasm is a separate module of the Worker, loaded only when a compiler isolate starts. Nothing is type-checked: declarations come from each module on its own, as with `isolatedDeclarations`, and members without annotations show as inferred or `unknown`, which `bindings_manage` install reports as `typeWarnings`. `WorkerLoaderCodeRuntime` compiles `code_execute` code each run (JavaScript only) and a binding's module once per key (source and limits), declarations included, keeping the result in the Worker's isolate for later runs.
+Modules are TypeScript (JavaScript is TypeScript too), and there is no separate declaration of a binding's API: its declarations are extracted from its source. No TypeScript compiler is involved: `@flamingo/code-compiler` is a small Rust crate over oxc (its parser, its transformer, which erases types, and `oxc_isolated_declarations`), built to a 1.3 MB wasm module during the build (never committed: the Worker's Vite build builds it when the crate's sources changed, and CI caches it by their hash). A compiler isolate runs it (`LOADER.get`, shared by every database, since it only parses what it is given); the wasm is a separate module of the Worker, loaded only when a compiler isolate starts. Nothing is type-checked: declarations come from each module on its own, as with `isolatedDeclarations`, and members without annotations show as inferred or `unknown`, which `bindings_manage` install reports as `typeWarnings`. `WorkerLoaderCodeRuntime` compiles `code_execute` code each run (JavaScript only) and a binding's module once per key (source and limits), declarations included, keeping the result in the Worker's isolate for later runs.
 
 Code never runs inside `DatabaseDO` or the Worker's own isolate. The Worker runs it (`databaseCodeRunner`, `apps/cloudflare/src/code/service.ts`) with `CodeRunner` (`@flamingo/core`):
 

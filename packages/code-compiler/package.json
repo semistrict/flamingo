@@ -3,11 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "license": "BSD-3-Clause",
-  "description": "Flamingo's code compiler for a compiler isolate: oxc (Rust, built to wasm) turns TypeScript and JSX (code_execute code, stored bindings, sites' apps) into JavaScript, and extracts bindings' declarations.",
+  "description": "Flamingo's code compiler for a compiler isolate: oxc (Rust, built to wasm) turns TypeScript (code_execute code, stored bindings) into JavaScript, and extracts bindings' declarations.",
   "type": "module",
   "exports": {
     ".": "./index.ts",
-    "./node": "./node.ts",
     "./vite": "./vite.ts"
   },
   "scripts": {
@@ -15,11 +14,7 @@
     "typecheck": "node build.ts && tsc --noEmit",
     "test": "node build.ts && vitest run"
   },
-  "dependencies": {
-    "@flamingo/protocol": "workspace:*"
-  },
   "devDependencies": {
-    "@flamingo/core": "workspace:*",
     "@types/node": "^22.0.0"
   },
   "sideEffects": false

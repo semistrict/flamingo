@@ -1,6 +1,5 @@
-import type { ModuleImport } from "@flamingo/protocol";
-import { directoryOf, isModule, joinPath, projectPath, relativeSpecifier, stemOf } from "./paths.ts";
-import { SITE_PACKAGES, isSitePackage, sitePackageInstead } from "./site-packages.ts";
+import { directoryOf, isAsset, isModule, joinPath, projectPath, relativeSpecifier, stemOf } from "./paths.ts";
+import { SITE_PACKAGES, sitePackageInstead } from "./site-packages.ts";
 
 const EJECT_HINT = `Built in are ${SITE_PACKAGES.map((name) => `'${name}'`).join(", ")} and 'flamingo/icons/<name>'. Run 'npx @semistrict/flamingo eject' to use npm packages.`;
 
@@ -20,46 +19,37 @@ export interface ImportContext {
   dir: string;
 }
 
-/** Why the app cannot have this import, or null when it can. */
-export function refuseImport(imported: ModuleImport, context: ImportContext): Refusal | null {
-  const { specifier, resolved } = imported;
-  if (resolved !== null) return refuseFile(imported, resolved);
-  if (isSitePackage(specifier)) return null;
+/** Why the app cannot have an import that leads to none of Flamingo's packages and to no file of the site. */
+export function refuseImport(specifier: string, context: ImportContext): Refusal {
   if (/^\.\.?(?:\/|$)/.test(specifier)) return refuseRelative(specifier, context);
   if (specifier.startsWith("/") && !specifier.startsWith("//")) return refuseAbsolute(specifier, context);
   return refusePackage(specifier);
 }
 
-function refuseFile({ specifier, kind }: ModuleImport, resolved: string): Refusal | null {
-  if (kind === "css" || kind === "asset") return null;
-  if (resolved.endsWith(".d.ts")) {
+/** Why the app cannot import `file`, which the site has, as `specifier`; null when it can. */
+export function refuseFile(specifier: string, file: string): Refusal | null {
+  if (file.endsWith(".d.ts")) {
     return { message: `'${specifier}' holds only types.`, hint: "Write 'import type' or 'export type'." };
   }
-  if (isModule(resolved)) return null;
-  if (resolved.endsWith(".md")) {
+  // With `?raw` and the like, any file can be: its text, or its address.
+  if (specifier.includes("?") || isModule(file) || isAsset(file) || /\.(?:css|json)$/.test(file)) return null;
+  if (file.endsWith(".md")) {
     return {
       message: `'${specifier}' is plain Markdown, which cannot be imported.`,
-      hint: `Rename it to ${resolved.slice(resolved.lastIndexOf("/") + 1)}x and import that: its default export is a component that shows the text.`,
+      hint: `Rename it to ${file.slice(file.lastIndexOf("/") + 1)}x and import that: its default export is a component that shows the text.`,
     };
   }
   return {
     message: `'${specifier}' is not a kind of file that can be imported.`,
-    hint: "Modules, stylesheets, images, fonts, audio and video can. Put other data in a .js file that exports it.",
+    hint: `Write '${specifier}?raw' for its text, or '${specifier}?url' for its address.`,
   };
 }
 
 function refuseRelative(specifier: string, { importer, paths, dir }: ImportContext): Refusal {
-  const query = specifier.indexOf("?");
-  if (query !== -1) {
-    return {
-      message: `This site cannot import '${specifier}': '${specifier.slice(query)}' needs a build step.`,
-      hint: `Write '${specifier.slice(0, query)}': an image or another asset gives its URL. Or run 'npx @semistrict/flamingo eject'.`,
-    };
-  }
-
-  const target = joinPath(directoryOf(importer), specifier);
+  const file = specifier.split("?")[0]!;
+  const target = joinPath(directoryOf(importer), file);
   if (target === null) {
-    const inProject = joinPath(projectPath(dir, directoryOf(importer)), specifier);
+    const inProject = joinPath(projectPath(dir, directoryOf(importer)), file);
     if (inProject?.startsWith("bindings/")) {
       return {
         message: `'${specifier}' is a binding, which runs on the server, so a page cannot import it.`,
@@ -100,7 +90,6 @@ function refusePackage(specifier: string): Refusal {
   if (specifier.startsWith("react-dom/client")) {
     return { message, hint: "Flamingo renders the app: export its component as the default export of app.jsx or app.tsx." };
   }
-  if (specifier.startsWith("react/jsx-")) return { message, hint: "Write JSX and remove this import: compiling adds what JSX needs." };
   if (specifier === "@flamingo/client" || specifier === "@semistrict/flamingo-client" || specifier === "@semistrict/flamingo" || specifier === "flamingo") {
     return { message, hint: "Use useSite() from 'flamingo/react': it has db and site." };
   }

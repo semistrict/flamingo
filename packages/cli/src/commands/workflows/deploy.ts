@@ -10,31 +10,31 @@ import {
   requireHeadCommit,
   requirePushableFiles,
   resolvePushRef,
+  uncommittedFiles,
 } from "../../deploy/source.ts";
-import { uploadSiteBuild, type UploadedSiteBuild } from "../../deploy/upload-build.ts";
+import { publishSiteBuild, siteBuildsApi, uploadSiteBuild } from "../../deploy/upload-build.ts";
 import { ensureGitExcludeEntry, type GitStatusInfo } from "../../git/site-repo.ts";
 import { loadProject, seedProject, validateProjectOffline, type SeedProjectResult } from "../../project.ts";
 import { readProjectManifestOnly, runProjectSiteBuild } from "../../project/build.ts";
 import { unseenProjectNote, whoCanOpen } from "../../project/deploy-notes.ts";
-import { requireCompilingApp } from "../../project/site-app.ts";
 import { deriveProjectSiteName } from "../../project/site-name.ts";
 
 const deployCommand: CliCommand = {
   path: ["deploy"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Push Git source (activating rules/indexes/APIs/bindings/schedules/triggers), build site, and deploy",
+  summary: "Build the site and push it with its Git source (rules, indexes, APIs, bindings, schedules, triggers)",
   supportsDryRun: true,
   description:
     SITE_AUTHORING_HINT +
-    "\n\nGit-native deployment for Flamingo projects: verifies a clean Git working tree, pushes HEAD to the site's built-in Git repository (atomically activating flamingo.rules, flamingo.jsonc indexes/schedules, apis/*, and bindings/* while rejecting non-fast-forward conflicts), compiles the site's app.jsx or app.tsx or runs site.build if configured, and optionally seeds seed.jsonc when --seed is passed." +
-    "\n\nWithout site.build, the push alone puts the site live, and Flamingo compiles its app. What does not compile is refused, and the site stays as it was. When the pushed commit does not hold exactly what the site should serve (site.build is set, the commit is not pushed to the site's main branch, the project is in a subdirectory of its repository, or the site directory has changes that are not committed), the site directory is uploaded as a build, an app compiled on this machine. Builds are kept outside Git: list them with `flamingo site inspect builds`, and go back to one with `flamingo site publish-build --build-id <id>`.",
+    "\n\nGit-native deployment for Flamingo projects: verifies a clean Git working tree, builds the site on this machine, uploads the build, and pushes HEAD to the site's built-in Git repository. The push puts it all live at once: the site, flamingo.rules, flamingo.jsonc indexes/schedules, apis/*, and bindings/*. What cannot be built is not pushed, and what the site refuses changes nothing. Optionally seeds seed.jsonc when --seed is passed." +
+    "\n\nA site written in React is built with Vite, which needs nothing in the project; one with site.build runs that command; pages of plain HTML need no build and are served from Git. Plain `git push` does the same through the hook that `flamingo init`, `flamingo clone`, `flamingo deploy` and `flamingo git install-hook` write. Without it, the site refuses a commit it has no build of. Builds are kept outside Git: list them with `flamingo site inspect builds`, and go back to one with `flamingo site publish-build --build-id <id>`.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     create: { type: "boolean", description: "Create a new site from the manifest name and write .flamingo.json" },
     name: { type: "string", valueName: "name", description: "Override site name when using --create" },
     branch: { type: "string", short: "b", valueName: "ref", description: "Target Git branch or ref to push (default: current branch)" },
     "allow-dirty": { type: "boolean", description: "Allow deploying with uncommitted changes in the working tree" },
-    "no-push": { type: "boolean", description: "Skip pushing Git source to the site, and only upload the site directory as a build" },
+    "no-push": { type: "boolean", description: "Skip pushing Git source to the site, and only publish a build of the site directory" },
     "no-build": { type: "boolean", description: "Skip running site.build from flamingo.jsonc before deploying" },
     seed: { type: "boolean", description: "Also insert missing records from seed.jsonc / seed.json" },
   },
@@ -139,35 +139,33 @@ const deployCommand: CliCommand = {
 
     requireSiteBuilds(repo);
 
-    // 1. Decide whether a build has to follow the push: the site must not serve the commit meanwhile.
-    //    With site.build one always does, and its files are only there once the command has run.
-    const plannedBeforePush = buildCommand ? null : await planBuild(repo);
-
-    // 2. Push before building, so that conflicts and invalid config fail early.
+    // 1. Build what the commit is to serve, and upload it: the push then puts both live together.
     const token = await ctx.resolveToken();
+    const api = siteBuildsApi(gitUrl, { token, fetch: ctx.fetch });
+    await runBuildIfNeeded();
+    const planned = await planBuild(repo);
+    if (planned) ctx.io.stderr(`Uploading a build of ${planned.files.length} file(s): ${planned.reason}.`);
+    const uploaded =
+      planned &&
+      (await uploadSiteBuild({
+        ...api,
+        sourceCommit: commit,
+        force: isForce,
+        forPush: planned.forPush,
+        clean: options["allow-dirty"] !== true || (await uncommittedFiles(git)).length === 0,
+        settings: planned.settings,
+        files: planned.files,
+      }));
+
+    // 2. Push the commit.
+    const buildFollows = planned !== null && !planned.forPush;
     if (willPush) {
-      await requireCompilingApp(targetDir);
       ctx.io.stderr(`Pushing ${commit.slice(0, 12)} → ${gitUrl} (${targetRef})...`);
-      const buildFollows = buildCommand !== undefined || plannedBeforePush !== null;
       await pushSource({ git, repo, token, commit, ref: targetRef, force: isForce, buildFollows });
     }
 
-    // 3. Upload the site directory as a build, unless the site now serves the same files from Git.
-    await runBuildIfNeeded();
-    const planned = buildCommand ? await planBuild(repo) : plannedBeforePush;
-    let build: UploadedSiteBuild | undefined;
-    if (planned) {
-      ctx.io.stderr(`Uploading a build of ${planned.files.length} file(s): ${planned.reason}.`);
-      build = await uploadSiteBuild({
-        siteApiUrl: `${ctx.requireServerUrl()}/v1/orgs/${encodeURIComponent(orgId)}/sites/${encodeURIComponent(siteId)}`,
-        token,
-        sourceCommit: commit,
-        force: isForce,
-        settings: planned.settings,
-        files: planned.files,
-        fetch: ctx.fetch,
-      });
-    }
+    // 3. Publish the build by itself when no push does it.
+    if (uploaded && buildFollows) await publishSiteBuild(api, uploaded.id);
 
     // 4. Optional one-shot seed from seed.jsonc / seed.json when --seed is passed.
     let seedResult: SeedProjectResult | undefined;
@@ -180,6 +178,8 @@ const deployCommand: CliCommand = {
       (connection.call("org_inspect", { section: "overview" }) as Promise<OrgOverview>).catch(() => null),
     ]);
     const access = org ? whoCanOpen(org) : null;
+    // What a push builds to may be kept already, by another ID.
+    const liveBuildId = deployedRepo.deploy?.commit === commit ? deployedRepo.deploy.buildId : null;
 
     printJson(ctx.io, {
       deployed: true,
@@ -190,7 +190,7 @@ const deployCommand: CliCommand = {
       ref: targetRef,
       pushed: willPush,
       ...(options.create === true ? { createdSite: true } : {}),
-      ...(build ? { build } : {}),
+      ...(uploaded ? { build: { ...uploaded, id: liveBuildId ?? uploaded.id, sourceCommit: commit, live: liveBuildId !== null } } : {}),
       ...(seedResult ? { seed: seedResult } : {}),
       deploy: deployedRepo.deploy,
       siteUrl: `${ctx.requireServerUrl()}/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(siteId)}/`,

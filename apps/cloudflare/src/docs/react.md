@@ -1,13 +1,13 @@
 # Sites in React
 
-Write a site's page as plain React. There is no `package.json`, nothing to install and no build step:
+Write a site's page as plain React. There is no `package.json`, nothing to install and no build to set up:
 
 ```text
 my-app/
 ├── flamingo.jsonc
 ├── flamingo.rules
 └── site/
-    ├── app.jsx        # or app.tsx: its default export is the page
+    ├── app.jsx        # or app.tsx: its default export is the page (or routes/, for several)
     ├── app.css        # optional
     └── parts/row.jsx  # optional: any files of your own
 ```
@@ -44,26 +44,27 @@ export default function App() {
 
 `npx @semistrict/flamingo init my-app` starts you with such a page, and `npx @semistrict/flamingo dev` shows it.
 Save a file, and the page reloads.
-`git push` and `npx @semistrict/flamingo deploy` compile the site in the same way and put it live.
+`npx @semistrict/flamingo deploy` builds the site in the same way, on your machine, and puts it live.
+The tool for that is [Vite](https://vite.dev), which the CLI brings and keeps out of your project.
 
 ## Files and Imports
 
-- **The page** is the default export of `app.jsx` or `app.tsx` in `site.dir`. Flamingo renders it, so there is no `index.html` and no call to `createRoot`.
+- **The page** is the default export of `app.jsx` or `app.tsx` in `site.dir`, or the files in `routes/` ([Routes](#routes)). Flamingo renders it, so there is no `index.html` and no call to `createRoot`.
 - **You can import** `react`, `react-dom`, `flamingo/react`, the other [built-in packages](#more-built-in-packages), and the site's own files by relative path (`./parts/row`, with or without the extension).
 - **TypeScript** works in `.ts` and `.tsx` files. Types are removed, not checked. The CLI sets up your editor to know the types of `flamingo/react`.
-- **Stylesheets:** `import "./app.css"` adds one to the page. Flamingo's own comes first, so yours can change it.
+- **Stylesheets:** `import "./app.css"` adds one to the page. Flamingo's own comes first, so yours can change it. CSS Modules (`import styles from "./row.module.css"`) work too.
 - **Text** of more than a few paragraphs belongs in a document, `./rules.mdx`: see [Documents](#documents).
 - **Images and other files:** `import logo from "./logo.svg"` gives a URL for `<img src={logo} />`. `await site.readFile(url)` gives the bytes of such a file, or of an asset: a page cannot `fetch()` them.
 - **Title and meta tags:** write `<title>` and `<meta>` in the JSX, anywhere.
 - **Types of a binding:** `import type { Polls } from "../bindings/polls"` is fine. The binding itself runs on the server; call it with `useEnv()`.
 - **Other HTML files** in the directory stay pages of their own. Link to `site/report.html` as `/report.html`.
-- **Other npm packages** need a build of your own: see [Growing Out of It](#growing-out-of-it).
+- **Other npm packages** need a `package.json` of your own: see [Growing Out of It](#growing-out-of-it).
 
 Every release of Flamingo has one version of React, and sites move to it with the release.
 
 ## No useMemo, useCallback or memo
 
-Flamingo compiles `.jsx`, `.tsx` and `.ts` files with [React Compiler](https://react.dev/learn/react-compiler).
+The build compiles `.jsx`, `.tsx` and `.ts` files with [React Compiler](https://react.dev/learn/react-compiler).
 Components and hooks remember each value, function and element they made until what it was made from changes.
 So write the plain thing:
 
@@ -88,19 +89,20 @@ What does not follow [React's rules](https://react.dev/reference/rules) is left 
 - **The time** and other things that change by themselves come from a hook, such as `useNow()`. `Date.now()` in a component may be the time of an earlier render.
 - **Your own components** are elements, `<Item />`, never calls, `Item()`. Hooks start with `use`.
 - **`try` with `finally`** in a component's function keeps the component from being compiled. `useAction()` has `pending` and `error`, so you rarely need one.
-- **`.js` files** are served as they are written. Name a file with components or hooks `.jsx`, `.tsx` or `.ts`.
+- **`.js` files** are not compiled. Name a file with components or hooks `.jsx`, `.tsx` or `.ts`.
 
 What is remembered saves work, but is no promise.
 Keep an object that has to stay the same one, such as a timer, a game or a connection, in state: `const [game] = useState(() => new Game())`.
 
-## When Something Does Not Compile
+## When Something Is Wrong
 
 A mistake is reported with its file, line and column, and what to write instead.
 `dev` shows it on the page and in the terminal.
-A push is refused with it, and the site stays as it was:
+`deploy` ends with it, nothing is pushed, and the site stays as it was:
 
 ```text
-remote: site/app.jsx:12:7: Expected corresponding JSX closing tag for 'Row'.
+The site's app cannot be built:
+  site/app.jsx:12:7: Expected corresponding JSX closing tag for 'Row'.
 ```
 
 ## Routes
@@ -111,51 +113,69 @@ Back, Forward, reloading and sharing an address all work.
 - **An app with several pages** uses `flamingo/router`. Do not take the path apart yourself.
 - **An app with one page** that keeps a choice in its address, such as a filter, needs only `useLocation()` and `site.navigate("?filter=open", { replace: true })`.
 
-`flamingo/router` is [TanStack Router](https://tanstack.com/router), with its names and types:
+`flamingo/router` is [TanStack Router](https://tanstack.com/router), with its names and types.
+Each file in `site/routes/` is a page, at the address its name says:
+
+```text
+site/routes/
+├── __root.jsx       # around every page; with it, no app.jsx is needed
+├── index.jsx        # /
+├── tasks.$id.jsx    # /tasks/42, or tasks/$id.jsx
+└── -task-row.jsx    # no page: its name starts with "-"
+```
 
 ```jsx
+// site/routes/__root.jsx
 import { Page } from "flamingo/react";
-import { createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider } from "flamingo/router";
+import { createRootRoute, Link, Outlet } from "flamingo/router";
 
-const root = createRootRoute({ component: Layout });
-const list = createRoute({
-  getParentRoute: () => root,
-  path: "/",
-  validateSearch: ({ page }) => ({ page: Number(page) || 1 }),
-  component: TaskList,
-});
-const task = createRoute({ getParentRoute: () => root, path: "/tasks/$id", component: Task });
-const router = createRouter({ routeTree: root.addChildren([list, task]) });
-
-export default function App() {
-  return <RouterProvider router={router} />;
-}
+export const Route = createRootRoute({ component: Layout });
 
 function Layout() {
   return <Page><Link to="/">Tasks</Link><Outlet /></Page>;
 }
+```
+
+```jsx
+// site/routes/index.jsx
+import { createFileRoute, Link } from "flamingo/router";
+
+export const Route = createFileRoute("/")({
+  validateSearch: ({ page }) => ({ page: Number(page) || 1 }),
+  component: TaskList,
+});
 
 function TaskList() {
-  const { page } = list.useSearch();
+  const { page } = Route.useSearch();
   return <Link to="/" search={{ page: page + 1 }}>Next page</Link>;
 }
+```
+
+```jsx
+// site/routes/tasks.$id.jsx
+import { createFileRoute } from "flamingo/router";
+
+export const Route = createFileRoute("/tasks/$id")({ component: Task });
 
 function Task() {
-  const { id } = task.useParams();
+  const { id } = Route.useParams();
   return <h1>Task {id}</h1>;
 }
 ```
 
-- **Write the routes in code,** as above, outside components. Routes from file names need a build. Write their components as `function Task() {}`: a `const` is not there yet when the routes name it.
-- **`createRouter({ routeTree })` is set up for a site:** leave out `history`. It scrolls back on Back, and says so where there is no page (`defaultNotFoundComponent` changes that).
+- **Nothing to register:** `dev` and `deploy` find the files. The path in `createFileRoute()` is the one the file's name says. A page's code loads when somebody opens it.
+- **More names:** `_team.jsx` is around `_team.a.jsx` without being in the address, and `files.$.jsx` answers everything below `/files`. TanStack's [guide](https://tanstack.com/router/latest/docs/framework/react/routing/file-based-routing) has them all.
+- **An `app.jsx` beside `routes/`** is for what goes around the router. It renders `<RouterProvider router={router} />` with `createRouter({ routeTree })`, and `import { routeTree } from "./routeTree.gen"`, which the build makes.
+- **`createRouter()` is set up for a site:** leave out `history`. It scrolls back on Back, and says so where there is no page (the root's `notFoundComponent` changes that).
 - **Link with `<Link to="/tasks/$id" params={{ id }}>`.** The link to the current page has `aria-current="page"` to style. In code, `useNavigate()` gives `navigate({ to, params, search })`. Plain `<a href="/tasks/42">` and `site.navigate()` work too.
 - **Read data in the components, with `useLive()`,** not in a route's `loader`: a loader reads once, and does not follow changes.
 - **A text field kept in the address** needs state for its text: the address follows a moment later, and a field that shows only the address loses letters. Navigate with `replace: true` there, or each letter is a step for Back.
 - **What people or other systems name goes in the search** when it may end like a file: a page at `/repo/three.js` opens as a missing file, and `/repo?name=three.js` does not.
 - **`useBlocker()`** asks before unsaved work is left by a `Link`, by `navigate()` or by Back. It does not see plain links and `site.navigate()`.
-- **In TypeScript,** `declare module "flamingo/router" { interface Register { router: typeof router } }` makes links know the routes.
+- **In TypeScript,** links know the routes and their parameters.
+- **Routes written in code** (`createRoute()`, `addChildren()`) work as well.
 
-The templates `charts` (two pages) and `board` (a parameter, and a search that every page shares) use it.
+The template `charts` has two such pages. `board` has its routes in code, with a parameter and a search that every page shares.
 
 ## Data
 
@@ -572,14 +592,13 @@ See [rolling back](#rolling-back).
 
 ## Growing Out of It
 
-To use other npm packages, turn the site into a project with a build of its own:
+Every build uses a project that Flamingo keeps out of your sight. To use other npm packages, have it written out:
 
 ```sh
 npx @semistrict/flamingo eject
 ```
 
-This adds a `package.json`, a Vite configuration and the page's HTML.
+This adds its `package.json`, its Vite configuration and the page's HTML.
 Your code stays as it is, `flamingo/react` included, and `dev` and `deploy` work as before.
 From then on the versions of React and `flamingo/react` are yours to update.
-The build it sets up has React Compiler too.
 There is no command for the way back; use Git.

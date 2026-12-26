@@ -1,11 +1,13 @@
 /**
  * `flamingo/router`: TanStack Router, on the address of the site. Its names and types are TanStack's,
- * without what is for servers, for generated route files and for other kinds of history.
+ * without what is for servers and for other kinds of history.
  */
 export { createRouter } from "./create-router.tsx";
 export { RouterProvider } from "./router-provider.tsx";
 export {
   Await,
+  createFileRoute,
+  createLazyFileRoute,
   createLink,
   createRootRoute,
   createRootRouteWithContext,
@@ -14,6 +16,7 @@ export {
   getRouteApi,
   isNotFound,
   isRedirect,
+  lazyRouteComponent,
   Link,
   linkOptions,
   Navigate,
@@ -38,4 +41,4 @@ export {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-export type { AnyRoute, AnyRouter, ErrorComponentProps, LinkOptions, LinkProps, NavigateOptions, Register, SearchSchemaInput } from "@tanstack/react-router";
+export type { AnyRoute, AnyRouter, ErrorComponentProps, FileRoutesByPath, LinkOptions, LinkProps, NavigateOptions, Register, SearchSchemaInput } from "@tanstack/react-router";

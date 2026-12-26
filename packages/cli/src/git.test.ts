@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startEmulator, type EmulatorHandle } from "@flamingo/emulator";
@@ -7,12 +7,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "./cli.ts";
 import { projectDataDir } from "./project/local-emulator.ts";
 
-function runGit(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+function runGit(args: string[], cwd: string, env: Record<string, string | undefined> = process.env): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", args, {
       cwd,
       env: {
-        ...process.env,
+        ...env,
         GIT_TERMINAL_PROMPT: "0",
         GIT_AUTHOR_NAME: "CLI Test",
         GIT_AUTHOR_EMAIL: "cli@example.test",
@@ -211,7 +211,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(deploy1Json.pushed).toBe(true);
     expect(deploy1Json.commit).toBe(v1Sha);
     expect(deploy1Json.build).toMatchObject({ sourceCommit: v1Sha, live: true, fileCount: 1, uploadedFiles: 1 });
-    expect(deploy1Json.deploy).toMatchObject({ commit: v1Sha, ref: null, buildId: deploy1Json.build.id });
+    expect(deploy1Json.deploy).toMatchObject({ commit: v1Sha, ref: "refs/heads/main", buildId: deploy1Json.build.id });
     // It ends with who the link is for.
     expect(deploy1.stderr.split("\n").at(-1)).toBe("Anyone signed in to Local Emulator Org can open this.");
     expect(JSON.parse(deploy1.stdout)).toMatchObject({ access: "Anyone signed in to Local Emulator Org can open this." });
@@ -376,7 +376,7 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(await fetchLiveSiteHtml()).toContain("Second");
   });
 
-  it("keeps serving the old commit from Git while the first build is under way, and finishes with the next deploy", async () => {
+  it("pushes nothing when the build cannot be uploaded", async () => {
     const { workspace, baseEnv, fetchLiveSiteHtml, cliJson } = await startSite();
     const project = join(workspace, "plain");
     const page = join(project, "site/index.html");
@@ -399,38 +399,49 @@ describe("flamingo git-credential, clone, and deploy", () => {
     expect(failed.code).toBe(1);
     expect(await fetchLiveSiteHtml()).toContain("First");
 
-    // Nothing is left that needs a build, but the branch has moved already: pushing again would change nothing.
     await rm(join(project, "site/extra.html"));
-    expect(await cliJson(["deploy"], project)).toHaveProperty("build.live", true);
+    expect(await cliJson(["deploy"], project)).not.toHaveProperty("build");
     expect(await fetchLiveSiteHtml()).toContain("Second");
   });
 
-  it("deploys an app by the push alone, uploads it compiled when Git holds another, and refuses one with an error", async () => {
-    const { workspace, cliJson, baseEnv, fetchLiveSiteHtml } = await startSite();
-    type Deployed = { build?: { id: string }; deploy: { commit: string; buildId: string | null } };
+  /** A repository with an app in it, and a commit of that. */
+  async function makeApp(workspace: string) {
     const project = join(workspace, "app");
     const entry = join(project, "site/app.jsx");
     await mkdir(join(project, "site"), { recursive: true });
     await writeFile(join(project, "flamingo.jsonc"), JSON.stringify({ name: "app" }));
-    await writeFile(entry, "export default () => <h1>Committed</h1>;\n");
+    await writeFile(entry, "export default () => <h1>First</h1>;\n");
     await gitOk(["init", "-b", "main"], project);
     await gitOk(["add", "-A"], project);
     await gitOk(["commit", "-m", "app"], project);
+    return { project, entry };
+  }
+
+  /** The app that the page of the site loads, in one text. */
+  async function appOf(html: string, url: string): Promise<string> {
+    const modules = [...html.matchAll(/(?:href|src)="([^"]*\/assets\/[^"]+\.js)"/g)].map(([, path]) => path!);
+    expect(modules).not.toEqual([]);
+    return (await Promise.all(modules.map(async (path) => (await fetch(new URL(path, url))).text()))).join("\n");
+  }
+
+  it("builds an app before the push, which puts both live, and pushes none that cannot be built", async () => {
+    const { emu, workspace, cliJson, baseEnv, fetchLiveSiteHtml } = await startSite();
+    type Deployed = { build: { id: string; live: boolean }; deploy: { commit: string; ref: string | null; buildId: string | null } };
+    const { project, entry } = await makeApp(workspace);
 
     expect(await cliJson(["deploy", "--dry-run"], project)).toMatchObject({
-      wouldUploadBuild: false,
+      wouldUploadBuild: true,
+      buildReason: "app.jsx is an app",
       validation: { site: { app: "app.jsx" } },
     });
-    const pushed = await cliJson<Deployed>(["deploy"], project);
-    expect(pushed).not.toHaveProperty("build");
-    expect(await fetchLiveSiteHtml()).toMatch(/<script type="importmap">.*\/app\.jsx/s);
-    // What the site compiled from the commit is live already.
-    expect(await cliJson(["deploy"], project)).not.toHaveProperty("build");
+    const first = await cliJson<Deployed>(["deploy"], project);
+    expect(first).toMatchObject({ build: { live: true }, deploy: { ref: "refs/heads/main", buildId: first.build.id } });
+    expect(await appOf(await fetchLiveSiteHtml(), emu.url)).toContain("First");
 
     await writeFile(entry, "export default () => <h1>Not committed</h1>;\n");
     const dirty = await cliJson<Deployed>(["deploy", "--allow-dirty"], project);
-    expect(dirty.deploy.buildId).toBe(dirty.build!.id);
-    expect(await fetchLiveSiteHtml()).toMatch(/<script type="importmap">.*\/app\.jsx/s);
+    expect(dirty).toMatchObject({ build: { live: true }, deploy: { ref: null, buildId: dirty.build.id } });
+    expect(await appOf(await fetchLiveSiteHtml(), emu.url)).toContain("Not committed");
 
     await writeFile(entry, "export default () => <h1>;\n");
     await gitOk(["commit", "-am", "broken"], project);
@@ -441,6 +452,94 @@ describe("flamingo git-credential, clone, and deploy", () => {
       expect(refused.stderr).not.toContain("Pushing");
     }
     expect((await cliJson<{ deploy: unknown }>(["site", "inspect", "git"], project)).deploy).toEqual(dirty.deploy);
+  });
+
+  /** An app that is live, and changed since. Its hook runs the CLI of this repository, and not the published one. */
+  async function changedApp() {
+    const site = await startSite();
+    const { project, entry } = await makeApp(site.workspace);
+    await site.cliJson(["deploy"], project);
+    const cli = `node ${JSON.stringify(join(import.meta.dirname, "bin.ts"))}`;
+    const signedIn = '!f() { echo username=flamingo; echo "password=$FLAMINGO_TOKEN"; }; f';
+    await gitOk(["config", "--replace-all", `credential.${site.emu.gitUrl}.helper`, signedIn], project);
+    const installHook = async () =>
+      expect(await site.cliJson(["git", "install-hook", "--command", `${cli} git pre-push "$@"`], project)).toMatchObject({ installed: true });
+    const commit = async (source: string) => {
+      await writeFile(entry, source);
+      await gitOk(["commit", "-am", "change"], project);
+    };
+    await commit("export default () => <h1>Second</h1>;\n");
+    return {
+      ...site,
+      project,
+      entry,
+      commit,
+      installHook,
+      push: (option: string | null = null, refspec = "main") =>
+        runGit(["push", ...(option ? [option] : []), "origin", refspec], project, site.baseEnv),
+      liveApp: async () => appOf(await site.fetchLiveSiteHtml(), site.emu.url),
+    };
+  }
+
+  it("refuses a plain `git push` of an app that nobody built", async () => {
+    const { project, push, liveApp } = await changedApp();
+    expect(await readFile(join(project, ".git/hooks/pre-push"), "utf8")).toContain('npx --yes @semistrict/flamingo git pre-push "$@"');
+    const unbuilt = await push("--no-verify");
+    expect(unbuilt.code).not.toBe(0);
+    expect(unbuilt.stderr).toContain("[remote rejected]");
+    expect(unbuilt.stderr).toMatch(/remote: .*npx @semistrict\/flamingo\S* deploy/);
+    expect(await liveApp()).toContain("First");
+  });
+
+  it("has a plain `git push` build the commit first, with the hook", async () => {
+    const { entry, installHook, push, liveApp } = await changedApp();
+    await installHook();
+    // The commit is what is built, and not what the working tree holds.
+    await writeFile(entry, "not even JavaScript");
+    const built = await push();
+    expect(built.code, built.stderr).toBe(0);
+    expect(built.stderr).toContain("Flamingo: built app.jsx and uploaded");
+    expect(await liveApp()).toContain("Second");
+
+    // What the site has a build of is not built again.
+    const back = await push("--force", "HEAD~1:main");
+    expect(back.code, back.stderr).toBe(0);
+    expect(back.stderr).toMatch(/Flamingo: the site has a build of \w+ already/);
+    expect(await liveApp()).toContain("First");
+  });
+
+  it("has the hook stop a push of an app that cannot be built", async () => {
+    const { commit, installHook, push } = await changedApp();
+    await installHook();
+    await commit("export default () => <h1>;\n");
+    const broken = await push();
+    expect(broken.code).not.toBe(0);
+    expect(broken.stderr).toContain("site/app.jsx:1:");
+    expect(broken.stderr).not.toContain("[remote rejected]");
+  });
+
+  it("leaves a pre-push hook of the project's own, and says what to add to it", async () => {
+    const { workspace, baseEnv } = await startSite();
+    const { project } = await makeApp(workspace);
+    const hook = join(project, ".git/hooks/pre-push");
+    await mkdir(join(project, ".git/hooks"), { recursive: true });
+    await writeFile(hook, "#!/bin/sh\n");
+    const res = await execCli(["git", "install-hook"], { cwd: project, env: baseEnv });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain('npx --yes @semistrict/flamingo git pre-push "$@"');
+    expect(await readFile(hook, "utf8")).toBe("#!/bin/sh\n");
+  });
+
+  it("deploys where hooks may not be written", async () => {
+    const { workspace, cliJson, baseEnv } = await startSite();
+    const { project } = await makeApp(workspace);
+    const hooks = join(project, ".git/hooks");
+    await rm(hooks, { recursive: true, force: true });
+    await mkdir(hooks, { mode: 0o555 });
+    expect(await cliJson(["deploy"], project)).toMatchObject({ deployed: true });
+    expect(await readdir(hooks)).toEqual([]);
+    const refused = await execCli(["git", "install-hook"], { cwd: project, env: baseEnv });
+    expect(refused).toMatchObject({ code: 1, stderr: expect.stringContaining("flamingo deploy") });
   });
 
   it("goes back to an earlier build, and deploys normally after that", async () => {

@@ -74,27 +74,30 @@ describe("planSiteBuild", () => {
   describe("for an app", () => {
     const app = { "site/app.jsx": `import { Row } from "./row";\nexport default () => <Row />;\n`, "site/row.jsx": "export const Row = () => <p>1</p>;\n" };
 
-    it("uploads nothing when the push alone puts it live, and otherwise what it compiles to", async () => {
+    it("uploads what it is built to, which the push puts live", async () => {
       await write({ "flamingo.jsonc": manifest({ hideChrome: true }), ...app });
       await commitAll();
-      expect(await plan()).toBeNull();
-
-      await write({ "site/row.jsx": "export const Row = () => <p>2</p>;\n" });
       const build = (await plan())!;
       expect(build).toMatchObject({
-        reason: "the site directory differs from the commit",
-        settings: { hideChrome: true, app: { entry: "app.jsx", modules: ["app.jsx", "row.jsx"], styles: [] } },
+        reason: "app.jsx is an app",
+        forPush: true,
+        settings: { hideChrome: true, app: { entry: expect.stringMatching(/^assets\/app-.*\.js$/) } },
       });
-      const [entry, row] = build.files.map(({ bytes }) => new TextDecoder().decode(bytes));
-      expect(entry).toContain('"./row.jsx"');
-      expect(row).toContain('"2"');
-      expect(row).not.toContain("<p>");
+      expect(build.files.map(({ bytes }) => new TextDecoder().decode(bytes)).join()).not.toContain("<p>");
     });
 
-    it("lists every error with its place", async () => {
-      await write({ "flamingo.jsonc": manifest({ spa: false }), ...app, "site/row.jsx": "export const Row = () => <p>;\n" });
+    it("has it published when the push does not move the branch the site is served from", async () => {
+      await write({ "flamingo.jsonc": "{}", ...app });
+      const commit = await commitAll();
+      expect(await plan({ pushRef: null })).toMatchObject({ forPush: false });
+      expect(await plan({ pushRef: "refs/heads/topic", repo: repoWith({ [MAIN]: "b".repeat(40) }) })).toMatchObject({ forPush: false });
+      expect(await plan({ repo: repoWith({ [MAIN]: commit }) })).toMatchObject({ forPush: false });
+    });
+
+    it("says what is wrong, and where", async () => {
+      await write({ "flamingo.jsonc": "{}", ...app, "site/row.jsx": "export const Row = () => <p>;\n" });
       await commitAll();
-      const message = expect.stringMatching(/does not compile:\n {2}flamingo\.jsonc: .*\n {2}site\/row\.jsx:1:\d+: /);
+      const message = expect.stringMatching(/cannot be built:\n {2}site\/row\.jsx:1:\d+: /);
       await expect(plan({ pushRef: null })).rejects.toMatchObject({ code: "INVALID_QUERY", message });
     });
 
