@@ -11,10 +11,18 @@ const DB_NAME = "flamingo-site-cache";
 const DB_VERSION = 1;
 const STORE_NAME = "entries";
 const SCOPE_INDEX = "byScope";
+const META_SCOPE = "__meta__";
+const VERSION_META_KEY = "__flamingo_cache_version__";
 
 const MAX_KEY_CHARS = 512;
 const MAX_ENTRY_BYTES = 1024 * 1024; // 1 MiB
 const MAX_SCOPE_BYTES = 5 * 1024 * 1024; // 5 MiB per (org, db, viewer)
+
+export function isCacheDisabledVersion(version: string | undefined): boolean {
+  if (!version) return false;
+  const normalized = version.trim().toLowerCase();
+  return normalized === "off" || normalized === "disabled" || normalized === "none" || normalized === "0";
+}
 
 interface CacheEntry {
   fullKey: string;
@@ -69,12 +77,34 @@ function txDone(tx: IDBTransaction): Promise<void> {
   });
 }
 
+async function enforceServerCacheVersion(db: IDBDatabase, expectedVersion: string | undefined): Promise<void> {
+  if (!expectedVersion) return;
+  const tx = db.transaction(STORE_NAME, "readwrite");
+  const store = tx.objectStore(STORE_NAME);
+  const existing = (await reqPromise(store.get(VERSION_META_KEY))) as CacheEntry | undefined;
+  if (!existing || existing.value !== expectedVersion) {
+    // Wipe every stale entry across all scopes in one atomic transaction before recording the new epoch.
+    store.clear();
+    store.put({
+      fullKey: VERSION_META_KEY,
+      scope: META_SCOPE,
+      value: expectedVersion,
+      bytes: 0,
+      accessedAt: Date.now(),
+    } satisfies CacheEntry);
+  }
+  await txDone(tx);
+}
+
 export function createScopedShellCache(
   orgId: string,
   databaseId: string,
   viewerUid: string | null,
   namespace?: string,
+  cacheVersion?: string,
 ): ScopedShellCache {
+  const normalizedVersion = cacheVersion?.trim() || undefined;
+  const disabled = isCacheDisabledVersion(normalizedVersion);
   const scope = namespace
     ? `${orgId}\0${databaseId}\0${viewerUid ?? "anonymous"}\0${namespace}`
     : `${orgId}\0${databaseId}\0${viewerUid ?? "anonymous"}`;
@@ -82,20 +112,47 @@ export function createScopedShellCache(
 
   // Fallback in-memory store if IndexedDB is blocked (e.g. private browsing).
   const fallback = new Map<string, { value: string; bytes: number; accessedAt: number }>();
-  let dbPromise: Promise<IDBDatabase> | null = null;
+  let dbPromise: Promise<IDBDatabase | null> | null = null;
   let idbBroken = false;
 
   const getDb = async (): Promise<IDBDatabase | null> => {
     if (idbBroken) return null;
     if (!dbPromise) {
-      dbPromise = openCacheDb().catch(() => {
-        idbBroken = true;
-        return null as unknown as IDBDatabase;
-      });
+      dbPromise = openCacheDb()
+        .then(async (db) => {
+          if (normalizedVersion) {
+            await enforceServerCacheVersion(db, normalizedVersion);
+          }
+          return db;
+        })
+        .catch(() => {
+          idbBroken = true;
+          return null;
+        });
     }
     const db = await dbPromise;
     return idbBroken || !db ? null : db;
   };
+
+  if (disabled) {
+    // Even when disabled, still open & clear any previously stored IndexedDB entries once.
+    const wipePromise = getDb().catch(() => null);
+    return {
+      async get(): Promise<string | null> {
+        await wipePromise;
+        return null;
+      },
+      async set(): Promise<void> {
+        await wipePromise;
+      },
+      async delete(): Promise<void> {
+        await wipePromise;
+      },
+      async clear(): Promise<void> {
+        await wipePromise;
+      },
+    };
+  }
 
   const validKey = (key: unknown): key is string =>
     typeof key === "string" && key.length > 0 && key.length <= MAX_KEY_CHARS;

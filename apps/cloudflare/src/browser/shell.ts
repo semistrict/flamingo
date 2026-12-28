@@ -60,6 +60,8 @@ const shellCache = createScopedShellCache(
   config.orgId,
   config.databaseId,
   viewAsMember ? `${cacheBase}:member` : cacheBase,
+  undefined,
+  config.cacheVersion,
 );
 
 const server = new ServerConnection();

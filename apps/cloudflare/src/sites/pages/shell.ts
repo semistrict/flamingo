@@ -240,6 +240,7 @@ export async function serveShell(
       viewerName,
       sandboxBase,
       chrome: !page.hideChrome && !previewHideChrome,
+      env,
     }),
     ...(page.comments === false ? { comments: false } : {}),
     ...(page.presence === false ? { presence: false } : {}),

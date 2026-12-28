@@ -25,6 +25,12 @@ export interface ShellConfig {
   appearance?: ThemeAppearance;
   /** Optional cache partition key (e.g. role simulation) so preview caches never mix across personas. */
   cachePartition?: string;
+  /**
+   * Server-controlled cache epoch for `flamingo-site-cache` (IndexedDB). When this changes on page
+   * load (or is `"off"` / `"disabled"`), the shell wipes existing browser cache entries before
+   * hydrating any live query.
+   */
+  cacheVersion?: string;
   /** Address-bar base of the site (`/<appSlug>`, `/s/<orgSlug>/<appSlug>`, or `/sites/<orgId>/<databaseId>`). */
   siteBase: string;
   /** `/sandbox/<token>`: where the sandboxed page's files are served. */
@@ -32,6 +38,18 @@ export interface ShellConfig {
   /** `/v1/orgs/<orgId>/sites/<siteId>`: the site's HTTP API. */
   apiBase: string;
   realtimeUrl: string;
+}
+
+/**
+ * Default client IndexedDB cache epoch. Bump this whenever a cache format or live-query bug
+ * requires invalidating existing browsers' `flamingo-site-cache` on their next refresh.
+ */
+export const DEFAULT_CLIENT_CACHE_VERSION = "2";
+
+/** Resolve the active server-side client cache version from Worker env (or the built-in epoch). */
+export function resolveClientCacheVersion(env?: { CLIENT_CACHE_VERSION?: string }): string {
+  const configured = env?.CLIENT_CACHE_VERSION?.trim();
+  return configured && configured.length > 0 ? configured : DEFAULT_CLIENT_CACHE_VERSION;
 }
 
 export const SHELL_CONFIG_ELEMENT_ID = "flamingo-shell-config";

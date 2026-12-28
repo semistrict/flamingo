@@ -88,6 +88,12 @@ export interface Env {
 
   /** Set to "false" to keep the templates Flamingo ships (`templates/`) out of organizations (see `dos/org-templates.ts`). */
   IMPORT_TEMPLATES?: string;
+  /**
+   * Server-side kill switch for hosted-site browser IndexedDB caches (`flamingo-site-cache`).
+   * Bump to any new non-empty token to wipe all browsers' cached live-query/comment snapshots on
+   * their next page load, or set to `"off"` / `"disabled"` to wipe and disable browser caching.
+   */
+  CLIENT_CACHE_VERSION?: string;
 
   // Optional platform bootstrap secret for creating orgs
   PLATFORM_ADMIN_SECRET?: string;

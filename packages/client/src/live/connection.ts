@@ -58,10 +58,10 @@ export function createCachePersister<TData extends object>(
   };
 
   const schedule = (immediate = false) => {
-    if (!cache || rt.closed || rt.serverSeq <= 0) return;
+    if (!cache || rt.closed || !rt.hasBaseSnapshot || rt.serverSeq <= 0) return;
     const write = () => {
       persistTimer = null;
-      if (rt.closed || rt.serverSeq <= 0) return;
+      if (rt.closed || !rt.hasBaseSnapshot || rt.serverSeq <= 0) return;
       const payload: CachedQuerySnapshot = {
         v: 1,
         seq: rt.serverSeq,
@@ -104,6 +104,13 @@ export function applyLiveQueryFrame<TData extends object>(
   }
 
   if (frame.op === "synced") {
+    // Never mark a query live or persist an empty store if we have never received a base snapshot.
+    if (!rt.hasBaseSnapshot) {
+      rt.waitingForAfterSeqConfirm = false;
+      rt.pendingEventSeq = 0;
+      ctx.start("reconnecting");
+      return;
+    }
     rt.waitingForAfterSeqConfirm = false;
     rt.serverSeq = Math.max(rt.serverSeq, frame.seq, rt.pendingEventSeq);
     rt.pendingEventSeq = 0;
@@ -128,6 +135,7 @@ export function applyLiveQueryFrame<TData extends object>(
       }
       rt.serverSeq = frame.seq;
       rt.serverTruncated = Boolean(frame.truncated);
+      rt.hasBaseSnapshot = true;
       rt.status = "live";
       rt.fromCache = false;
       rt.currentError = null;
@@ -145,6 +153,12 @@ export function applyLiveQueryFrame<TData extends object>(
   }
 
   if (frame.op === "event") {
+    // Ignore live events that arrive before an initial snapshot (or hydrated cache base) has loaded;
+    // applying them to an empty store would advance serverSeq and poison the persistent cache with
+    // only the newly touched record(s).
+    if (!rt.hasBaseSnapshot) {
+      return;
+    }
     try {
       if (frame.event === "create" || frame.event === "update" || frame.event === "enter") {
         const rec = mapRecord(frame.record);
@@ -214,6 +228,7 @@ export function applyLiveQueryFrame<TData extends object>(
       // Never keep cached records once access is revoked.
       serverStore.clear();
       rt.serverSeq = 0;
+      rt.hasBaseSnapshot = false;
       rt.fromCache = false;
       void cache?.delete(cacheKey);
       ctx.onRevoked?.();
@@ -244,6 +259,7 @@ export function hydrateAndStartLiveQuery<TData extends object>(
             }
             rt.serverSeq = cached.seq;
             rt.serverTruncated = cached.truncated;
+            rt.hasBaseSnapshot = true;
             rt.fromCache = true;
             start("reconnecting", cached.seq);
             return;

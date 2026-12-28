@@ -73,6 +73,7 @@ export function startCommentsSync(opts: {
   orgId: string;
   databaseId: string;
   cachePartition: string;
+  cacheVersion?: string;
   ns: string;
   http: HttpTransport;
   commentsDb: () => RpcStub<CommentsDatabaseRpcApi>;
@@ -81,15 +82,30 @@ export function startCommentsSync(opts: {
   onRenderAll: () => void;
   onApplyDeepLink: () => void;
 }): void {
-  const { orgId, databaseId, cachePartition, ns, http, commentsDb, store, onSnapshotLoaded, onRenderAll, onApplyDeepLink } = opts;
-  const cache = createScopedShellCache(orgId, databaseId, cachePartition, ns);
+  const {
+    orgId,
+    databaseId,
+    cachePartition,
+    cacheVersion,
+    ns,
+    http,
+    commentsDb,
+    store,
+    onSnapshotLoaded,
+    onRenderAll,
+    onApplyDeepLink,
+  } = opts;
+  const cache = createScopedShellCache(orgId, databaseId, cachePartition, ns, cacheVersion);
   let lastSeq: number | undefined;
+  let hasBaseSnapshot = false;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const scheduleCachePersist = () => {
+    if (!hasBaseSnapshot) return;
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
+      if (!hasBaseSnapshot) return;
       const records = store.getAllRecords();
       void cache.set(CACHE_KEY, JSON.stringify({ seq: lastSeq ?? 0, records })).catch(() => {});
     }, 120);
@@ -103,7 +119,10 @@ export function startCommentsSync(opts: {
       const parsed = JSON.parse(raw) as { seq?: number; records?: RecordEnvelope[] };
       if (!Array.isArray(parsed.records)) return;
       for (const rec of parsed.records) store.ingestRecord(rec);
-      if (typeof parsed.seq === "number" && parsed.seq > 0) lastSeq = parsed.seq;
+      if (typeof parsed.seq === "number" && parsed.seq > 0) {
+        lastSeq = parsed.seq;
+        hasBaseSnapshot = true;
+      }
       onRenderAll();
       onApplyDeepLink();
     })
@@ -128,6 +147,7 @@ export function startCommentsSync(opts: {
     },
     (frameMsg: LiveQueryServerFrame) => {
       if (frameMsg.op === "snapshot") {
+        hasBaseSnapshot = true;
         onSnapshotLoaded();
         store.clearRecords();
         for (const rec of frameMsg.records) store.ingestRecord(rec);
@@ -136,6 +156,7 @@ export function startCommentsSync(opts: {
         onApplyDeepLink();
         scheduleCachePersist();
       } else if (frameMsg.op === "event") {
+        if (!hasBaseSnapshot) return;
         if (frameMsg.event === "delete" || frameMsg.event === "leave") {
           store.removeRecord(frameMsg.record);
         } else {

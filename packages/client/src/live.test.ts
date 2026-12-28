@@ -1557,4 +1557,112 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
 
     unsub();
   });
+
+  it("ignores pre-snapshot live events so they never poison persistent cache or skip the initial snapshot on reconnect", async () => {
+    vi.useFakeTimers();
+    const store = new Map<string, string>();
+    const cache = {
+      get: async (k: string) => store.get(k) ?? null,
+      set: async (k: string, v: string) => {
+        store.set(k, v);
+      },
+      delete: async (k: string) => {
+        store.delete(k);
+      },
+      clear: async () => {
+        store.clear();
+      },
+    };
+
+    const db = createClient({ ...config, cache });
+    const live = db.collection("videos").live({ orderBy: [{ field: "createdAt", dir: "asc" }], limit: 50 });
+    await flushMicrotasks();
+    const ws1 = MockWebSocket.instances[0]!;
+    ws1.open();
+    await flushMicrotasks();
+    const sub1 = JSON.parse(ws1.sent[0]!) as { subId: string; includeInitial?: boolean; afterSeq?: number };
+    expect(sub1.includeInitial).toBe(true);
+    expect(sub1.afterSeq).toBeUndefined();
+
+    // Stray live event arrives BEFORE the initial snapshot.
+    ws1.deliver({ op: "subscribed", subId: sub1.subId, queryHash: "qh", seq: 13 });
+    ws1.deliver({
+      op: "event",
+      subId: sub1.subId,
+      seq: 14,
+      event: "create",
+      record: rec("videos", "v14", { title: "New" }),
+    });
+    await vi.advanceTimersByTimeAsync(200);
+
+    // Must not flip live, must not write a 1-record poisoned snapshot to IndexedDB.
+    expect(live.getSnapshot().status).toBe("connecting");
+    expect(live.getSnapshot().records).toHaveLength(0);
+    expect(live.getSnapshot().seq).toBe(0);
+    expect(store.size).toBe(0);
+
+    // If the socket drops before snapshot arrives, reconnect must still ask for includeInitial: true (no afterSeq!).
+    ws1.drop();
+    await vi.advanceTimersByTimeAsync(250);
+    const ws2 = MockWebSocket.instances[1]!;
+    ws2.open();
+    await flushMicrotasks();
+    const sub2 = JSON.parse(ws2.sent[0]!) as { subId: string; includeInitial?: boolean; afterSeq?: number };
+    expect(sub2.includeInitial).toBe(true);
+    expect(sub2.afterSeq).toBeUndefined();
+
+    // Real snapshot arrives with all records.
+    ws2.deliver({
+      op: "snapshot",
+      subId: sub2.subId,
+      seq: 14,
+      records: [rec("videos", "v1", { title: "Old" }), rec("videos", "v14", { title: "New" })],
+    });
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(live.getSnapshot().status).toBe("live");
+    expect(live.getSnapshot().records.map((r) => r.id)).toEqual(["v1", "v14"]);
+    expect(store.size).toBe(1);
+    const persisted = JSON.parse([...store.values()][0]!) as { seq: number; records: Array<{ id: string }> };
+    expect(persisted.seq).toBe(14);
+    expect(persisted.records.map((r) => r.id)).toEqual(["v1", "v14"]);
+
+    live.close();
+  });
+
+  it("forces a full snapshot resync if synced arrives without a base snapshot", async () => {
+    const store = new Map<string, string>();
+    const cache = {
+      get: async (k: string) => store.get(k) ?? null,
+      set: async (k: string, v: string) => {
+        store.set(k, v);
+      },
+      delete: async (k: string) => {
+        store.delete(k);
+      },
+      clear: async () => {
+        store.clear();
+      },
+    };
+
+    const db = createClient({ ...config, cache });
+    const live = db.collection("videos").live();
+    await flushMicrotasks();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    const sub1 = JSON.parse(ws.sent[0]!) as { subId: string };
+
+    // Unexpected `synced` before any `snapshot` must trigger a fresh `includeInitial: true` resync.
+    ws.deliver({ op: "synced", subId: sub1.subId, seq: 15 });
+    await flushMicrotasks();
+
+    expect(store.size).toBe(0);
+    const sentFrames = ws.sent.map((raw) => JSON.parse(raw) as { op: string; subId?: string; includeInitial?: boolean; afterSeq?: number });
+    const resyncSub = sentFrames.find((f) => f.op === "subscribe" && f.subId !== sub1.subId);
+    expect(resyncSub).toMatchObject({ op: "subscribe", includeInitial: true });
+    expect(resyncSub?.afterSeq).toBeUndefined();
+
+    live.close();
+  });
 });

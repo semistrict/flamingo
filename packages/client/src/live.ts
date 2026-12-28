@@ -51,6 +51,7 @@ export function createLiveQuery<TData extends object = Record<string, unknown>>(
   const rt: LiveQueryRuntime = {
     serverSeq: 0,
     serverTruncated: false,
+    hasBaseSnapshot: false,
     status: "connecting",
     fromCache: false,
     currentError: null,
@@ -67,6 +68,7 @@ export function createLiveQuery<TData extends object = Record<string, unknown>>(
       serverStore.set(rec.path, rec);
     }
     rt.serverSeq = params.initialSeq ?? 0;
+    rt.hasBaseSnapshot = true;
     rt.fromCache = true;
   }
 
