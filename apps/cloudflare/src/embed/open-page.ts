@@ -63,7 +63,7 @@ export async function openEmbeddedPage(
   ]);
   const sandboxBase = `/sandbox/${token}`;
   return {
-    config: shellConfigFor({ origin: input.origin, site, page, auth, viewerName, sandboxBase, chrome: false }),
+    config: shellConfigFor({ origin: input.origin, site, page, auth, viewerName, sandboxBase, chrome: false, env }),
     title: title ?? null,
     route,
     sandboxUrl: `${sandboxBase}/${route}`,

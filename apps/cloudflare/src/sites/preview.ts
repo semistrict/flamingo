@@ -42,7 +42,7 @@ import {
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "./preview-token.ts";
 import { mintSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp } from "./security.ts";
-import type { ShellConfig } from "./shell-config.ts";
+import { resolveClientCacheVersion, type ShellConfig } from "./shell-config.ts";
 import { resolvePreviewAuth, resolveViewerName, shellCachePartition } from "./viewer.ts";
 
 const NAVIGATION_TIMEOUT_MS = 20_000;
@@ -234,6 +234,7 @@ export async function preparePreview(
       viewerIsOwner: roleInfo.isOwner,
       chrome: !input.hideChrome,
       ...(cachePartition ? { cachePartition } : {}),
+      cacheVersion: resolveClientCacheVersion(env),
       siteBase,
       sandboxBase,
       apiBase,

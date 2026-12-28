@@ -255,6 +255,7 @@ export function mountComments(opts: {
     orgId: config.orgId,
     databaseId: config.databaseId,
     cachePartition: config.cachePartition ?? config.viewer.uid,
+    cacheVersion: config.cacheVersion,
     ns: NS,
     http,
     commentsDb,

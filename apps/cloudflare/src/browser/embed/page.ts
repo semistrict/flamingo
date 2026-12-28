@@ -85,6 +85,8 @@ export class EmbeddedPage {
       config.orgId,
       config.databaseId,
       config.cachePartition ?? config.viewer.uid,
+      undefined,
+      config.cacheVersion,
     );
     const pageLogs = new PageLogBuffer(access);
     this.#flushLogs = () => pageLogs.flush();

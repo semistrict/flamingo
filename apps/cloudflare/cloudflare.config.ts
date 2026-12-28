@@ -44,6 +44,9 @@ export default defineConfig((ctx) => {
           : {}),
         BOUNCER_ORGS: bindings.text("true"),
         BOUNCER_WAITLIST: bindings.text("true"),
+        // Server-side kill switch for hosted-site browser IndexedDB caches (`flamingo-site-cache`).
+        // Bump to any new string to wipe stale caches on next page load, or `"off"` to disable.
+        CLIENT_CACHE_VERSION: bindings.text(process.env.CLIENT_CACHE_VERSION ?? "2"),
         // End-to-end tests start with empty organizations; everywhere else they get the templates.
         ...(ctx.mode === "e2e" ? { IMPORT_TEMPLATES: bindings.text("false") } : {}),
         SESSION_SECRET: bindings.secret(),

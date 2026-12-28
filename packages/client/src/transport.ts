@@ -577,11 +577,12 @@ class SharedRealtimeSocket {
           target.replayAfter = Math.max(target.replayAfter ?? 0, parsed.seq, target.pendingReplayMaxSeq ?? 0);
           target.pendingReplayMaxSeq = undefined;
         } else if (parsed.op === "event") {
-          // Hold `replayAfter` until `synced` completes so an out-of-order live event
-          // cannot skip un-replayed changes if the socket drops mid-replay.
+          // Hold `replayAfter` until `synced` completes (or until the initial `snapshot`
+          // arrives for `includeInitial: true` subs) so an out-of-order live event cannot
+          // skip un-replayed changes or turn an un-snapshotted sub into an `afterSeq` resume.
           if (target.awaitingSync) {
             target.pendingReplayMaxSeq = Math.max(target.pendingReplayMaxSeq ?? 0, parsed.seq);
-          } else {
+          } else if (!target.frame.includeInitial || target.replayAfter !== undefined) {
             target.replayAfter = Math.max(target.replayAfter ?? 0, parsed.seq);
           }
         }

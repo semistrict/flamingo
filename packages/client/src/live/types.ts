@@ -79,6 +79,8 @@ export interface LiveQueryScope {
 export interface LiveQueryRuntime {
   serverSeq: number;
   serverTruncated: boolean;
+  /** True once `serverStore` holds a complete base state (an initial `snapshot`, initialRecords, or hydrated cache). */
+  hasBaseSnapshot: boolean;
   status: LiveQueryStatus;
   fromCache: boolean;
   currentError: FlamingoError | null;

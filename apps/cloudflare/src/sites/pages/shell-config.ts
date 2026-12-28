@@ -2,7 +2,7 @@ import type { AuthContext } from "@flamingo/protocol";
 import { isDatabaseOwner } from "@flamingo/core";
 import type { ResolvedSitePage } from "../../dos/database-do.ts";
 import type { ResolvedSiteTarget } from "../routing.ts";
-import type { ShellConfig } from "../shell-config.ts";
+import { resolveClientCacheVersion, type ShellConfig } from "../shell-config.ts";
 import { shellCachePartition } from "../viewer.ts";
 
 /** What every shell around a site's page is told, whichever window it is shown in. */
@@ -15,6 +15,7 @@ export function shellConfigFor(input: {
   viewerName: string | null;
   sandboxBase: string;
   chrome: boolean;
+  env?: { CLIENT_CACHE_VERSION?: string };
 }): ShellConfig {
   const { origin, site, page, auth } = input;
   const apiBase = `/v1/orgs/${encodeURIComponent(site.orgId)}/sites/${encodeURIComponent(site.databaseId)}`;
@@ -27,6 +28,7 @@ export function shellConfigFor(input: {
     viewerIsOwner: page.viewerIsOwner ?? isDatabaseOwner(auth),
     chrome: input.chrome,
     ...(cachePartition ? { cachePartition } : {}),
+    cacheVersion: resolveClientCacheVersion(input.env),
     siteBase: site.siteBase,
     sandboxBase: input.sandboxBase,
     apiBase,
